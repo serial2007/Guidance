@@ -333,7 +333,23 @@ public:
       frameEdges.fill(-1, tables.size());
       for (int i = 0; i < tables.size(); ++i) {
         const auto *t = tables.at(i);
-        const auto grid = index.tables.at(i);
+        auto &grid = index.tables[i];
+        // A saved repair may already parse as the complete table while
+        // the live projection still holds part of it as source rows.
+        // The old frame owns only its actual rows until that projection
+        // is replaced. Verify each held line at its original address.
+        if (grid.columns==t->columns() && grid.rows>t->rows()) {
+          auto pending=doc->findBlock(t->lastPosition()+1).next();
+          int n=t->rows()+1;
+          while (n<=grid.rows && Markdown::sourceLine(pending)) {
+            const auto first=index.starts.at(grid.first+n);
+            const auto end=index.starts.at(grid.first+n+1)-1;
+            if (QStringView(source).sliced(first,end-first)!=pending.text()) break;
+            pending=pending.next();
+            ++n;
+          }
+          if (n>grid.rows) grid.rows=t->rows();
+        }
         if (t->rows() == grid.rows && t->columns() == grid.columns) {
           frameEdges[i] = t->firstPosition()-1;
           frames.insert(t->firstPosition()-1, i);

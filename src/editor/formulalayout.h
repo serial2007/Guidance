@@ -3,6 +3,22 @@
 #include <cmath>
 
 namespace FormulaLayout {
+// Choose the nearest feasible text baseline without scaling the ink.
+// A display equation can have less height than a glyph (or be much
+// taller). Only padding, never the intrinsic size, supplies the minimum.
+struct LinePadding { double top, bottom; };
+constexpr LinePadding naturalPadding(double lineHeight, double baseline,
+                                    double inkHeight, double inkAscent) {
+  const double room = inkHeight < lineHeight ? lineHeight - inkHeight : 0;
+  const double above = inkAscent < baseline ? baseline - inkAscent : 0;
+  const double top = above < room ? above : room;
+  return {top, room - top};
+}
+static_assert(naturalPadding(24,19,10,9).top == 10 &&
+              naturalPadding(24,19,10,9).bottom == 4 &&
+              naturalPadding(24,19,30,15).top == 0 &&
+              naturalPadding(24,19,30,15).bottom == 0);
+
 inline QTextCharFormat intrinsicFormat(QTextDocument *doc, const QTextCharFormat &format, double zoom) {
   const double points = doc->defaultFont().pointSizeF();
   return Formula::normalizedFormat(doc, format, zoom, points > 0.1 ? points / zoom : 11.0);
@@ -51,7 +67,7 @@ inline void align(QTextDocument *doc, const QPaintDevice *device = nullptr) {
         }
         if (cf.fontPointSize() > 0.01)
           font.setPointSizeF(cf.fontPointSize());
-        const QFontMetricsF metrics(font);
+        const QFontMetricsF metrics(font,device);
         blockAscent = qMax(blockAscent, metrics.ascent());
         blockDescent = qMax(blockDescent, metrics.descent());
       }
@@ -117,6 +133,18 @@ inline void align(QTextDocument *doc, const QPaintDevice *device = nullptr) {
           continue;
         }
       } else {
+        ensureBlockMetrics();
+        const double unit = nf.doubleProperty(FormulaMeta::FontSize) * zoom / 10.0;
+        const double ink = nf.doubleProperty(FormulaMeta::HeightAt10) * unit;
+        const double depth = qBound(0., nf.doubleProperty(FormulaMeta::DescentFraction), 1.);
+        if (ink > 0 && unit > 0) {
+          const auto pad = naturalPadding(qCeil(blockAscent + blockDescent),
+                                          blockAscent, ink, ink * (1. - depth));
+          if (pad.top > 0 || pad.bottom > 0) {
+            nf.setProperty(FormulaMeta::InlinePadTop, pad.top / unit);
+            nf.setProperty(FormulaMeta::InlinePadBottom, pad.bottom / unit);
+          }
+        }
         FormulaMeta::applyGeometry(nf, zoom);
         changed = true;
       }
@@ -170,8 +198,12 @@ inline void align(QTextDocument *doc, const QPaintDevice *device = nullptr) {
             maxDescent <= blockDescent + eps) {
           baseline = blockAscent;
           if (blockLayout && lineIt.key() < blockLayout->lineCount() &&
-              FormulaMeta::formulaOnlyLine(b, blockLayout->lineAt(lineIt.key())))
-            extraBottom = qCeil(blockAscent + blockDescent) - baseline - maxDescent;
+              FormulaMeta::formulaOnlyLine(b, blockLayout->lineAt(lineIt.key()))) {
+            const auto pad = naturalPadding(qCeil(blockAscent + blockDescent),
+                                            blockAscent, maxAscent + maxDescent, maxAscent);
+            baseline = maxAscent + pad.top;
+            extraBottom = pad.bottom;
+          }
         } else {
           // Qt rounds inline image heights to whole pixels when it
           // computes line ascent/descent. Choose an integer line height K

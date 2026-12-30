@@ -1974,11 +1974,17 @@ public:
         logical.setLeftMargin(f.leftMargin());
         logical.setRightMargin(f.rightMargin());
       }
-      if (!inTable && objectOnly && Markdown::standaloneFormula(b))
-        logical.setAlignment(Markdown::displayAlignment(logical));
       // The layout's proportional or fixed height is an output. Only the
       // authored line-spacing property can override the current default.
       const double spacing = LayoutMeta::localLineSpacing(logical);
+      if (objectOnly && Markdown::standaloneFormula(b)) {
+        if (!inTable)
+          logical.setAlignment(Markdown::displayAlignment(logical));
+        // The equation supplies the complete natural line box. Never
+        // retain the empty paragraph's previous text leading on insertion.
+        if (!spacing)
+          logical.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+      }
       if (spacing || (!objectOnly && !Markdown::horizontalRule(b) && !Markdown::standaloneFormula(b))) {
         if (!spacing && !body && logical.lineHeightType() == QTextBlockFormat::ProportionalHeight)
           logical.setProperty(LayoutMeta::BaseLineHeight, logical.lineHeight());

@@ -3798,6 +3798,84 @@ private:
     deferBodyExport(visible);
     updateContext();
   }
+  // A broken pipe row may have split an existing table. Its source
+  // grant is still just the literal edit. Extend only the parser input
+  // to the preceding frame, its stylesheet and the remaining E rows.
+  bool restoreTableRows(QTextBlock first,QTextBlock last) {
+    auto *doc=page->document();
+    if (!first.text().contains(u'|') || !last.text().contains(u'|')) return false;
+    const auto &base=bodyBaseline.visible;
+    const auto original=first.position() ? base.original(first.position()-1)+1 : 0;
+    const auto owner=bodyOwners.lineAt(original);
+    if (!owner || owner->body.first!=original || owner->fence) return false;
+    const int raw=owner->raw.first;
+    int header=raw;
+    int at=first.position() ? first.position()-1 : 0;
+    const auto previous=first.previous();
+    auto *table=previous.isValid() && previous.length()==1 && previous.previous().isValid()
+        ? QTextCursor(previous.previous()).currentTable() : nullptr;
+    if (table && table->lastPosition()+1==previous.position() && raw>=2 && markdown.at(raw-2)!=u'\n') {
+      const auto edge=table->firstPosition()-1;
+      const auto grid=bodyOwners.frame(base.original(edge),*table);
+      if (!grid || grid->start>=raw) return false;
+      header=grid->start;
+      at=edge;
+    }
+    const auto source=EditHistory::captureUnits(doc,first.position(),
+        last.position()+last.length()-1-first.position());
+    const auto rows=markdown.mid(header,raw-header)+source;
+    const auto groups=SourceFormat::tableRows(rows);
+    if (groups.size()!=1 || groups.first().first!=0 || groups.first().rows!=rows.count(u'\n')) return false;
+    const auto attachment=TableCss::attached(markdown,header).first;
+    if (header==raw && attachment<header && previous.length()==1 && at>0) --at;
+    const auto local=markdown.mid(attachment,header-attachment)+rows;
+    const auto parsed=readRepair(first,local,false);
+    if (!parsed) return false;
+    const auto frames=Markdown::tables(parsed.get());
+    if (frames.size()!=1 || frames.first()->rows()!=groups.first().rows ||
+        frames.first()->columns()!=groups.first().columns) return false;
+    // The table supplies one mandatory closing paragraph. Consume a
+    // pre-existing empty seam once, leaving any extra paragraphs alone.
+    const auto following=last.next();
+    if (following.isValid() && following.length()==1 && Markdown::bodyLine(following) &&
+        !QTextCursor(following).currentTable() && !Markdown::sourceLine(following))
+      last=following;
+    const int stop=last.position()+last.length()-1;
+    const auto anchor=doc->findBlock(at);
+    const int start=anchor.blockNumber(), count=last.blockNumber()-start+1;
+    page->history.preservePrevious([&](const auto &runs) { return freezeWrittenBody(runs); });
+    flushContent(false);
+    if (inSource() || doc!=page->document() || !first.isValid() || !last.isValid() ||
+        first.document()!=doc || last.position()+last.length()-1!=stop ||
+        QStringView(markdown).mid(attachment,local.size())!=local) return false;
+    QScopedValueRollback<bool> guard(loading,true);
+    QScopedValueRollback<bool> automatic(page->history.automatic,true);
+    const auto keep=keepTextView(page);
+    page->history.foldProjection(start,count,parsed->blockCount(),false);
+    QTextCursor c(doc);
+    c.setPosition(at);
+    c.setPosition(stop,QTextCursor::KeepAnchor);
+    const bool keepAnchor=!Markdown::sourceLine(anchor);
+    const auto oldFormat=anchor.blockFormat();
+    const auto oldMarker=QTextCursor(anchor).blockCharFormat();
+    c.beginEditBlock();
+    c.removeSelectedText();
+    c.setBlockFormat(keepAnchor ? oldFormat : Markdown::standardParagraphFormat(doc));
+    c.setBlockCharFormat(keepAnchor ? oldMarker : QTextCharFormat{});
+    c.insertFragment(QTextDocumentFragment(parsed.get()));
+    c.endEditBlock();
+    auto visible=bodyBaseline.visible.text;
+    const auto value=EditHistory::captureUnits(parsed.get(),EditHistory::TextSpace::BodyIndex);
+    visible.replace(at,stop-at,value);
+    page->codeScroll.fences.change(doc,at,value.size());
+    page->updateCodeGutter();
+    page->afterPaste({start,start+parsed->blockCount()});
+    page->reflowLayout();
+    draft.invalidate();
+    deferBodyExport(visible);
+    updateContext();
+    return true;
+  }
   void leaveSourceLine() {
     if (loading || inSource() || pendingSourceLine.isNull()) return;
     if (!page->history.acceptsInput()) return;
@@ -3825,6 +3903,7 @@ private:
         while (repairNeighbour(first,first.previous())) first=first.previous();
         while (repairNeighbour(last,last.next())) last=last.next();
       }
+      if (literal && !grid && restoreTableRows(first,last)) return;
       bool multiple = first!=last;
       auto spelling = multiple ? EditHistory::captureUnits(first.document(),first.position(),
           last.position()+last.length()-1-first.position()) : first.text();
@@ -8986,14 +9065,7 @@ private:
     auto writing = Markdown::verbatim(first) && !grid ? writeVerbatim(*gap,first,closers) : std::optional<Written>();
     if (writing && (closers.widest[0] || closers.widest[1])) noteFenceDependency(first,closers);
     if (!writing && !html.isEmpty()) return;
-    // New frames include the two structural markers, which belong to
-    // neither of their neighbouring paragraphs nor to any individual cell.
-    if (!writing && !gap->removed && gap->length >= 2 && page->document()->characterAt(
-            gap->start+gap->length-1) == QChar(0xfdd1)) {
-      const auto inside = page->document()->findBlock(gap->start+gap->length-2);
-      if (auto *frame = QTextCursor(inside).currentTable())
-        writing = writeFrame(*gap, frame);
-    }
+    if (!writing && !gap->removed) writing=writeTableInput(*gap);
     if (!writing && grid) {
       const auto cell = grid->cellAt(gap->start);
       if (!cell.isValid() || gap->start+gap->length > cell.lastPosition()) return;
@@ -9141,6 +9213,30 @@ private:
     return serializeCellMarkdown(grid, cell.row(), cell.column(), pure, CellSpelling::Entity);
   }
 
+  // A second input at the same seam may extend an existing gap. Identify
+  // a frame by its opening marker, not the last unit of the latest input.
+  std::optional<Written> writeTableInput(const BodyGap &g) const {
+    const auto *doc=page->document();
+    const int stop=g.start+g.length;
+    int opening=g.start;
+    while (opening<stop && doc->characterAt(opening)==QChar::ParagraphSeparator) ++opening;
+    if (opening+1<stop && doc->characterAt(opening)==QChar(0xfdd0)) {
+      auto *frame=QTextCursor(doc->findBlock(opening+1)).currentTable();
+      if (frame && frame->firstPosition()==opening+1) return writeFrame(g,frame);
+    }
+    // When the frame already belongs to the saved version, reuse its
+    // existing separators and write only the newly authored suffix.
+    if (g.start<=0 || g.before!=bodyBaseline.visible.text.size() || stop!=doc->characterCount()-1 ||
+        doc->characterAt(g.start-1)!=QChar(0xfdd1) || bodyOwners.terminal()<0) return {};
+    const auto first=doc->findBlock(g.start);
+    if (first.position()!=g.start) return {};
+    auto suffix=Markdown::writeAfterTable(first,doc->lastBlock(),page->pureMarkdown);
+    int shared=0;
+    while (shared<suffix.size() && shared<markdown.size() &&
+           suffix[shared]==u'\n' && markdown.at(markdown.size()-1-shared)==u'\n') ++shared;
+    const int at=int(markdown.size());
+    return Written{g.before,0,g.length,at,at,suffix.mid(shared)};
+  }
   // Mint a source spelling for a newly authored frame, including the
   // paragraph seams. The following heading and every unrelated source byte
   // stay in their original pieces. No Markdown export of the parent or
@@ -9148,7 +9244,8 @@ private:
   std::optional<Written> writeFrame(const BodyGap &g, QTextTable *grid) const {
     const int opening = grid->firstPosition()-1;
     const int closing = grid->lastPosition();
-    if (opening < g.start || closing+1 != g.start+g.length) return {};
+    const int stop=g.start+g.length;
+    if (opening < g.start || closing>=stop) return {};
     const int blank = opening-g.start;
     const auto *doc = grid->document();
     for (int i = g.start; i < opening; ++i)
@@ -9187,6 +9284,15 @@ private:
           prefix.prepend(QString(tail.blockFormat().headingLevel(), u'#') + u' ');
       }
     }
+    const int leading = terminal ? Markdown::BlockWriter::tablePrefix(doc->findBlock(opening),markdown)
+                                 : (starts ? int(at > 0) : 2) + blank;
+    if (closing+1<stop) {
+      if (stop!=doc->characterCount()-1 || g.before!=bodyBaseline.visible.text.size()) return {};
+      const auto first=grid->firstCursorPosition().block();
+      auto sequence=Markdown::writeBlocks(first,doc->lastBlock(),page->pureMarkdown);
+      sequence.prepend(QString(leading,u'\n'));
+      return Written{g.before,0,g.length,at,at,std::move(sequence)};
+    }
     const auto column = Markdown::columnAlignment(grid);
     QStringList rows;
     for (int r = 0; r < grid->rows(); ++r) {
@@ -9202,8 +9308,6 @@ private:
     }
     QString source = SourceFormat::format(rows.join(u'\n'), false, {{column, 0, continues}});
     if (!page->pureMarkdown) TableCss::insert(source, {grid});
-    const int leading = terminal ? Markdown::BlockWriter::tablePrefix(doc->findBlock(opening),markdown)
-                                 : (starts ? int(at > 0) : 2) + blank;
     source.prepend(QString(leading, u'\n'));
     if (starts || continues) source += QStringLiteral("\n\n") + prefix;
     return Written{g.before, 0, g.length, at, at, std::move(source)};

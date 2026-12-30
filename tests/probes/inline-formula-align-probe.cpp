@@ -143,5 +143,34 @@ $$)";
     const auto removed=measure();
     req(same(alone,withText) && same(removed,withText),"inline math retains text baseline and line advance without text");
   }
+  const QString table = R"(| inline | display |
+|---|---|
+| $s$ | $$s$$ |
+| $H$ | $$H$$ |
+| text | $$\frac{1}{2}$$ |)";
+  ed->load(table, "");
+  page->reflowLayout();
+  app.processEvents();
+  auto *grid=Markdown::tables(page->document()).value(0);
+  req(grid && grid->rows()==4,"table with formula-only cells");
+  auto frameInCell=[&](int row,int column) {
+    const auto cell=grid->cellAt(row,column).firstCursorPosition();
+    const auto image=displayed(cell.position());
+    const auto frame=page->formulaFrame(cell.position(),image);
+    const auto caret=page->cursorRect(cell);
+    req(qAbs(caret.top()-frame.top())<=1 && qAbs(caret.height()-frame.height())<=1,
+        "caret follows the displayed formula line box");
+    return qMakePair(frame,Formula::inkRect(image,frame));
+  };
+  for (int row : {1,2}) {
+    const auto left=frameInCell(row,0);
+    const auto right=frameInCell(row,1);
+    req(qAbs(left.first.height()-right.first.height())<=1 &&
+        qAbs(left.second.bottom()-right.second.bottom())<=1,
+        "small equations share a natural line and baseline across display modes");
+  }
+  const auto fraction=frameInCell(3,1);
+  req(qAbs(fraction.first.height()-fraction.second.height())<=1,
+      "large display equation retains its intrinsic height");
   return 0;}
 } // namespace inline_formula_align_probe

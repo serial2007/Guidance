@@ -3,9 +3,11 @@ A fresh Qt observation after the posted callback or after flush is never
 identified with an earlier observation. Coordinates use half-open units.
 """
 if __package__:
+    from .gridrepair import grid_program
     from .frames import methods, init, expect, early, returned, arrow
     from .viewport import checked, expr, walk, strip, unique, lower
 else:
+    from gridrepair import grid_program
     from frames import methods, init, expect, early, returned, arrow
     from viewport import checked, expr, walk, strip, unique, lower
 
@@ -74,6 +76,8 @@ def ingress(m):
         test,move=loop["inner"]
         expect(test,("repairNeighbour",name,(name+"."+direction,)))
         expect(move,("operator=",name,(name+"."+direction,)))
+    stop(t[10],("&&",("&&","literal",("!","grid")),("this.restoreTableRows","first","last")))
+    t=t[:10]+t[11:]
     expect(init(t[10],"multiple"),("operator!=","first","last"))
     expect(init(t[11],"spelling"),("if","multiple",("captureUnits",("first.document",),("first.position",),
          ("-",("-",("+",("last.position",),("last.length",)),"1"),("first.position",))),("first.text",)))
@@ -229,13 +233,14 @@ def check_fold(steps):
 
 
 def extract_recovery():
-    m=methods("editor/editor.h","Editor",{"noteLiteralEdit":2,"leaveSourceLine":0,
+    m=methods("editor/editor.h","Editor",{"restoreTableRows":2,"noteLiteralEdit":2,"leaveSourceLine":0,
               "replaceSection":2,"repairNeighbour":2,"readRepair":3,"wirePageDocument":1})
     t=ingress(m)
     decode(t,m["readRepair"])
     install(t,m["replaceSection"])
     check_fold(methods("editor/undohistory.h","UndoHistory",{"foldProjection":4})["foldProjection"])
-    return program
+    m.update(methods("editor/bodyowners.h","Logical::BodyOwners",{"bind":5}))
+    return program+grid_program(m)
 
 
 program="""From Corelib Require Import Lists.ListDef.

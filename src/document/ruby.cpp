@@ -384,6 +384,22 @@ struct ReadingLine {
   }
 };
 
+// Match the ascent and overhanging ink of the shaped annotation, not
+// the extra paragraph separator that a native text editor can measure.
+DraftGeometry draftGeometry(const ReadingFace &face, const QString &text, QPaintDevice *device) {
+  ReadingLine rt(face, text, device);
+  if (!rt.line.isValid()) return {};
+  DraftGeometry result{rt.line.ascent(), rt.line.naturalTextRect()};
+  for (const auto &run : rt.line.glyphRuns()) {
+    const auto glyphs = run.glyphIndexes();
+    const auto positions = run.positions();
+    const auto font = run.rawFont();
+    for (qsizetype i = 0; i < qMin(glyphs.size(), positions.size()); ++i)
+      result.ink |= font.boundingRect(glyphs[i]).translated(positions[i]);
+  }
+  return result;
+}
+
 // Give the base the reading's full advance. Layout-only tracking moves the
 // following text, wrapping positions and hit boxes together, without writing
 // spacing into the user's character formats.
@@ -602,6 +618,8 @@ QTextCursor hitTest(QTextDocument *doc, const QPointF &point) {
 
 void draw(QPainter &painter, QTextDocument *doc, const QRectF &clip, int first, int stop) {
   auto *dl = doc->documentLayout();
+  // Only screen text shares a physical canvas with an in-place editor.
+  const bool screen = painter.device() && painter.device()->devType() == QInternal::Widget;
   const auto editing = doc->property(draftKey).value<QTextCharFormat>().property(Group);
   painter.save();
   const bool linear = doc->rootFrame()->childFrames().isEmpty();
@@ -635,7 +653,8 @@ void draw(QPainter &painter, QTextDocument *doc, const QRectF &clip, int first, 
         if (fill.alpha())
           painter.fillRect(part.bounds, fill);
         painter.setPen(ink(f));
-        rt.draw(&painter, part.bounds.topLeft());
+        const auto top = part.bounds.topLeft();
+        rt.draw(&painter, screen ? paintTop(painter.deviceTransform(), top, rt.ascent()) : top);
       }
     });
   }

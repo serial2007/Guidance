@@ -253,8 +253,9 @@ QString write(QTextDocument *doc, bool pure, bool inCell) {
   return writeBlocks(doc->begin(), doc->lastBlock(), pure, inCell);
 }
 
-QString writeBlocks(QTextBlock first, QTextBlock last, bool pure, bool inCell) {
+static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool inCell, bool afterTable) {
   BlockWriter writer;
+  if (afterTable) writer.appendTable({});
   QList<QTextTable *> grids;
   for (auto b = first; b.isValid() && b.position() <= last.position(); b = b.next()) {
     if (auto *table = QTextCursor(b).currentTable()) {
@@ -270,5 +271,11 @@ QString writeBlocks(QTextBlock first, QTextBlock last, bool pure, bool inCell) {
   writer.finish();
   if (!pure && !grids.isEmpty()) TableCss::insert(writer.result, grids);
   return writer.result;
+}
+QString writeBlocks(QTextBlock first, QTextBlock last, bool pure, bool inCell) {
+  return writeSequence(first,last,pure,inCell,false);
+}
+QString writeAfterTable(QTextBlock first, QTextBlock last, bool pure) {
+  return writeSequence(first,last,pure,false,true);
 }
 } // namespace Markdown

@@ -1451,11 +1451,14 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         recordTasks(fields, i - firstRow);
         output << lines[++i];
       }
-      const bool joins = columns && i < last && QStringView(lines[i+1]) == tableContinuation;
+      // A previously saved terminal frame can already own both LFs.
+      // Appending a continuation must not delete either original LF.
+      const int seam=i+1+int(i<last && lines.at(i+1).isEmpty());
+      const bool joins = columns && seam <= last && QStringView(lines[seam]) == tableContinuation;
       layout.joinsNext = joins;
       if (columns) columns->append(std::move(layout));
       if (joins) {
-        ++i;
+        i=seam;
         // Spaces on the far side of an inline frame are content, not
         // indentation. Retain them before the Markdown reader can trim them.
         int tail = i+1;

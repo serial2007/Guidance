@@ -64,6 +64,34 @@ int run(int argc, char **argv) {
       }
     }
     if(lost) qFatal("inserted table or neighbouring rule lost in source view");
+    // The following paragraph may extend the same authored gap or
+    // start a new one at the already published closing frame marker.
+    for (const auto &prior : QStringList{"","\n\n","---","abc","|A|B|C|\n|---|---|---|"})
+      for (bool publish : {false,true}) for (bool paragraph : {false,true}) {
+        editor->loadFile(prior,{});
+        page->setFocus();
+        page->moveCursor(QTextCursor::End);
+        QTimer::singleShot(0,&window,[] {
+          auto *d=qobject_cast<QDialog *>(QApplication::activeModalWidget());
+          if (!d) qFatal("missing table dialog");
+          d->accept();
+        });
+        for (auto *action:window.findChildren<QAction *>())
+          if (action->text()=="表格" && !action->menu() && action->isEnabled()) {action->trigger();break;}
+        app.processEvents();
+        if (publish) editor->flushContent();
+        page->moveCursor(QTextCursor::End);
+        if (paragraph) QTest::keyClick(page,Qt::Key_Return);
+        QTest::keyClicks(page,"next");
+        app.processEvents();
+        const auto display=page->document()->toRawText();
+        const auto spelling=editor->currentMarkdown();
+        editor->loadFile(spelling,{});
+        const auto grids=Markdown::tables(page->document());
+        if (!spelling.startsWith(prior) || grids.isEmpty() || grids.last()->rows()!=3 ||
+            grids.last()->columns()!=3 || page->document()->toRawText()!=display)
+          qFatal("empty table and its suffix must retain their original frame boundaries");
+      }
     // The same display text has different spellings at each coordinate.
     // A new cell has no predecessor, even if every cell is empty.
     const QStringList lines={"|A    |  &#65; |  A    |", "|---|------|----|",

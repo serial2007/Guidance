@@ -47,6 +47,7 @@ inline BlockKind blockKind(const QTextBlock &block) {
 }
 
 void appendEmptyParagraphs(QTextDocument *doc, int count);
+QString writeAfterTable(QTextBlock first, QTextBlock last, bool pure);
 
 
 // A block owns its structural prefix. Inline runs have no access to the
@@ -55,6 +56,11 @@ class BlockWriter final {
   using Kind = BlockKind;
   Kind previous = Kind::Start;
   int blanks = 0, quote = 0;
+  // The first frame already supplies its empty opening block. Any
+  // earlier editable paragraphs additionally need a structural separator.
+  static constexpr int beforeFirstTable(int count) {
+    return count>1 ? count+1 : 0;
+  }
   bool hard = false;
   // Until a source-only repair is projected the opening and closing
   // delimiters are still literal rows. The terminal separator already
@@ -89,7 +95,7 @@ class BlockWriter final {
     closeFence();
     if (previous == Kind::Start) {
       // There is always an opening root block before the first frame.
-      result += QString(qMax(0, blanks - int(kind == Kind::Table)), '\n');
+      result += QString(kind==Kind::Table ? beforeFirstTable(blanks) : blanks, '\n');
     } else {
       // Adjacent frames share a mandatory empty paragraph. A nonempty
       // closing frame block is part of the table's own source boundary.
@@ -152,8 +158,9 @@ public:
       ++empty;
       edge = edge.previous();
     }
-    const auto prior = edge.isValid() ? blockKind(edge) : Kind::Start;
-    const int needed = prior == Kind::Start ? qMax(0,empty-1)
+    const auto prior = !edge.isValid() ? Kind::Start :
+                       QTextCursor(edge).currentTable() ? Kind::Table : blockKind(edge);
+    const int needed = prior == Kind::Start ? beforeFirstTable(empty)
         : separator(prior,Kind::Table,false,false,qMax(0,empty-int(prior==Kind::Table)));
     int existing = 0;
     while (existing < needed && existing < source.size() && source.at(source.size()-existing-1)==u'\n')

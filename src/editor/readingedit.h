@@ -12,6 +12,7 @@ class ReadingEdit final : public Rendering::OverlayWidget<Rendering::ViewportCon
 
   QString css;
   Ruby::ReadingFace face;
+  Ruby::DraftGeometry shaped;
   bool updating = false;
 
   void refresh() {
@@ -32,6 +33,8 @@ class ReadingEdit final : public Rendering::OverlayWidget<Rendering::ViewportCon
     // match the zoom of the visible reading, including a draft CSS size.
     auto display = face.font;
     display.setPointSizeF(display.pointSizeF() * page->viewpoint().displayZoom() / ZoomMeta::factor(doc));
+    shaped = Ruby::draftGeometry({display, face.displayName, face.inherited, face.runs},
+                                 f.stringProperty(Ruby::Reading), doc->documentLayout()->paintDevice());
     setFont(display);
     // QWidget resolves inherited font properties against its parent. The
     // draft must shape with the same hinting as the body reading instead.
@@ -104,14 +107,17 @@ public:
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     document()->setDocumentMargin(0);
-    // Preserve NoWrap when centering. Preedit can exceed the previous
-    // width before place() grows the single-line editor.
+    // The page already centered the reading. An additional alignment
+    // against the rounded child width would shift the native caret.
     auto option = document()->defaultTextOption();
-    option.setAlignment(Qt::AlignHCenter);
+    option.setAlignment(Qt::AlignLeft);
     document()->setDefaultTextOption(option);
     viewport()->setAutoFillBackground(false);
     hide();
     connect(this, &QTextEdit::textChanged, this, [this] { refresh(); });
+    // Native caret damage is integer-based. Repaint the one-line overlay
+    // to clear the old caret and preserve fractional glyph overhangs.
+    connect(this, &QTextEdit::cursorPositionChanged, this, [this] { viewport()->update(); });
     for (auto *bar : {page->verticalScrollBar(), page->horizontalScrollBar()})
       connect(bar, &QScrollBar::valueChanged, this, [this] { place(); });
     page->viewport()->installEventFilter(this);
@@ -166,9 +172,13 @@ public:
     box.setWidth(qMax(box.width(), qCeil(document()->idealWidth())) + cursorWidth());
     // The aligned canvas can paint across a fractional widget edge.
     // Include that ink in the child clip, also while the draft grows.
+    box.setHeight(qMax(box.height(), qCeil(document()->size().height())));
+    box |= shaped.ink.translated(bounds.topLeft()).toAlignedRect();
+    box.adjust(-cursorWidth(), 0, cursorWidth(), 0);
     box = Rendering::canvasDamage(box).boundingRect();
-    draftOrigin = bounds.topLeft() - box.topLeft();
-    setGeometry(page->viewpoint().popupGeometry(viewport, box));
+    const auto placed = page->viewpoint().popupGeometry(viewport, box);
+    draftOrigin = bounds.topLeft() - placed.topLeft();
+    setGeometry(placed);
     this->viewport()->update();
   }
   const Ruby::ReadingFace &readingFace() const { return face; }
@@ -209,14 +219,12 @@ protected:
       Rendering::alignCanvas(painter, viewport()->mapTo(page->viewport(), QPoint()));
       auto line = layout->lineAt(0);
       const auto inset = line.naturalTextRect().left() - line.x();
-      auto origin = painter.worldTransform().map(draftOrigin) - QPointF(inset, 0);
-      // QTextLine stores its position in 1/64 units. Quantizing the top
-      // before adding the ascent can flip the final pixel of the baseline.
-      const auto device = painter.deviceTransform();
-      if (device.type() <= QTransform::TxScale && device.isInvertible()) {
-        const auto y = device.map(draftOrigin + QPointF(0, line.ascent())).y();
-        origin.ry() += (qRound(y) - y) / device.m22();
-      }
+      const auto ascent = shaped.ascent > 0 ? shaped.ascent : line.ascent();
+      const auto top = Ruby::paintTop(painter.deviceTransform(), draftOrigin, ascent);
+      auto origin = painter.worldTransform().map(top) + QPointF(-inset, ascent - line.ascent());
+      // QTextLine stores 26.6 coordinates. Pick the nearest representable
+      // phase instead of truncating a fractional position toward the left.
+      origin.rx() = qRound64(origin.x() * 64.) / 64.;
       if (line.position() != origin) {
         surface.invalidate();
         line.setPosition(origin);

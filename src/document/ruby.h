@@ -4,6 +4,8 @@
 #include <QTextCursor>
 #include <QTextFormat>
 #include <QTextLayout>
+#include <QTransform>
+#include <QtMath>
 
 namespace Ruby {
 // The base stays in the text stream. Group distinguishes adjacent words
@@ -42,12 +44,29 @@ QRectF bounds(const QTextCursor &range, QPointF near = {});
 QList<QTextCursor> ranges(const QTextCursor &selection);
 QString markup(QTextBlock::iterator &it, bool heading, bool pure, QStringList *outerCss = nullptr);
 QString toHtml(const QTextDocument *doc, bool fragment = false);
+// Canonical baseline on a raster canvas shared by the page and its
+// one-line editor. The same half-pixel can arrive through different
+// translations. Choose the final physical row only once. Leave x fractional.
+inline QPointF paintTop(const QTransform &device, QPointF top, qreal ascent) {
+  if (device.type() > QTransform::TxScale || !device.isInvertible()) return top;
+  const auto y = device.map(top + QPointF(0, ascent)).y();
+  if (!qIsFinite(y)) return top;
+  const qreal half = std::floor(y) + .5;
+  const auto pixel = qRound64(qFuzzyCompare(y, half) ? half : y);
+  top.ry() += (pixel - y) / device.m22();
+  return top;
+}
 struct ReadingFace {
   QFont font;
   QString displayName;
   bool inherited = true;
   QList<QTextLayout::FormatRange> runs;
 };
+struct DraftGeometry {
+  qreal ascent = 0;
+  QRectF ink;
+};
+DraftGeometry draftGeometry(const ReadingFace &face, const QString &text, QPaintDevice *device);
 ReadingFace readingFace(const QTextCharFormat &format, const QTextDocument *doc);
 inline QFont readingFont(const QTextCharFormat &format, const QTextDocument *doc) {
   return readingFace(format, doc).font;

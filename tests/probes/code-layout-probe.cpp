@@ -314,6 +314,53 @@ int run(int argc, char **argv) {
     app.processEvents();
   };
   referenceRepair(app,ed,page,load);
+  // A malformed GFM row can split a table, including at the first or
+  // separator row. The live E spellings are editable until the caret leaves.
+  for (const auto &style : {QString(),QStringLiteral(
+          "<style id=\"table-1\">\n#table-1 + table :is(th, td) { padding: 5px; }\n</style>\n\n")})
+    for (const int damaged : {0,1,2,3})
+      for (const bool saveWhileEditing : {false,true}) {
+        const QString row="|     |     |     |";
+        QStringList rows{row,"|-----|-----|-----|",row,row};
+        const auto expected=style+rows.join(u'\n');
+        rows[damaged]+=u'*';
+        const auto broken=style+rows.join(u'\n');
+        load(broken);
+        auto *doc=page->document();
+        const auto initial=doc->toRawText();
+        auto c=doc->find(rows[damaged]);
+        check(!c.isNull() && Markdown::sourceLine(c.block()),"expected malformed pipe row in E");
+        c.clearSelection();
+        page->setTextCursor(c);
+        QTest::keyClick(page,Qt::Key_Backspace);
+        app.processEvents();
+        check(Markdown::sourceLine(page->textCursor().block()),"repaired the active E pipe row too early");
+        if (saveWhileEditing)
+          check(ed->currentMarkdown()==expected,"saving an E row changed other rows or CSS");
+        page->setTextCursor(QTextCursor(page->textCursor().block()==doc->begin()?doc->lastBlock():doc->begin()));
+        app.processEvents();
+        auto view=[&] {
+          auto *d=page->document();
+          const auto tables=Markdown::tables(d);
+          check(tables.size()==1 && tables.first()->rows()==3 && tables.first()->columns()==3,
+                "repaired pipe rows did not rejoin one full table");
+          check(style.isEmpty() || Markdown::basePadding(tables.first())==5,"lost attached table CSS");
+          for(auto b=d->begin();b.isValid();b=b.next())
+            check(!Markdown::sourceLine(b),"table repair left stale E rows");
+          return d->toRawText();
+        };
+        const auto settled=view();
+        check(ed->currentMarkdown()==expected,"repair changed bytes outside the star");
+        check(ed->stepHistory(false),"missing table repair undo");
+        app.processEvents();
+        check(page->document()->toRawText()==initial && ed->currentMarkdown()==broken,
+              "undo did not restore split table and E text");
+        check(ed->stepHistory(true),"missing table repair redo");
+        app.processEvents();
+        check(view()==settled && ed->currentMarkdown()==expected,"table repair redo differs");
+        load(expected);
+        check(view()==settled,"table repair differs from reopen");
+      }
   const auto ticks = QStringLiteral("```");
   for (const auto &edges : QList<QPair<QString,QString>>{{"**start","end**"},
          {"<span style='color:red'>start","end</span>"},{"[start","end](link.md)"}}) {

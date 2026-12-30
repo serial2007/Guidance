@@ -155,7 +155,7 @@ class FlowLeaf final {
   int start = 0, limit = 0, prefix = 0;
   bool cutTop = false, cutBottom = false;
   qreal origin = 0, advance = 0;
-  bool composing = false, readings = false;
+  bool composing = false, readings = false, hasFormula = false;
   bool frames = false, canRewrap = false, tabs = false, hasCode = false;
   QTextBlock localBlock(int n) const {
     return paint.findBlockByNumber(n-range.first+prefix);
@@ -227,7 +227,7 @@ class FlowLeaf final {
     paint.rootFrame()->setFrameFormat(doc->rootFrame()->frameFormat());
     QTextCursor out(&paint);
     QHash<const QTextList *, QTextList *> groups;
-    bool objects = false, hasFormula = false;
+    bool objects = false;
     const auto last = doc->findBlockByNumber(blocks.end-1);
     // A table is copied atomically with its frame markers. Otherwise
     // resolve each format once, as the projected text is constructed.
@@ -346,8 +346,12 @@ class FlowLeaf final {
       boundary.setTopMargin(b.blockFormat().topMargin());
       out.insertBlock(boundary);
     }
-    if (readings)
+    if (readings) {
       paint.setProperty("guidanceReadingDraft", doc->property("guidanceReadingDraft"));
+      // Explicit pt/px readings resolve against the displayed scale even
+      // when no other style needs to be rescaled during projection.
+      paint.setProperty("guidanceZoomFactor", style.factor > 0 ? style.factor : ZoomMeta::factor(doc));
+    }
     if (style.basePoints > 0 && !scaleOnCopy) {
       const auto scaled = Render::scaleFormats(paint, style.basePoints, style.factor);
       Markdown::applyFormats(QTextCursor(&paint), scaled.runs, scaled.markers);
@@ -513,7 +517,7 @@ public:
   }
   QList<QTextLayout::FormatRange> displayFormats(const QTextBlock &live, bool scaled) const {
     const auto block = localBlock(live.blockNumber());
-    if (!scaled && !hasCode)
+    if (!scaled && !hasCode && !hasFormula)
       return block.layout()->formats();
     QList<QTextLayout::FormatRange> ranges;
     const int preedit=block.layout()->preeditAreaPosition();
@@ -523,7 +527,19 @@ public:
       // resizeInlineObject already reads the projected object directly.
       // Duplicating an image format here permanently interns each zoomed
       // copy (including the TeX source and URL) in the editing document.
-      if (cf.isImageFormat()) return;
+      if (cf.isImageFormat()) {
+        // Qt takes the alignment from the host run even when the size
+        // came from resizeInlineObject. Publish this attribute alone so
+        // the caret and the painted line agree on the object's ascent.
+        if (cf.verticalAlignment() != QTextCharFormat::AlignNormal) {
+          QTextCharFormat anchor;
+          anchor.setVerticalAlignment(cf.verticalAlignment());
+          MonoMetrics::outsidePreedit(pos,length,preedit,composing,[&](int at,int count) {
+            ranges.append({at,count,anchor});
+          });
+        }
+        return;
+      }
       // Fitting wide or styled glyphs to the monospace grid changes the
       // projected font even at 100%. Only publish actual differences.
       // Adjacent fragments can merge or split when the grid is applied.

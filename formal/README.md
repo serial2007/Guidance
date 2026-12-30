@@ -53,6 +53,19 @@ python3 -B formal/check.py
 
 E 表示保留物理源码供用户修复。正在修改时允许暂时显示已经补齐的源码。离行会触发一次检查，实际交付前重新核对当前行和文档。若光标在回调执行前返回，保留 E 并等下次离行。
 
+**接回原结构是单独的证明义务。** [StableRejoin.v](StableRejoin.v) 的 `rejoin_all` 从新旧解析单元及其依赖边界求出要重算的左右范围，截取旧输出、重算中间部分并移动后缀。结果与整段重新扫描的有序单元和 E 标志一致。`stable_content` 将结果接到授权写入和分片重读。两者允许行数变化和格式叠加。若远处的定义改变了识别结果，那里的证据也要更新。
+
+| 恢复路径 | 接回与重读 |
+| --- | --- |
+| 完整数据行脱离表格 | [GridDeletion.v](GridDeletion.v) 的 `arbitrary_corruption` 从原始字符串的任意区间构造损坏和复原，允许插入、删除、替换及重复的空格子。重读字段数并计算随后可以接回的连续行数。`restore_from_caret` 另验证行尾多一个星号的退格场景。星号只出现在这一类回归定理中，生产判断只读结构。 |
+| 表格离行发布 | [gridrepair.py](gridrepair.py) 提取 `restoreTableRows` 及原表与暂留 E 行的绑定。[GridRepair.v](GridRepair.v) 检查 CSS 与表头的只读上下文、帧尺寸相符、投影窗口、撤销和重做。表格需要恢复成同一容器内连续且列数相符的行，解析器和 Qt 返回的实际行列数是独立观测。 |
+| 表外追加输入 | [tableappend.py](tableappend.py) 检查新增表格开闭位置和表外输入授权。`retained_frame` 与 `append_owned` 证明后续输入不掩盖表格闭边，尾部插入有原样逆操作。 |
+| 围栏、列表、引用续行 | [ContainerRejoin.v](ContainerRejoin.v) 核对嵌套结构、内容切片、续行归属和撤销重做，见 `inserted_rejoins`、`bounded_delivery`。 |
+| 块公式与行内公式 | `math_rejoins` 从实际第一个闭符恢复显示类型和公式载荷，结合 [MathRepair.v](MathRepair.v) 的非空内容和未提前闭合条件、[RecoveryPaths.v](RecoveryPaths.v) 的离行判定。 |
+| 跨行行内标记与 HTML/CSS | [InlineRejoin.v](InlineRejoin.v) 的 `inline_leave_reopen` 和 `html_css_leave_reopen` 核对连续结构、内容、标签栈和重读结果。引用定义另见下面的分组更新与历史证明。 |
+
+这些定理检查解析单元、内容和格式角色。进入模型的 MD4C 事件、Qt 提供的帧和字体几何仍需独立核对。不能由此推出任意原始文本都能产生正确的外部事件或任意平台下的像素完全相同。
+
 | 结构 | 识别和恢复的证明 |
 | --- | --- |
 | 表格 | [Recovery.v](Recovery.v) 的 `edit_leave_reopen` 从输入串的分列位置到离格后的显示。损坏的格子仍是 E，健康的格子按表格行内文法恢复。独立段落对该字段的判定无权影响结果。相邻格的内容可重复、含错误和对象。 |
