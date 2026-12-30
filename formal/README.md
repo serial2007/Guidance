@@ -87,6 +87,12 @@ python3 -B formal/scope.py
 - [Partitions.v](Partitions.v) 对路径上的每次拼接都计费。把拼接的高度差转移到返回的两棵子树高度上，得到分裂至多 5h + 1 次分裂与桥接调用。[RankSplice.v](RankSplice.v) 的 splice_correct 组合两次分裂和两次合并，精确给出保留和移出区间。indexed_calls 允许任意有限的建树后操作序列。计数针对索引结构，移动智能指针按常数时间计，未把回收 k 个删除节点或输出 k 行误计为对数工作。
 - [RowIntervals.v](RowIntervals.v) 从任意字符串推导跨行替换的区间。[rowedit.py](rowedit.py) 核对 SemanticLines::replace 的保留端点、分行和单行更新分支。[RetainedRows.v](RetainedRows.v) 验证空行、单独一个换行、左右同时保留及单行快速路径。[SourceRows.v](SourceRows.v) 的 first_closer_after_call 连接带符号选区、实际写入原语、旧行索引和新字符串。对任意起始行，查到的闭符之前没有更早的合格闭符。无结果时，余下部分确实没有匹配。
 
+### 源码窗口的直接失效
+
+[resident.py](resident.py) 在 Editor 的内容变更通知里核对先更新行索引、再标记缓存失效的顺序。还核对窗口首次填充、缓存为空时的撤销、绘制后的发布检查和过期时的退出。SyntaxProgram 从 BlockRange 的判定和缓存版本推进分支生成。插入或删除使行号移动时，失效范围延伸到所有可能的旧行号。它只遍历已缓存的槽位。通知内立即读取不依赖稍后的行数变化事件。
+
+[ResidentSyntax.v](ResidentSyntax.v) 的 change_covered 从任意前缀、被替换行、新行、后缀推导行号上的内容变化必被覆盖。immediate 证明在前后各一行的依赖范围内，复用时整组三行一致，否则采用新计算结果。跨更远范围的依赖需要上游报告。late 核验版本计数回绕后仍不能接受失效请求。这里没有假定每一类 Markdown 的远距离依赖都已检出，也没有把缓存失效当成像素已经写入。
+
 ### 任意源码替换后的围栏窗口
 
 - [prefix.py](prefix.py) 读取 SemanticLines 的 advance 和 prefixState，生成 PrefixProgram。提取时还核对一行怎样生成词法标记、两类标记的宽度摘要、相对行号的存取、窗口裁剪和逐行访问的顺序。[Prefix.v](Prefix.v) 证明同一标记下可保留哪些缓存，何时可跨宽度共享第一个闭符的出口，以及一次查询填回缓存后仍满足的条件。未知出口和已经确定没有活动开符是两个不同的值。

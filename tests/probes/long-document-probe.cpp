@@ -1005,6 +1005,31 @@ int run(int argc, char **argv) {
     if (row(middle).layout()->formats() != openerFormats || source->toPlainText() != text)
       qFatal("undo did not restore the earlier emphasis");
 
+    // A blank line can move a previously cold link into a clean slot
+    // without changing the incoming or outgoing Markdown state. Query
+    // its formatting in the same event turn, before another repaint.
+    const int remote = stride*1300;
+    rawView->prepareInput(row(remote+4));
+    if (!row(remote+1).layout()->formats().isEmpty())
+      qFatal("expected an unvisited row before the resident syntax window");
+    bool observed = false, current = false;
+    const auto duringChange = QObject::connect(rawDoc, &QTextDocument::contentsChange, rawView,
+        [&](int, int, int added) {
+          if (observed || !added) return;
+          observed = true;
+          rawView->prepareInput(row(remote+2));
+          current = row(remote+2).text() == referenceRow(1).text() &&
+                    row(remote+2).layout()->formats() == referenceRow(1).layout()->formats();
+        });
+    QTextCursor splitBlank(row(2));
+    splitBlank.insertBlock();
+    QObject::disconnect(duringChange);
+    if (!observed || !current)
+      qFatal("a shifted line inherited the previous occupant's clean syntax slot");
+    QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
+    if (source->toPlainText() != text)
+      qFatal("undo of the offscreen line insertion changed the source");
+
     // Commit the opener in one IME event to avoid keyboard delimiter pairing.
     source->setTextCursor(QTextCursor(row(2)));
     const int opener = row(2).position();

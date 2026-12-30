@@ -11,6 +11,17 @@ namespace Rendering {
 struct BlockRange {
   int first, end;
   constexpr bool contains(int n) const { return first <= n && n < end; }
+  static constexpr int pastAll = (std::numeric_limits<int>::max)();
+
+  // The splice owns [at,at+inserted) in the new sequence. Changed
+  // neighbours affect Setext decoration. A shifted suffix invalidates
+  // even slots beyond the new EOF, before any nested reader can run.
+  static constexpr BlockRange afterSplice(int count, int at, int removed, int inserted,
+                                          bool dependencies) {
+    if (dependencies) return {0,pastAll};
+    return {int(RenderKernel::predecessor(at)),
+            removed == inserted ? int(RenderKernel::successor(at+inserted,count)) : pastAll};
+  }
 };
 // Missing projections must be interpreted from the current logical state.
 // Even invalidating an unclosed fence visits only residents, never its tail.
@@ -28,6 +39,14 @@ template<class Value = bool> class ResidentBlocks final {
   std::unordered_map<int, Slot> rows;
   std::shared_ptr<const Identity> owner = std::make_shared<const Identity>();
   std::uint64_t epoch = 1;
+  // Stale tickets keep the old owner alive. Reusing a machine counter
+  // must never let an earlier result overwrite the new projection.
+  void revoke() {
+    if (epoch == (std::numeric_limits<std::uint64_t>::max)()) {
+      owner = std::make_shared<const Identity>();
+      epoch = 0;
+    } else ++epoch;
+  }
 public:
   class Request {
     friend class ResidentBlocks;
@@ -42,7 +61,7 @@ public:
   ResidentBlocks(ResidentBlocks &&) = default;
   ResidentBlocks &operator=(ResidentBlocks &&) = default;
   int size() const { return int(rows.size()); }
-  void clear() { ++epoch; rows.clear(); }
+  void clear() { revoke(); rows.clear(); }
   Dirty pending(int row) const {
     const auto it = rows.find(row);
     return it == rows.end() ? Dirty::Content : it->second.work;
@@ -55,7 +74,7 @@ public:
   }
   bool mark(BlockRange range, Dirty work) {
     if (range.first < 0 || work == Dirty::Clean || range.first >= range.end) return false;
-    ++epoch; // In-flight work may not have a slot yet.
+    revoke(); // In-flight work may not have a slot yet.
     bool changed = false;
     for (auto &[index, slot] : rows)
       if (RenderKernel::contains(range.first,range.end,index) && required(slot.work, work) != slot.work) {
@@ -88,7 +107,7 @@ public:
       if (slot.work == Dirty::Clean) visit(index, slot.value);
   }
   void retain(BlockRange range) {
-    ++epoch;
+    revoke();
     for (auto it = rows.begin(); it != rows.end();)
       if (!range.contains(it->first)) it = rows.erase(it);
       else ++it;

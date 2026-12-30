@@ -7411,7 +7411,7 @@ public:
           sourceHighlightTimer.start(0);
         }
       } else if (source->syntaxWindow()) {
-        source->invalidateSyntax(pos, added);
+        source->invalidateSyntax();
       } else if (stagedSource) {
         // A new checkpoint makes old propagated states irrelevant.
         sourceHighlightTimer.stop();

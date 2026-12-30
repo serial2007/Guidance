@@ -40,7 +40,7 @@ def methods(source, namespace, wanted):
         if node["kind"] == "FunctionTemplateDecl":
             node = unique(n for n in node["inner"] if n["kind"] == "CXXMethodDecl"
                           and not any(c.get("kind") == "TemplateArgument" for c in n.get("inner", ())))
-        if node["kind"] != "CXXMethodDecl":
+        if node["kind"] not in ("CXXMethodDecl", "CXXConstructorDecl"):
             continue
         args = [x for x in node["inner"] if x["kind"] == "ParmVarDecl"]
         for part in node["inner"]:

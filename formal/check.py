@@ -21,6 +21,7 @@ if __package__:
     from .history import extract_transfer, extract_replay
     from .rank import extract_rank
     from .prefix import extract_prefix
+    from .resident import extract_resident
     from .avl import extract_avl
     from .rowedit import extract_rows
     from .address import extract_address
@@ -46,6 +47,7 @@ else:
     from history import extract_transfer, extract_replay
     from rank import extract_rank
     from prefix import extract_prefix
+    from resident import extract_resident
     from avl import extract_avl
     from rowedit import extract_rows
     from address import extract_address
@@ -189,6 +191,7 @@ def main():
             "ProjectionGuard": extract_projection_guard,
             "RankProgram": extract_rank,
             "PrefixProgram": extract_prefix,
+            "SyntaxProgram": extract_resident,
             "WeightProgram": lambda: extract_rank(weighted=True),
             "TreeProgram": extract_avl,
             "Edges": extract_rows,

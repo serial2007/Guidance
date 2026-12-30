@@ -1,6 +1,7 @@
 #pragma once
 #include "editor/layouttrace.h"
 #include "editor/ranktree.h"
+#include "editor/residentblocks.h"
 #include "editor/semanticlines.h"
 #include "editor/sourcesyntax.h"
 #include <QTextBlock>
@@ -63,17 +64,19 @@ class SourceOutline final : private RankTree<SourceMarks> {
     auto result = following(t->left, row) + t->value.syntax.closers;
     return result.pass && t->right ? result+t->right->total.syntax.closers : result;
   }
-  bool affectsSuffix = false;
+  Rendering::BlockRange damage{};
   bool pendingFence = false;
   int preparedLength = -1;
 public:
   quint8 closersFrom(int row) const { return following(tree, row).found; }
-  bool extendedDamage() const { return affectsSuffix; }
-  void clear() { tree.reset(); pendingFence = affectsSuffix = false; preparedLength = -1; }
+  Rendering::BlockRange syntaxDamage() const { return damage; }
+  bool extendedDamage() const { return damage.end == Rendering::BlockRange::pastAll; }
+  void clear() { tree.reset(); pendingFence = false; damage = {}; preparedLength = -1; }
   void reset(const SemanticLines &lines) {
     tree = build(lines, 0, lines.rows());
     preparedLength = lines.length();
-    pendingFence = affectsSuffix = false;
+    pendingFence = false;
+    damage = {};
   }
   // The caller verifies snapshot identity. The shape checks also reject
   // text whose separators Qt interpreted differently during setPlainText.
@@ -85,7 +88,8 @@ public:
     }
     tree = std::move(prepared.tree);
     prepared.preparedLength = preparedLength = -1;
-    pendingFence = affectsSuffix = false;
+    pendingFence = false;
+    damage = {};
     return true;
   }
   bool canRestart(const QTextDocument *doc) const {
@@ -111,11 +115,19 @@ public:
   Change change(const QTextDocument *doc, int pos, int added) {
     if (preparedLength >= 0) clear();
     if (!tree) return Change::Structural;
+    if (!doc || pos < 0 || added < 0 || pos >= doc->characterCount()) {
+      clear();
+      return Change::Structural;
+    }
     const auto first = doc->findBlock(pos);
-    const auto last = doc->findBlock(qMin(pos+added, doc->characterCount()-1));
+    const auto last = doc->findBlock(pos + qMin(added,doc->characterCount()-1-pos));
+    if (!first.isValid() || !last.isValid()) {
+      clear();
+      return Change::Structural;
+    }
     const int at = first.blockNumber(), after = last.blockNumber()-at+1;
-    const int before = count(tree)-doc->blockCount()+after;
-    if (!first.isValid() || !last.isValid() || before < 1 || after < 1 || at+before > count(tree)) {
+    const int before = count(tree)-(doc->blockCount()-after);
+    if (before < 1 || after < 1 || before > count(tree)-at) {
       clear();
       return Change::Structural;
     }
@@ -144,17 +156,18 @@ private:
     // rows, including those across blank lines. No offscreen row is read.
     const auto incoming = around.prefix.syntax.paths[SourceSyntax::Start];
     const auto beforeState = a.syntax.paths[incoming.state], afterState = b.syntax.paths[incoming.state];
-    affectsSuffix = incoming.named() || beforeState.named() || afterState.named() ||
+    const bool dependencies = incoming.named() || beforeState.named() || afterState.named() ||
                     incoming.nativeLanguage() || beforeState.nativeLanguage() || afterState.nativeLanguage() ||
                     beforeState.state != afterState.state || beforeState.spans != afterState.spans ||
                     a.syntax.closers.pass != b.syntax.closers.pass ||
                     a.syntax.closers.found != b.syntax.closers.found;
+    damage = Rendering::BlockRange::afterSplice(count(tree),at,before,after,dependencies);
     const auto old = a.markers, next = b.markers;
     const int suffix = around.suffix.markers;
     const bool setext = around.firstAfter.markers == Underline;
     if (!old && !next && !setext) return Change::None;
     // A fence can only hide or reveal candidates at or after this edit.
-    // The syntax window still needs affectsSuffix. A later ATX insertion
+    // The syntax window still needs its damage range. A later ATX insertion
     // must first resolve whether it falls inside the changed fence.
     if (!((old | next | suffix) & (Marker | Underline | Hash))) {
       pendingFence = true;

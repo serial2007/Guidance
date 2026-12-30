@@ -6,9 +6,11 @@ container writer is a different path, not a successful raw-slice command.
 """
 if __package__:
     from .frames import methods, init, expect, early, returned, arrow
+    from .resident import source_notification
     from .viewport import expr, strip, checked, walk, lower, unique
 else:
     from frames import methods, init, expect, early, returned, arrow
+    from resident import source_notification
     from viewport import expr, strip, checked, walk, lower, unique
 
 
@@ -169,11 +171,12 @@ def code_rows(write):
 
 
 def extract_commands():
-    m = methods("editor/editor.h", "Editor", {"publishSlice":3,"publishLanguage":2,"codeActions":0,
+    m = methods("editor/editor.h", "Editor", {"Editor":0,"publishSlice":3,"publishLanguage":2,"codeActions":0,
                                              "writeVerbatim":3,"recordedSpelling":5,
                                              "pasteSourceRows":1,"prepareFenceProjection":4,
                                              "noteFenceDependency":2,"describeBodyInput":1,"sourceBoundary":3,
                                              "installFenceProjection":3,"reconcileFences":0})
+    source_notification(m["Editor"])
     code_rows(m["writeVerbatim"])
     return "\n".join(["From Corelib Require Import Lists.ListDef.",
                       "Require Import EditRender Kernel StringEditor Native KeptRuns FenceProgram.",

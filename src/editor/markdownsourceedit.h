@@ -78,7 +78,12 @@ private:
           ++LayoutTrace::current->highlightRows;
         const auto ticket = highlighted.request(b.blockNumber());
         highlighter()->rehighlightBlock(b);
-        highlighted.publish(ticket);
+        if (!highlighted.publish(ticket)) {
+          // A nested edit revoked this pass. Its predecessor state is
+          // stale for the remaining rows too. Restart from the index.
+          viewport()->update();
+          break;
+        }
       }
     }
     highlighted.retain(next);
@@ -117,20 +122,11 @@ public:
       viewport()->update();
     }
   }
-  void invalidateSyntax(int pos, int added) {
-    if (!localSyntax || !highlighted.size()) return;
-    // A changed closer can also affect a preceding opener. The prefix
-    // index resolves new state at the next request, even after a far jump.
-    const int count = document()->blockCount();
-    Rendering::BlockRange damage{0, count};
-    if (!outlineIndex.extendedDamage()) {
-      const auto a = document()->findBlock(pos);
-      const auto z = document()->findBlock(qMin(pos+added, document()->characterCount()-1));
-      if (a.isValid() && z.isValid())
-        damage = {int(RenderKernel::predecessor(a.blockNumber())),
-                  int(RenderKernel::successor(z.blockNumber(),count-1))+1};
-    }
-    if (highlighted.mark(damage, Rendering::Dirty::Content)) viewport()->update();
+  void invalidateSyntax() {
+    // The index already owns the exact old and new cuts. Revoke even
+    // when the first row is still being prepared and has no slot yet.
+    if (localSyntax && highlighted.mark(outlineIndex.syntaxDamage(), Rendering::Dirty::Content))
+      viewport()->update();
   }
   void invalidateHighlightSize() {
     refreshSizes = !document()->isEmpty();
@@ -161,9 +157,6 @@ public:
         measure();
       });
     };
-    connect(document(), &QTextDocument::blockCountChanged, this, [this] {
-      highlighted.clear();
-    });
     connect(this,&QPlainTextEdit::cursorPositionChanged,this,[this] {
       if (upstream>=0 && textCursor().position()!=upstream) {
         upstream=-1;
