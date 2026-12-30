@@ -38,6 +38,7 @@ if __package__:
     from .refhistory import extract_ref_history
     from .refprojection import extract_ref_projection
     from .references import extract_references
+    from .cellparagraph import extract_paragraphs
     from .history_entry import extract_history_entry
     from .source_call import extract_source_call
     from .scriptface import extract_script_face
@@ -87,6 +88,7 @@ else:
     from refhistory import extract_ref_history
     from refprojection import extract_ref_projection
     from references import extract_references
+    from cellparagraph import extract_paragraphs
     from history_entry import extract_history_entry
     from source_call import extract_source_call
     from scriptface import extract_script_face
@@ -251,6 +253,7 @@ def main():
             "RefHistoryProgram": extract_ref_history,
             "RefProjectionProgram": extract_ref_projection,
             "ReferenceProgram": extract_references,
+            "CellParagraphProgram": extract_paragraphs,
             "ContainerProgram": extract_container_scope,
             "InlineProgram": lambda: extract_inline_scope(translate_header),
             "MathKernel": lambda: translate_header(KERNEL.with_name("mathkernel.h"), "MathKernel"),

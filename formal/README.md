@@ -30,10 +30,13 @@ python3 -B formal/check.py
 | 格内对象与格式 | [CellSpelling.v](CellSpelling.v) 的 `exact_fragments` 和 `object_in_field` 对任意片段划分检查选中的字符与元数据。该结论止于送入 Markdown 写入器的参数和对象分派。公式、图片、代码、注音各自内部的全部编码规则仍有独立的证明义务。 |
 | 格内代码叠加粗体、斜体、删除线 | [Emphasis.v](Emphasis.v) 中 `cannot_swallow` 证明不同强调组合不能共用同一组标记。`direct_code_in_table` 从表格重读得到原列位置，写入带强调的行内代码，验证前后原文、起止标记及三个属性位。`reread_native_column` 在没有额外裸分隔符的原生字段上重新分列，再从新列的两侧读回强调标记。`table_code_roundtrip` 单独覆盖修复格编码，避免将其转义规则套给原生代码。 |
 | 格内代码与多个段落 | [InlineScope.v](InlineScope.v) 核对完整代码格的所有权、段落实体的转义奇偶和等长反引号配对。[MathScope.v](MathScope.v) 的 `required_edges`、`complete_fields`、`ambiguous_fields` 区分必要分隔符、含竖线的公式及列数冲突。 |
+| 多段单元格内的修复 | [CellParagraph.v](CellParagraph.v) 的 `at_point` 从输入位置计算段落序号和对应源码区间。每个显示段由不含 LF 的字符序列组成，任意段数、重复内容、空段和行内对象都允许。`multi_repair` 将物理段定位与 `RangeBuilder::middle` 的实际裁切相接，证明写回和逆写入不越过该段，重读保留输入。`complete_peer` 和 `quoted_entity` 区分下一段内已配对的反引号和代码本身包含的段落实体。条件是分段器交付的字段和显示段数相等，分段相等本身不能证明每个语法插件的解析正确。 |
 
 这里的原文单元是逻辑字符串的 UTF-16 单元。授权正确、显示命中正确、物理编码及换行还原正确是不同命题。上述结果没有证明每个 GUI 入口都把用户意图转成了恰好的保留区间，也没有把文件编码器的所有分支作为定理前提暗中放行。
 
 ### 跨行结构与修复行
+
+[ScopeBoundaries.v](ScopeBoundaries.v) 的 `arbitrary_splice` 对新旧长度不同、边界可增删的任意区间，求出两侧仍然独立的解析范围。删除最后一道隔离边界后，相邻两段可能需要一起复查。`exact_write` 证明复查范围扩张不增加写权限。若链接定义改变了远处的解析结果，受影响的引用也属于新的解析输入。
 
 | 证明文件 | 机器检查的边界 |
 | --- | --- |

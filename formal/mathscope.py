@@ -153,7 +153,8 @@ def field_selection(choose, fields):
         expect(first,("+","offset","start"))
         expect(last,("+","offset",end))
 
-    text, _, offset, _, _, start, scan, trailing, done = fields
+    text, _, offset, _, _, code_index, start, scan, trailing, done = fields
+    expect(init(code_index,"code"),("if","spans","text",("rect",)))
     expect(init(text,"text"),((("construct","QStringView","line"),"trimmed"),))
     expect(init(offset,"offset"),("construct","int",("-",("text.data",),("line.constData",))))
     expect(init(start,"start"),("if",("text.startsWith","124"),"1","0"))
@@ -176,8 +177,12 @@ def field_selection(choose, fields):
     current = ("operator[]","text","i")
     expect(slash,("operator==",current,"92"))
     expect(unique(skip["inner"]),("++","i"))
-    code, _, sep = mixed["inner"]
+    code, active, sep = mixed["inner"]
     expect(code,("&&","spans",("operator==",current,"96")))
+    read,skip=active["inner"]
+    expect(init(read,"end"),("code.end","i"))
+    expect(skip["inner"][0],(">","end","i"))
+    expect(skip["inner"][1],("=","i",("-","end","1")))
     expect(sep["inner"][0],("operator==",current,"124"))
     emit,save=sep["inner"][1]["inner"]
     append(emit,"i")

@@ -35,12 +35,12 @@ def candidates(visit):
     at=("b.position",)
     stop=("-",("+",at,("b.length",)),"1")
     expect(init(find,"cell"),("table.cellAt",at))
-    expect(init(owner,"field"),("this.bodyOwners.cell","this.markdown","this.bodyBaseline.visible",
-                                 ("*","table"),"cell"))
+    expect(init(owner,"field"),("this.bodyOwners.cellParagraph","this.markdown","this.bodyBaseline.visible",
+                                 ("*","table"),"cell",at))
     rejectCell=lower(early(gate,None),{("field.operator bool",):"bound",
-           ("!=",("cell.firstPosition",),at):"(negb begins)",
-           ("!=",("cell.lastPosition",),stop):"(negb ends)"})
-    expect(assign,("operator=","range",("operator*","field")))
+           ("!=",(arrow("field","body"),"first"),at):"(negb begins)",
+           ("!=",(arrow("field","body"),"last"),stop):"(negb ends)"})
+    expect(assign,("operator=","range",arrow("field","raw")))
     owner,gate,assign=line["inner"]
     expect(init(owner,"line"),("this.bodyOwners.lineAt",at))
     rejectLine=lower(early(gate,None),{("line.operator bool",):"bound",arrow("line","fence"):"fenced",

@@ -313,36 +313,54 @@ BlockSources blockSources(const QString &text);
 // Once a header is known its arity precedes optional inline syntax.
 // With no header, recognize complete inline spans in isolation.
 QList<QPair<int, int>> tableCells(const QString &line, int expected = 0);
-// A physical cell can contain several independently editable paragraphs.
-// Separators belong to neither side. Backslashes quote one unit, so a
-// pair of backslashes still exposes the following paragraph marker.
-inline QList<QPair<int,int>> cellParagraphs(QStringView field) {
-  constexpr QStringView marker=u"&#x2029;";
-  if (!field.contains(marker)) return {{0,int(field.size())}};
-  // An entity in a complete code span is literal. Pair equal runs in
-  // one reverse pass so unmatched openers never rescan later paragraphs.
-  QHash<int,int> closing;
-  if (field.contains(u'`')) {
-    QHash<int,int> next;
+inline constexpr QStringView cellBreak=u"&#x2029;";
+// An entity inside code is literal. An unmatched opener cannot take the
+// start of a complete span in the next paragraph. Use the same ownership
+// to find both column boundaries and paragraph separators.
+class CellCode final {
+  struct Run { int past, paragraph; bool pairedHere; };
+  QHash<int,int> ends;
+public:
+  static constexpr bool owns(bool same, bool pairedHere) { return same || !pairedHere; }
+  explicit CellCode(QStringView field) {
+    if (!field.contains(u'`')) return;
+    QHash<int,Run> next;
+    int paragraph=0;
     for (int i=int(field.size());i>0;) {
-      if (field[i-1]!=u'`') { --i; continue; }
+      if (field[i-1]!=u'`') {
+        --i;
+        if (field[i]==u'&' && field.sliced(i).startsWith(cellBreak)) {
+          int first=i;
+          while (first>0 && field[first-1]==u'\\') --first;
+          if ((i-first)%2==0) ++paragraph;
+        }
+        continue;
+      }
       const int past=i;
       while (i>0 && field[i-1]==u'`') --i;
       const int width=past-i;
-      if (next.contains(width)) closing.insert(i,next.value(width));
-      next.insert(width,past);
+      const auto later=next.constFind(width);
+      const bool same=later!=next.cend() && later->paragraph==paragraph;
+      if (later!=next.cend() && owns(same,later->pairedHere)) ends.insert(i,later->past);
+      next.insert(width,{past,paragraph,same});
     }
   }
+  int end(int start) const { return ends.value(start,start); }
+};
+static_assert(CellCode::owns(true,true) && CellCode::owns(false,false) && !CellCode::owns(false,true));
+inline QList<QPair<int,int>> cellParagraphs(QStringView field) {
+  if (!field.contains(cellBreak)) return {{0,int(field.size())}};
+  const CellCode code(field);
   QList<QPair<int,int>> result;
   int start=0;
   for (int i=0; i<field.size();) {
     if (field[i]==u'\\' && i+1<field.size()) {
       i+=2;
-    } else if (field[i]==u'`' && closing.contains(i)) {
-      i=closing.value(i);
-    } else if (field[i]==u'&' && field.sliced(i).startsWith(marker)) {
+    } else if (field[i]==u'`' && code.end(i)>i) {
+      i=code.end(i);
+    } else if (field[i]==u'&' && field.sliced(i).startsWith(cellBreak)) {
       result.append({start,i});
-      i+=marker.size();
+      i+=cellBreak.size();
       start=i;
     } else ++i;
   }

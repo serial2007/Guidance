@@ -396,5 +396,26 @@ public:
     if (left == right && right-padding > 1) left = right = padding+(right-padding)/2;
     return Slice{at+left, at+right};
   }
+  // A cell paragraph marker is one logical LF but several source units.
+  // Use the original point: a paste can already have split the live row.
+  std::optional<Line> cellParagraph(const QString &source,const SourceFormat::Origins &visible,
+                                    const QTextTable &table,const QTextTableCell &slot,int point) const {
+    const auto field=cell(source,visible,table,slot);
+    if (!field) return {};
+    const int begin=visible.original(slot.firstPosition()-1)+1;
+    const int end=visible.original(slot.lastPosition());
+    if (begin<=0 || point<begin || point>end || end>visible.text.size()) return {};
+    const auto body=QStringView(visible.text).sliced(begin,end-begin);
+    const auto raw=QStringView(source).sliced(field->first,field->last-field->first);
+    const auto parts=SourceFormat::cellParagraphs(raw);
+    if (body.count(u'\n')+1!=parts.size()) return {};
+    const int offset=point-begin;
+    const auto preceding=body.first(offset);
+    const auto part=parts.at(preceding.count(u'\n'));
+    const int first=int(preceding.lastIndexOf(u'\n'))+1;
+    const int lf=int(body.indexOf(u'\n',offset));
+    return Line{{begin+first,lf<0 ? end : begin+lf},
+                {field->first+part.first,field->first+part.second}};
+  }
 };
 } // namespace Logical

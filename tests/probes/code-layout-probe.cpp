@@ -111,7 +111,9 @@ static void referenceRepair(QApplication &app, Editor *ed, WritingPage *page,
     for (auto input : {Input::Key,Input::Commit,Input::Paste}) {
       const auto fixture=[&](const QString &definition) {
         const auto declarations=definition+neighbours+"\n\n";
-        return QString("BEGIN\n\n")+(before ? declarations : "")+host(grid,"[text][id]")+
+        const auto field=grid && neighbours.contains("other")
+            ? "**peer**&#x2029;[text][id]&#x2029;**peer**" : "[text][id]";
+        return QString("BEGIN\n\n")+(before ? declarations : "")+host(grid,field)+
                "\n\n"+(before ? "" : declarations)+"SENTINEL";
       };
       const auto original=fixture("[id]:"), expected=fixture("[id]: image.png");
@@ -152,6 +154,35 @@ static void referenceRepair(QApplication &app, Editor *ed, WritingPage *page,
       load(expected);
       check(resolved()==visible,"definition left a phantom paragraph or moved a dependent reference");
     }
+  // An E paragraph can be shorter or longer than the source immediately
+  // before it. The other paragraphs and the next cell can even have the
+  // same text. An edited delimiter cannot land in the entity or a peer.
+  const QList<QPair<QString,QString>> examples={
+    {"**BAD","**"},{"$BAD","$"},{"[BAD](url",")"},{"<span style='color:red'>BAD","</span>"},
+    {"`BAD","`"},{"[BAD][id","]"},{"~~BAD","~~"}
+  };
+  for (const auto &[broken,close] : examples) for (int n=0;n<3;++n) {
+    const QString peer=broken.startsWith(u'`') ? "`tick|inside`" : "**good**";
+    const auto wrap=[&](const QString &text) {
+      QStringList rows={peer,peer};
+      rows.insert(n,text);
+      return "START\n\n| A | B |\n|:---|---:|\n| "+rows.join("&#x2029;")+
+             " | **good** |\n|after|end|\n\nSENTINEL\n\n[id]: target.md";
+    };
+    const auto original=wrap(broken),expected=wrap(broken+close);
+    load(original);
+    const auto c=page->document()->find("BAD");
+    check(c.currentTable() && Markdown::sourceLine(c.block()),"E paragraph lost its table or rank");
+    complete(c.block(),n==0 ? Input::Key : n==1 ? Input::Commit : Input::Paste,close);
+    leave();
+    const auto display=page->document()->toRawText();
+    check(ed->currentMarkdown()==expected && !Markdown::sourceLine(page->document()->find("BAD").block()),
+          "repair escaped the original paragraph");
+    check(ed->stepHistory(false) && ed->currentMarkdown()==original,"multi-paragraph E undo");
+    check(ed->stepHistory(true) && ed->currentMarkdown()==expected,"multi-paragraph E redo");
+    load(expected);
+    check(page->document()->toRawText()==display,"multi-paragraph repair changed on reopen");
+  }
   page->document()->setBaseUrl(base);
 }
 

@@ -927,6 +927,7 @@ QList<QPair<int,int>> fieldsOf(const QString &line, bool spans) {
   const int offset = int(text.data()-line.constData());
   QList<QPair<int,int>> fields;
   Formula::MathScope math;
+  const CellCode code(spans ? text : QStringView{});
   int start = text.startsWith('|') ? 1 : 0;
   for (int i = start; i < text.size(); ++i) {
     const auto unit = text.at(i).unicode();
@@ -943,11 +944,8 @@ QList<QPair<int,int>> fieldsOf(const QString &line, bool spans) {
     } else if (text[i] == '\\') {
       ++i;
     } else if (spans && text[i] == '`') {
-      const int from = i;
-      while (i + 1 < text.size() && text[i + 1] == text[from]) ++i;
-      const auto delim = text.mid(from, i - from + 1);
-      const int end = text.indexOf(delim, i + 1);
-      if (end > i) i = end + delim.size() - 1;
+      const int end=code.end(i);
+      if (end>i) i=end-1;
     } else if (text[i] == '|') {
       fields.append({offset+start, offset+i});
       start = i + 1;

@@ -3681,9 +3681,9 @@ private:
       Logical::BodyOwners::Slice range;
       if (table) {
         const auto cell=table->cellAt(b.position());
-        auto field=bodyOwners.cell(markdown,bodyBaseline.visible,*table,cell);
-        if (!field || cell.firstPosition()!=b.position() || cell.lastPosition()!=b.position()+b.length()-1) return;
-        range=*field;
+        const auto field=bodyOwners.cellParagraph(markdown,bodyBaseline.visible,*table,cell,b.position());
+        if (!field || field->body.first!=b.position() || field->body.last!=b.position()+b.length()-1) return;
+        range=field->raw;
       } else {
         const auto line=bodyOwners.lineAt(b.position());
         if (!line || line->fence || line->body.first!=b.position() || line->body.last!=b.position()+b.length()-1)
@@ -9144,18 +9144,16 @@ private:
   std::optional<Written> writeCellRange(const BodyGap &g, QTextTable &grid,
                                         const QTextTableCell &cell) const {
     const auto &base = bodyBaseline.visible;
-    const auto owner = bodyOwners.cell(markdown, base, grid, cell);
-    if (!owner) return {};
-    const int begin = base.original(cell.firstPosition()-1)+1;
-    const int end = base.original(cell.lastPosition());
-    if (begin <= 0 || end < begin || end > base.text.size() ||
-        g.before < begin || g.before+g.removed > end) return {};
-    const auto old = QStringView(markdown).sliced(owner->first, owner->last-owner->first);
+    const auto line = bodyOwners.cellParagraph(markdown,base,grid,cell,g.before);
+    if (!line) return {};
+    const auto &owner=line->raw;
+    const int begin=line->body.first, end=line->body.last;
+    if (g.before+g.removed>end) return {};
+    const auto old = QStringView(markdown).sliced(owner.first,owner.last-owner.first);
     const auto original = QStringView(base.text).sliced(begin, end-begin);
     const int first = g.start, last = g.start+g.length;
     if (!ScopeKernel::inside(first,last,cell.firstPosition(),cell.lastPosition())) return {};
-    if (Markdown::sourceLine(cell.firstCursorPosition().block()) &&
-        cell.firstCursorPosition().block()==cell.lastCursorPosition().block()) {
+    if (Markdown::sourceLine(grid.document()->findBlock(first))) {
       // A new separator can also be exposed by deleting a quoting
       // neighbour. Encode the logical result of this grant, then limit
       // the raw edit to the changed portion of the bound field.
@@ -9164,7 +9162,7 @@ private:
       next.replace(g.before-begin,g.removed,EditHistory::captureUnits(grid.document(),first,g.length));
       const auto encoded=Markdown::RepairField::encode(next);
       const auto part=SourceEdit::RangeBuilder<>::middle(old,encoded);
-      const int at=owner->first+int(part.before);
+      const int at=owner.first+int(part.before);
       return Written{g.before,g.removed,g.length,at,at+int(part.removed),encoded.mid(part.after,part.added)};
     }
     if (old != original || original.contains(QChar::ObjectReplacementCharacter)) return {};
@@ -9206,8 +9204,8 @@ private:
     const int at = g.before-begin;
     if (!old.isEmpty() && (old.contains(u'_') || old.contains(u'*') || old.contains(u'~') ||
                             old.contains(u'[') || old.contains(u'\x60'))) return {};
-    return Written{g.before, g.removed, g.length, owner->first+at,
-                   owner->first+at+g.removed, std::move(inserted)};
+    return Written{g.before, g.removed, g.length, owner.first+at,
+                   owner.first+at+g.removed, std::move(inserted)};
   }
   struct TableCommand {
     QPointer<QTextTable> owner;

@@ -275,29 +275,24 @@ def check_cells(m, paragraphs):
     code=("field.sliced",("+","at","2"),("-",("-",("-",("field.size",),("closing.size",)),"at"),"2"))
     expect(append,("result.append",("fields",("+","start","a"),("field.toString",),
                                   ((language,"toString"),),((code,"toString"),))))
-    marker,quick,_,paired,_,first,forward,last,result=paragraphs
-    checked(literals(marker)==['u"&#x2029;"'],"paragraph spelling")
-    expect(quick["inner"][0],("!",("field.contains","marker","default")))
-    reverse=paired["inner"][1]["inner"][1]["inner"][-1]["inner"]
-    expect(init(reverse[3],"width"),("-","past","i"))
-    expect(reverse[4]["inner"][0],("next.contains","width"))
-    expect(reverse[4]["inner"][1],("closing.insert","i",("next.value","width")))
-    expect(reverse[5],("next.insert","width","past"))
+    quick,index,_,first,forward,last,result=paragraphs
+    expect(quick["inner"][0],("!",("field.contains","cellBreak","default")))
+    expect(init(index,"code"),"field")
     expect(init(first,"start"),"0")
     slash,skip,tick=forward["inner"][-1]["inner"][0]["inner"]
     ch=("operator[]","field","i")
     expect(slash,("&&",("operator==",ch,"92"),("<",("+","i","1"),("field.size",))))
     expect(unique(skip["inner"]),("+=","i","2"))
-    expect(tick["inner"][0],("&&",("operator==",ch,"96"),("closing.contains","i")))
-    expect(unique(tick["inner"][1]["inner"]),("=","i",("closing.value","i")))
+    expect(tick["inner"][0],("&&",("operator==",ch,"96"),(">",("code.end","i"),"i")))
+    expect(unique(tick["inner"][1]["inner"]),("=","i",("code.end","i")))
     boundary,emit,next_=tick["inner"][2]["inner"]
-    expect(boundary,("&&",("operator==",ch,"38"),((("field.sliced","i"),"startsWith"),"marker","default")))
+    expect(boundary,("&&",("operator==",ch,"38"),((("field.sliced","i"),"startsWith"),"cellBreak","default")))
     put,advance,copy=emit["inner"]
     for node,end in ((put,"i"),(last,("construct","int",("field.size",)))):
         push,value=strip(node)["inner"]
         expect(push,"result.append")
         checked(list(map(expr,strip(value)["inner"]))==["start",end],"paragraph endpoints")
-    expect(advance,("+=","i",("marker.size",)))
+    expect(advance,("+=","i",("cellBreak.size",)))
     expect(copy,("=","start","i"))
     expect(next_,("++","i"))
     returned(result,"result")

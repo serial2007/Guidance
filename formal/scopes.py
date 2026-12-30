@@ -105,10 +105,19 @@ def check_coordinates(m):
     expect(owner[-3],("trimCellPadding","line","left","right"))
     returned(owner[-1],("construct","Slice",("fields",("+","at","left"),("+","at","right"))))
     write=m["writeCellRange"]
+    expect(init(write[1],"line"),("this.bodyOwners.cellParagraph","this.markdown","base","grid","cell","g.before"))
+    expect(init(write[3],"owner"),(("operator->","line"),"raw"))
+    body=(("operator->","line"),"body")
+    checked([(n["name"],expr(n["inner"][0])) for n in write[4]["inner"]]==
+            [("begin",(body,"first")),("end",(body,"last"))],"original paragraph, not entire cell")
+    expect(write[5]["inner"][0],(">",("+","g.before","g.removed"),"end"))
+    expect(init(write[6],"old"),((("construct","QStringView","this.markdown"),"sliced"),
+           "owner.first",("-","owner.last","owner.first")))
+    expect(init(write[7],"original"),((("construct","QStringView","base.text"),"sliced"),
+           "begin",("-","end","begin")))
     expect(write[9]["inner"][0],("!",("inside","first","last",("cell.firstPosition",),("cell.lastPosition",))))
     condition, body=write[10]["inner"]
-    cursor=((("cell.firstCursorPosition",),"block"),)
-    expect(condition,("&&",("sourceLine",cursor),("operator==",cursor,((("cell.lastCursorPosition",),"block"),))))
+    expect(condition,("sourceLine",((("grid.document",),"findBlock"),"first")))
     verify,local,patch,encode,shrink,dest,done=body["inner"]
     expect(verify["inner"][0],("operator!=",("decode","old"),"original"))
     expect(init(local,"next"),("original.toString",))
@@ -116,7 +125,7 @@ def check_coordinates(m):
                   ("captureUnits",("grid.document",),"first","g.length")))
     expect(init(encode,"encoded"),("encode","next"))
     expect(init(shrink,"part"),("middle","old","encoded"))
-    expect(init(dest,"at"),("+",(("operator->","owner"),"first"),("construct","int","part.before")))
+    expect(init(dest,"at"),("+","owner.first",("construct","int","part.before")))
     returned(done,("construct","Written",("fields","g.before","g.removed","g.length","at",
                          ("+","at",("construct","int","part.removed")),
                          ("encoded.mid","part.after","part.added"), *("fieldDefault",)*4)))

@@ -2170,13 +2170,38 @@ public:
         enforceListMarkerFonts(b);
     stabilizeBodyLines(first, last.next());
   }
+  struct GutterWidths {
+    quint64 revision = 0;
+    int number = 0;
+    qreal dpi = 0, ratio = 0;
+    bool errors = false;
+    QHash<QFont, int> widths;
+  };
+  // Row layout, replay validation and painting request the same gutter.
+  // Retain exact widths for a bounded set of fonts on this page only.
+  mutable GutterWidths gutterWidths;
   int displayGutter() const {
     if (!longestFence) return 0;
-    const auto metrics = QFontMetrics(codeNumberFont());
-    const int digits = preferences().value("codeLineNumbers", false).toBool()
-        ? metrics.horizontalAdvance(QString::number(longestFence)) : 0;
-    const int width = codeScroll.fences.hasSourceLines() ? qMax(digits, metrics.horizontalAdvance(u'E')) : digits;
-    return width ? width + 14 : 0;
+    const int number = preferences().value("codeLineNumbers", false).toBool() ? longestFence : 0;
+    const bool errors = codeScroll.fences.hasSourceLines();
+    if (!number && !errors) return 0;
+    const auto font = codeNumberFont();
+    const QFontMetrics metrics(font);
+    auto &cache = gutterWidths;
+    const auto revision = MonoMetrics::fontRevision();
+    const auto dpi = metrics.fontDpi();
+    const auto ratio = viewport()->devicePixelRatioF();
+    if (cache.revision != revision || cache.number != number || cache.errors != errors ||
+        cache.dpi != dpi || cache.ratio != ratio)
+      cache = {revision, number, dpi, ratio, errors, {}};
+    const auto it = cache.widths.constFind(font);
+    if (it != cache.widths.cend()) return *it;
+    const int digits = number ? metrics.horizontalAdvance(QString::number(number)) : 0;
+    const int width = errors ? qMax(digits, metrics.horizontalAdvance(u'E')) : digits;
+    const int pixels = width ? width + 14 : 0;
+    if (cache.widths.size() >= 32) cache.widths.clear();
+    cache.widths.insert(font, pixels);
+    return pixels;
   }
   void updateCodeGutter() {
     longestFence = codeScroll.fences.longest();
@@ -6971,6 +6996,9 @@ public:
         || event->type() == QEvent::DevicePixelRatioChange
 #endif
         ;
+    if (displayChanged || event->type() == QEvent::ApplicationFontChange ||
+        event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange)
+      gutterWidths.widths.clear();
     if (!displayChanged || changingWindow || !surface.windowed())
       return QTextEdit::event(event);
     // A monitor change need not generate a resize in logical coordinates.
