@@ -119,7 +119,7 @@ QString literal(QStringView text, bool cell, bool escaped, bool start, bool labe
 }
 
 class InlineWriter {
-  const bool pure, cell, heading;
+  const bool pure, cell, heading, independent;
   QString result;
   QString href, title, label;
   QStringList css;
@@ -168,7 +168,14 @@ class InlineWriter {
   }
   void link(const QString &next = {}, const QString &tooltip = {}) {
     if (href == next && title == tooltip) return;
-    flush();
+    // Decide at the link boundary, never at a font or emphasis boundary.
+    if (!href.isEmpty() && label.isEmpty() && styled.isEmpty() && runs.size()==1 &&
+        !runs.first().style && !runs.first().quoted && LinkText::plain(runs.first().text, independent)) {
+      label = std::move(runs.first().text);
+      runs.clear();
+    } else {
+      flush();
+    }
     if (!href.isEmpty()) {
       int depth = 0;
       for (auto c : std::as_const(label)) {
@@ -231,8 +238,9 @@ class InlineWriter {
   }
 
 public:
-  InlineWriter(const QTextBlock &b, bool plain, bool inCell)
-      : pure(plain), cell(inCell), heading(b.blockFormat().headingLevel() > 0) {}
+  InlineWriter(const QTextBlock &b, bool plain, bool inCell, bool standalone=false)
+      : pure(plain), cell(inCell), heading(b.blockFormat().headingLevel() > 0),
+        independent(standalone && !inCell) {}
 
   QString render(const QTextBlock &b, QChar column = {}) {
     if (verbatim(b)) return b.text();
@@ -306,13 +314,8 @@ public:
 
 QString quoteCode(const QString &literal) { return codeSpan(literal); }
 
-QString write(QTextDocument *doc, bool pure, bool inCell) {
-  if (doc->isEmpty() && bodyLine(doc->begin())) return {};
-  return writeBlocks(doc->begin(), doc->lastBlock(), pure, inCell);
-}
-
 static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool inCell, bool afterTable,
-                             bool complete=true, bool attachStyles=true) {
+                             bool complete=true, bool attachStyles=true, bool standalone=false) {
   BlockWriter writer;
   if (afterTable) writer.appendTable({});
   QList<QTextTable *> grids;
@@ -324,12 +327,19 @@ static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool 
       }));
       b = table->lastCursorPosition().block();
     } else {
-      writer.append(b, InlineWriter(b, pure, inCell).render(b));
+      writer.append(b, InlineWriter(b, pure, inCell, standalone).render(b));
     }
   }
   writer.finish(complete);
   if (attachStyles && !pure && !grids.isEmpty()) TableCss::insert(writer.result, grids);
   return writer.result;
+}
+QString write(QTextDocument *doc, bool pure, bool inCell) {
+  if (doc->isEmpty() && bodyLine(doc->begin())) return {};
+  // Detached owners cannot rule out a shortcut reference in the rest
+  // of the file. Only a standalone export has the whole definition scope.
+  const bool independent = !inCell && doc->find(QStringLiteral("]:")).isNull();
+  return writeSequence(doc->begin(),doc->lastBlock(),pure,inCell,false,true,true,independent);
 }
 QString writeOwner(QTextBlock first, QTextBlock last, bool pure) {
   return writeSequence(first,last,pure,false,false,false,false);

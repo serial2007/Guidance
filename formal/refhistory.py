@@ -5,9 +5,11 @@ and growth are represented by their two endpoints; no intermediate
 subtraction in Rocq is used for a negative value.
 """
 if __package__:
+    from .references import inline_guard
     from .frames import methods, init, expect, early, arrow, returned
     from .viewport import checked, expr, strip, unique, walk, editor_declaration, lower
 else:
+    from references import inline_guard
     from frames import methods, init, expect, early, arrow, returned
     from viewport import checked, expr, strip, unique, walk, editor_declaration, lower
 
@@ -120,18 +122,22 @@ def inverse(step):
             "target.replaceCount","target.count","target.closed")))
     guard,body=case[3]["inner"]
     expect(guard,("target.siblings.operator bool",))
-    _,_,shift,end,loop,issue=body["inner"]
-    expect(init(shift,"shift"),("-","target.replaceCount","target.count"))
-    expect(init(end,"end"),("+","target.block","target.count"))
+    _,_,saved,live,loop,issue=body["inner"]
+    expect(init(saved,"savedEnd"),("+",("construct","qint64","target.block"),"target.count"))
+    expect(init(live,"liveEnd"),("+",("construct","qint64","target.block"),"target.replaceCount"))
     expect(loop["inner"][1]["inner"][0]["inner"][-1],("operator*","target.siblings"))
-    at,reject,save,advance,stop=loop["inner"][-1]["inner"]
-    expect(init(at,"first"),("+","part.block","shift"))
-    guard=early(reject,False)
-    checked(guard[1][1][1][1][1]==("<","part.block","end"),"ordered nonoverlapping targets")
-    expect(save,(arrow("others","push_back"),("capture",("this.doc.operator QTextDocument *",),
-          "first","0","0","part.replaceCount","part.count","part.closed")))
-    expect(advance,("+=","shift",("-","part.replaceCount","part.count")))
-    expect(stop,("=","end",("+","part.block","part.count")))
+    order,at,reject,save,advance,stop=loop["inner"][-1]["inner"]
+    checked(early(order,False)==("<","part.block","savedEnd"),"ordered nonoverlapping targets")
+    expect(init(at,"first"),("+","liveEnd",("-","part.block","savedEnd")))
+    first=("construct","int","first")
+    doc=("this.doc.operator QTextDocument *",)
+    checked(early(reject,False)==("||",("||",("<","first","0"),
+            (">=","first",(arrow("this.doc","blockCount"),))),
+            ("!",("part.canReplace",doc,first))),"validate sibling before narrowing and capture")
+    expect(save,(arrow("others","push_back"),("capture",doc,
+          first,"0","0","part.replaceCount","part.count","part.closed")))
+    expect(advance,("=","savedEnd",("+",("construct","qint64","part.block"),"part.count")))
+    expect(stop,("=","liveEnd",("+","first","part.replaceCount")))
     expect(issue,("operator=","inverse.siblings",("move","others")))
     restore,more=step[34]["inner"][-2:]
     expect(restore,("restore","state"))
@@ -158,10 +164,7 @@ def local_lists(scan,m):
     frame,images,owner,host=body["inner"]
     checked(early(frame,False)==("||",("!",("first.isValid",)),
            ("!=",((("construct","QTextCursor","first"),"currentFrame"),),"root")),"root rows only")
-    expect(images["inner"][0],((("first.text",),"contains"),"ObjectReplacementCharacter","default"))
-    image=unique(images["inner"][1]["inner"])["inner"][-1]["inner"]
-    expect(init(image[0],"f"),((("it.fragment",),"charFormat"),))
-    bad=lower(early(image[1],False),{(">=",("f.objectIndex",),"0"):"indexed",
+    bad=lower(inline_guard(images),{(">=",("f.objectIndex",),"0"):"indexed",
            ("!=",("f.objectType",),"NoObject"):"object",("f.isImageFormat",):"image"})
     expect(init(owner,"list"),("first.textList",))
     test,range_,other=host["inner"]

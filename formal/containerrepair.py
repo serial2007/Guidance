@@ -182,12 +182,8 @@ def history(m):
     expect(case["inner"][1],("=","state.closed","closed"))
     transfer=unique(x for x in walk(m["step"][16]) if x.get("kind")=="LambdaExpr")
     b=transfer["inner"][-1]["inner"]
-    test,inspect=b[1]["inner"]
-    expect(test,("!",("target.items.isEmpty",)))
-    checked(early(inspect["inner"][-1],False)==
-            ("if","target.closed",("!",("closedRun","first","target.replaceCount")),
-             ("||",("!",("first.textList",)),("!=",("extent","first",("last.position",)),"target.replaceCount"))),
-             "a partial list requires surviving siblings")
+    checked(early(b[1],False)==("!",("target.canReplace",("this.doc.operator QTextDocument *",),"target.block")),
+            "the head must pass the same ownership check as each dependent")
     expect(b[2]["inner"][-1]["inner"][0],("=","inverse",("capture","this.doc","target.block",
            ("cursor.anchor",),("cursor.position",),"target.replaceCount","target.count","target.closed")))
 

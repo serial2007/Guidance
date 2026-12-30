@@ -4,9 +4,11 @@ Coordinates in the model are observed after normalization of a Qt change.
 Qt-local object indices are distinct from the stored logical properties.
 """
 if __package__:
+    from .references import inline_guard
     from .frames import methods, init, expect, early, returned, arrow
     from .viewport import checked, lower, expr, strip, unique, walk, editor_declaration
 else:
+    from references import inline_guard
     from frames import methods, init, expect, early, returned, arrow
     from viewport import checked, lower, expr, strip, unique, walk, editor_declaration
 
@@ -465,7 +467,7 @@ def root_program(edit,history):
     outside=lower(expr(reject["inner"][0]),{
         ("!=",("b.textList",),"list"):"false",
         ("!=",current("b","currentFrame"),((("b.document",),"rootFrame"),)):"(negb (inRoot b))",
-        "list":"false",((("b.text",),"contains"),"ObjectReplacementCharacter","default"):"(hasReplacement b)"})
+        "list":"false",("inlineRuns","b"):"true"})
     expect(inc,("++","count"))
     checked(early(stop,"count")==("<","end",("+",("b.position",),("b.length",))),"stop on containing row")
     returned(miss,"0")
@@ -479,15 +481,7 @@ def root_program(edit,history):
     frame,check,lists,choice=inner["inner"]
     badFrame=lower(early(frame,False),{("first.isValid",):"true",
                       ("!=",current("first","currentFrame"),"root"):"(negb (inRoot b))"})
-    expect(check["inner"][0],((("first.text",),"contains"),"ObjectReplacementCharacter","default"))
-    scan=unique(check["inner"][1]["inner"])
-    initIt,_,more,advance,runs=scan["inner"]
-    expect(init(initIt,"it"),("first.begin",))
-    expect(more,("!",("it.atEnd",)))
-    expect(advance,("operator++","it"))
-    fmt,gate=runs["inner"]
-    expect(init(fmt,"f"),((("it.fragment",),"charFormat"),))
-    badObject=lower(early(gate,False),{(">=",("f.objectIndex",),"0"):"(indexed f)",
+    badObject=lower(inline_guard(check),{(">=",("f.objectIndex",),"0"):"(indexed f)",
               ("!=",("f.objectType",),"NoObject"):"(objectType f)",("f.isImageFormat",):"(imageFormat f)"})
     expect(init(lists,"list"),("first.textList",))
     expect(choice["inner"][0],"list")

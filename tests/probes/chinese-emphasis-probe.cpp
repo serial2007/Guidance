@@ -53,6 +53,21 @@ int run(int argc, char **argv) {
           !doc.find("2，3").charFormat().fontStrikeOut() && doc.find("删除").charFormat().fontStrikeOut() &&
           doc.find("7~8").charFormat().anchorHref() == "a.md" && doc.find("9~10").charFormat().fontFixedPitch() &&
           Markdown::write(&doc) == ranges, "numeric ranges next to strike, link and literal code");
+    // A label cannot consume a destination or reference in its host.
+    // Keep a compact spelling only if its complete scope is known.
+    for (const QString &raw : QStringList{"[7~8~9](note)", "[[A 12]](note)", "[[例]](note)",
+                                        "[&#91;n&#93;(other)](note)", "[a&#126;b](note)"}) {
+      Markdown::read(&doc,raw);
+      const auto shown=doc.toPlainText();
+      const auto encoded=Markdown::write(&doc);
+      Markdown::read(&doc,encoded);
+      check(doc.toPlainText()==shown && doc.begin().begin().fragment().charFormat().anchorHref()=="note",
+            "complete label recovers one target");
+      const auto embedded=Markdown::writeOwner(doc.begin(),doc.lastBlock(),false);
+      Markdown::read(&doc,embedded+"\n\n[A 12]: other\n[例]: other\n[n]: other");
+      check(doc.begin().text()==shown && doc.begin().begin().fragment().charFormat().anchorHref()=="note",
+            "embedded label cannot bind to a definition outside the edit");
+    }
     const auto label = QStringLiteral("CSMA/CD（带冲突检测的载波监听多路访问）");
     for (const auto &tail : {"协议", "2", "TCP/IP"}) {
       const auto source = "**" + label + "**" + tail;

@@ -39,6 +39,7 @@ if __package__:
     from .emphasis import extract_emphasis
     from .containerrepair import extract_container_repair
     from .recovery import extract_recovery
+    from .series import extract_series
     from .refhistory import extract_ref_history
     from .refprojection import extract_ref_projection
     from .refcandidates import extract_candidates
@@ -73,7 +74,7 @@ if __package__:
     from .writeexec import extract_write_exec
     from .editedblocks import extract_blocks
     from .receiptplan import extract_receipt_plan
-    from .authoring import extract_authoring
+    from .authoring import extract_authoring, extract_readable_label
     from .fragment import extract_fragment
     from .tablehistory import extract_table_history
     from .framebreak import extract_frame_break
@@ -103,6 +104,7 @@ else:
     from emphasis import extract_emphasis
     from containerrepair import extract_container_repair
     from recovery import extract_recovery
+    from series import extract_series
     from refhistory import extract_ref_history
     from refprojection import extract_ref_projection
     from refcandidates import extract_candidates
@@ -137,7 +139,7 @@ else:
     from writeexec import extract_write_exec
     from editedblocks import extract_blocks
     from receiptplan import extract_receipt_plan
-    from authoring import extract_authoring
+    from authoring import extract_authoring, extract_readable_label
     from fragment import extract_fragment
     from tablehistory import extract_table_history
     from framebreak import extract_frame_break
@@ -315,6 +317,7 @@ def main():
             "EditedProgram": extract_blocks,
             "ReceiptProgram": extract_receipt_plan,
             "AuthoringProgram": extract_authoring,
+            "LabelProgram": extract_readable_label,
             "FragmentProgram": extract_fragment,
             "TableHistoryProgram": extract_table_history,
             "BreakProgram": extract_frame_break,
@@ -332,6 +335,7 @@ def main():
             "ContainerRepairProgram": extract_container_repair,
             "RepairKernel": lambda: translate_header(KERNEL.with_name("repairkernel.h"), "RepairKernel"),
             "RecoveryProgram": extract_recovery,
+            "SeriesProgram": extract_series,
             "RefHistoryProgram": extract_ref_history,
             "RefProjectionProgram": extract_ref_projection,
             "RefCandidatesProgram": extract_candidates,

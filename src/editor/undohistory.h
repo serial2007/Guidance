@@ -134,6 +134,19 @@ public:
   }
 };
 
+// Both complete and borrowed lists use the same text/format runs.
+// A replacement character by itself says nothing about external ownership.
+inline bool inlineRuns(const QTextBlock &block) {
+  if (block.text().contains(QChar::ObjectReplacementCharacter)) {
+    for (auto it=block.begin(); !it.atEnd(); ++it) {
+      const auto f=it.fragment().charFormat();
+      if (f.objectIndex()>=0 || (f.objectType()!=QTextFormat::NoObject && !f.isImageFormat()))
+        return false;
+    }
+  }
+  return true;
+}
+
 // Only splice a contiguous run inside the same logical list. Qt's object
 // indices are local to each document, so never compare or copy those indices.
 inline int extent(QTextBlock first, int end) {
@@ -155,7 +168,7 @@ inline int extent(QTextBlock first, int end) {
   int count = 0;
   for (auto b = first; b.isValid(); b = b.next()) {
     if (b.textList() != list || QTextCursor(b).currentFrame() != b.document()->rootFrame() ||
-        (list && b.text().contains(QChar::ObjectReplacementCharacter)))
+        (list && !inlineRuns(b)))
       break;
     ++count;
     if (end < b.position() + b.length())
@@ -207,13 +220,7 @@ inline bool closedRun(QTextBlock first, int count) {
   QSet<const QTextList *> owners;
   for (int i = 0; i < count; ++i, first = first.next()) {
     if (!first.isValid() || QTextCursor(first).currentFrame() != root) return false;
-    if (first.text().contains(QChar::ObjectReplacementCharacter)) {
-      for (auto it=first.begin(); !it.atEnd(); ++it) {
-        const auto f=it.fragment().charFormat();
-        if (f.objectIndex()>=0 || (f.objectType()!=QTextFormat::NoObject && !f.isImageFormat()))
-          return false;
-      }
-    }
+    if (!inlineRuns(first)) return false;
     const auto *list = first.textList();
     if (list) {
       // Child lists and continuation paragraphs interleave a parent's
@@ -775,6 +782,25 @@ private:
       const auto cell = table->cellAt(first.position());
       return cell.isValid() && cell.firstPosition() < first.position();
     }
+    // A closed run rebuilds every list it owns. A partial list borrows
+    // the live host, so every replaced block must still belong to it.
+    // Check every part against the unmodified document before transfer.
+    bool canReplace(const QTextDocument *doc, int firstRank) const {
+      if (firstRank < 0) return block < 0 && items.isEmpty();
+      if (count <= 0 || replaceCount <= 0 || firstRank > doc->blockCount()-replaceCount)
+        return false;
+      if (items.isEmpty()) return true;
+      const auto first = doc->findBlockByNumber(firstRank);
+      if (closed) return EditHistory::closedRun(first, replaceCount);
+      const auto last = doc->findBlockByNumber(firstRank+replaceCount-1);
+      return first.textList() && EditHistory::extent(first, last.position()) == replaceCount;
+    }
+    // Only a one-row edit with the same ownership mode can continue
+    // a local typing command. A folded command owns additional positions.
+    bool continues(int rank, bool local, int before, int after, bool sealed) const {
+      if (block != rank || siblings || geometry || version || reload || projectionWidth) return false;
+      return !local || (before == 1 && after == 1 && replaceCount == 1 && closed == sealed);
+    }
     void restore(QTextDocument *doc) const {
       if (geometry)
         return geometry->restore(doc);
@@ -1046,8 +1072,8 @@ private:
     if (!automatic && !projecting) {
       // Qt coalesces consecutive keystrokes without another undoCommandAdded.
       if (resizing ? !resizeRecorded :
-           (newCommand || past.isEmpty() || past.last().block != block ||
-            (local && (oldCount != 1 || newCount != 1 || past.last().replaceCount != 1)))) {
+           (newCommand || past.isEmpty() ||
+            !past.last().continues(block, local, oldCount, newCount, closed))) {
         if (source) {
           const auto lines = local ? sourceLines.text(block, oldCount)
                                    : sourceLines.text(0, sourceLines.size());
@@ -1448,8 +1474,11 @@ public:
       // Store ranks in the snapshot being captured. A heading or fence can
       // consume generated blank paragraphs on either side of a source edit.
       auto capture = [&](ProjectionSpan span, int anchor, int position) {
-        return State::capture(doc, span.first, anchor, position, span.before, span.after,
-                              span.before != 1 || span.after != 1);
+        // A single paragraph can gain or lose a complete list without
+        // changing its row count. Inspect ownership before any replacement.
+        const bool closed = sourceLines.isEmpty() &&
+            EditHistory::closedRun(doc->findBlockByNumber(span.first), span.before);
+        return State::capture(doc, span.first, anchor, position, span.before, span.after, closed);
       };
       auto state = capture(rows.first(), cursor.anchor(), cursor.position());
       if (rows.size() > 1) {
@@ -1737,7 +1766,7 @@ public:
     // stacks together, never retain a reference into a stack across bind().
     if (from.constLast().reload)
       return replayReload && replayReload(from.constLast().reload, redo);
-    if (from.last().block >= 0 && from.last().block + from.last().replaceCount > doc->blockCount())
+    if (from.last().block >= 0 && from.last().replaceCount > doc->blockCount()-from.last().block)
       return false;
     QScopedValueRollback<bool> guard(restoring, true);
     restoredBlocks = {};
@@ -1777,13 +1806,7 @@ public:
         inverse.version = swapVersion(*target.version, target.anchor, target.position);
         return inverse.version.has_value();
       }
-      if (!target.items.isEmpty()) {
-        const auto first = doc->findBlockByNumber(target.block);
-        const auto last = doc->findBlockByNumber(target.block + target.replaceCount - 1);
-        if (target.closed ? !EditHistory::closedRun(first, target.replaceCount)
-                          : !first.textList() || EditHistory::extent(first, last.position()) != target.replaceCount)
-          return false;
-      }
+      if (!target.canReplace(doc, target.block)) return false;
       if (target.geometry) {
         auto *table = target.geometry->target.resolve(doc);
         if (!table) return false;
@@ -1800,17 +1823,16 @@ public:
         // Capture every inverse before changing the document. Only the
         // inverse needs a shifted rank. Replay is ascending, so all earlier
         // spans are already back to their captured lengths at each restore.
-        int shift = target.replaceCount-target.count;
-        int end = target.block+target.count;
+        qint64 savedEnd = qint64(target.block)+target.count;
+        qint64 liveEnd = qint64(target.block)+target.replaceCount;
         for (const auto &part : *target.siblings) {
-          const int first = part.block+shift;
-          if (part.block < end || first < 0 || part.count <= 0 || part.replaceCount <= 0 ||
-              first > doc->blockCount()-part.replaceCount ||
-              (part.closed && !EditHistory::closedRun(doc->findBlockByNumber(first), part.replaceCount)))
+          if (part.block < savedEnd) return false;
+          const auto first = liveEnd + (part.block-savedEnd);
+          if (first < 0 || first >= doc->blockCount() || !part.canReplace(doc, int(first)))
             return false;
-          others->push_back(State::capture(doc, first, 0, 0, part.replaceCount, part.count, part.closed));
-          shift += part.replaceCount-part.count;
-          end = part.block+part.count;
+          others->push_back(State::capture(doc, int(first), 0, 0, part.replaceCount, part.count, part.closed));
+          savedEnd = qint64(part.block)+part.count;
+          liveEnd = first+part.replaceCount;
         }
         inverse.siblings = std::move(others);
       }

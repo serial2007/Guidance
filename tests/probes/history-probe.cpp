@@ -584,6 +584,207 @@ static void frameHistory() {
   verify(doc,"updated",22);
 }
 
+// Compare every history endpoint to an independent full observation.
+// Qt's object indices belong to one allocator. Record membership and
+// table boundaries explicitly, including groups with identical styles.
+namespace mixed_history {
+using Properties = QMap<int,QVariant>;
+using Image = QList<QPair<QString,Properties>>;
+static Properties properties(QTextFormat f) {
+  auto p = f.properties();
+  p.remove(QTextFormat::ObjectIndex);
+  return p;
+}
+static Image observe(QTextDocument *doc) {
+  Image output;
+  for (auto *t : Markdown::tables(doc)) {
+    output.append({QString("table %1 %2 %3 %4").arg(t->firstPosition()).arg(t->lastPosition())
+                   .arg(t->rows()).arg(t->columns()), properties(t->format())});
+    for (int r = 0; r < t->rows(); ++r) for (int c = 0; c < t->columns(); ++c) {
+      const auto cell = t->cellAt(r,c);
+      output.append({QString("cell %1 %2 %3 %4 %5 %6").arg(cell.row()).arg(cell.column())
+                     .arg(cell.rowSpan()).arg(cell.columnSpan()).arg(cell.firstPosition())
+                     .arg(cell.lastPosition()), properties(cell.format())});
+    }
+  }
+  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    output.append({QString("row %1 ").arg(b.blockNumber()) + b.text(), properties(b.blockFormat())});
+    output.append({"initial", properties(QTextCursor(b).blockCharFormat())});
+    if (auto *list = b.textList())
+      output.append({QString("list %1 %2").arg(list->item(0).blockNumber()).arg(list->count()),
+                     properties(list->format())});
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto run = it.fragment();
+      const auto attrs = properties(run.charFormat());
+      for (const auto unit : run.text()) output.append({QString(unit),attrs});
+    }
+  }
+  return output;
+}
+static void exercise() {
+  Rendering::ViewportControl<QTextEdit> view;
+  auto *doc = view.document();
+  const auto md = QStringLiteral(
+    "# Heading\n\n> same **bold** [site](https://example.org)\n\n"
+    "- [x] task $x+y$\n    - child\n- same\n\n"
+    "| Title | Value |\n|:---|---:|\n| $a+b$ | ![alt](image.png) |\n\n"
+    "~~~cpp\nint x;\n~~~\n\n---\n\n<ruby>木<rt>き</rt></ruby>\n\n"
+    "$$x^2$$\n\n| other | same |\n|---|---|\n| $p$ | end |\n\nlast");
+  Formula::readMarkdown(doc,md,[](const QString &tex,bool display,double) {
+    QTextImageFormat img;
+    img.setName("same.png");
+    img.setProperty(FormulaMeta::Source,tex);
+    img.setProperty(FormulaMeta::Display,display);
+    return img;
+  }, {}, Formula::ReadMode::Metadata);
+  doc->setUndoRedoEnabled(true);
+  auto tables = Markdown::tables(doc);
+  check(tables.size()==2 && doc->find("木").charFormat().hasProperty(Ruby::Reading),
+        "mixed history fixture");
+  const auto left = tables.first()->cellAt(1,0).firstCursorPosition();
+  const auto right = tables.last()->cellAt(1,0).firstCursorPosition();
+  UndoHistory history;
+  history.bind(doc);
+  QList<Image> checkpoints{observe(doc)};
+  auto commit = [&] {
+    const auto now = observe(doc);
+    check(now!=checkpoints.last() && history.snapshot().past.size()==checkpoints.size(),
+          "one history command per operation");
+    check(observe(history.beforeEdit().get())==now, "history mirror matches live document");
+    checkpoints.append(now);
+  };
+  {
+    auto scope = history.projection({{left.blockNumber()},{right.blockNumber()}},view.textCursor(),true);
+    for (auto c : {right,left}) {
+      c.movePosition(QTextCursor::NextCharacter,QTextCursor::KeepAnchor);
+      auto f = c.charFormat();
+      check(FormulaMeta::isFormula(f), "formula metadata is present");
+      f.setProperty(FormulaMeta::Source, f.stringProperty(FormulaMeta::Source)+"+1");
+      c.setCharFormat(f);
+    }
+  }
+  commit();
+  auto typed = doc->find("child");
+  typed.clearSelection();
+  for (QChar ch : QStringLiteral("abc")) typed.insertText(QString(ch));
+  commit();
+  auto selection = doc->find("same");
+  selection.setPosition(doc->find("last").selectionStart(),QTextCursor::KeepAnchor);
+  selection.insertFragment(QTextDocumentFragment::fromHtml("<p><b>changed</b></p><p>again</p>"));
+  commit();
+  auto stack = history.snapshot();
+  SessionCache::Writer writer;
+  stack.park(writer);
+  check(writer.seal(), "seal mixed history cache");
+  history.resume(&view,std::move(stack),false);
+  for (int direction : {-1,1,-1,1}) {
+    const int last = int(checkpoints.size())-1;
+    for (int i = direction<0 ? last : 0; i != (direction<0 ? 0 : last); i+=direction) {
+      check(history.step(&view,direction>0), "mixed transfer");
+      check(observe(doc)==checkpoints.at(i+direction) &&
+            observe(history.beforeEdit().get())==checkpoints.at(i+direction), "mixed endpoint mismatch");
+    }
+  }
+}
+} // namespace mixed_history
+
+static void sparseListHistory() {
+  using View = Rendering::ViewportControl<QTextEdit>;
+  View view;
+  view.setPlainText("start\nsame\ngap\nsame\nsame\nsame\ntail");
+  auto *doc = view.document();
+  auto at = [&](int n) { return doc->findBlockByNumber(n); };
+  auto *parent = QTextCursor(at(3)).createList(QTextListFormat::ListDecimal);
+  auto *child = QTextCursor(at(4)).createList(QTextListFormat::ListDecimal);
+  parent->add(at(5));
+  check(parent != child, "distinct nested owners");
+  UndoHistory h;
+  h.bind(doc);
+  const auto original = doc->toPlainText();
+  {
+    auto session = h.projection({{1,1,2}, {3,3,1}},view.textCursor(),true);
+    auto last = QTextCursor(at(3));
+    last.setPosition(at(5).position()+4,QTextCursor::KeepAnchor);
+    last.insertText("new");
+    last.setBlockFormat(QTextBlockFormat());
+    auto first = QTextCursor(at(1));
+    first.createList(QTextListFormat::ListDisc);
+    first.insertBlock();
+    first.insertText("new");
+  }
+  const auto changed = doc->toPlainText();
+  for (int pass=0;pass<3;++pass) {
+    check(h.step(&view,false) && doc->toPlainText()==original && !at(1).textList() &&
+          at(3).textList() && at(3).textList()==at(5).textList() && at(4).textList() &&
+          at(3).textList()!=at(4).textList() && at(2).text()=="gap", "sparse list undo");
+    check(h.step(&view,true) && doc->toPlainText()==changed && at(1).textList() &&
+          at(1).textList()==at(2).textList() && !at(4).textList() && at(3).text()=="gap" &&
+          h.beforeEdit()->toPlainText()==changed, "sparse list redo");
+  }
+  // A one-row replacement can change role in either direction. Neither
+  // fragment may inherit its old or new list from the other fragment.
+  view.setPlainText("one\ngap\ntwo");
+  QTextCursor(at(2)).createList(QTextListFormat::ListDecimal);
+  h.bind(doc);
+  {
+    auto session = h.projection({{0},{2}},view.textCursor(),true);
+    at(2).textList()->remove(at(2));
+    QTextCursor(at(0)).createList(QTextListFormat::ListDisc);
+  }
+  check(h.step(&view,false) && !at(0).textList() && at(2).textList(), "singleton membership undo");
+  check(h.step(&view,true) && at(0).textList() && !at(2).textList(), "singleton membership redo");
+  // A self-contained image in a borrowed list survives both directions.
+  // Two equal replacement characters can carry different formats.
+  view.setPlainText("outside\nleft\nkeep\nright");
+  auto *owner=QTextCursor(at(0)).createList(QTextListFormat::ListDisc);
+  for (int row=1;row<4;++row) owner->add(at(row));
+  auto image=[&](int row,int width) {
+    QTextImageFormat f;
+    f.setName("same.png");
+    f.setWidth(width);
+    QTextCursor(at(row)).insertImage(f);
+  };
+  image(1,40);
+  h.bind(doc);
+  {
+    auto session=h.projection({{1},{3}},view.textCursor(),true);
+    image(3,80);
+    QTextCursor(at(1)).deleteChar();
+  }
+  check(h.step(&view,false) && at(1).begin().fragment().charFormat().toImageFormat().width()==40 &&
+        at(3).text()=="right" && owner->count()==4, "restore object into borrowed list");
+  check(h.step(&view,true) && at(3).begin().fragment().charFormat().toImageFormat().width()==80 &&
+        at(1).text()=="left" && owner->count()==4, "redo object in borrowed list");
+  // A detached stack must not consume its head if only the second
+  // fragment has since lost the partial list that it needs to borrow.
+  view.setPlainText("first\ngap\nsecond\nthird");
+  auto *shared = QTextCursor(at(2)).createList(QTextListFormat::ListDisc);
+  shared->add(at(3));
+  h.bind(doc);
+  {
+    auto session = h.projection({{0},{2}},view.textCursor(),true);
+    QTextCursor(at(2)).insertText("x");
+    QTextCursor(at(0)).insertText("x");
+  }
+  const auto stack=h.snapshot();
+  const auto current=doc->toPlainText();
+  view.setPlainText(current);
+  h.bind(doc);
+  h.resume(&view,stack,false);
+  check(!h.step(&view,false) && h.canUndo() && !h.canRedo() &&
+        doc->toPlainText()==current && h.beforeEdit()->toPlainText()==current, "atomic sibling rejection");
+  h.bind(doc);
+  auto cursor=QTextCursor(at(1));
+  for (QChar c : QStringLiteral("abcdef")) cursor.insertText(QString(c));
+  const auto typed=doc->toPlainText();
+  check(h.snapshot().past.size()==1 && h.step(&view,false) && doc->toPlainText()==current,
+        "coalesced typing recovers the first endpoint");
+  check(h.step(&view,true) && doc->toPlainText()==typed && h.step(&view,false),
+        "coalesced redo uses the last endpoint");
+  QTextCursor(at(0)).insertText("branch");
+  check(!h.canRedo(),"discard redo on branch");
+}
+
 static void listHistory() {
   Rendering::ViewportControl<QTextEdit> view;
   auto *doc = view.document();
@@ -647,6 +848,8 @@ int run(int argc, char **argv) {
   piecePages();
   deferredEdits();
   closedListHistory();
+  sparseListHistory();
+  mixed_history::exercise();
   listHistory();
   frameHistory();
   preferences().setValue("undoLimit", 3);

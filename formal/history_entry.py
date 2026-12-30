@@ -237,8 +237,8 @@ def stacks(history, stack):
             ("operator()", "this.replayReload", target, "redo"))) == ((target, "operator bool"),),
             "external snapshots take precedence")
     block = (("from.last",), "block")
-    checked(early(step[5], False) == ("&&", (">=", block, "0"), (">", ("+", block,
-            (("from.last",), "replaceCount")), (arrow("this.doc", "blockCount"),))),
+    checked(early(step[5], False) == ("&&", (">=", block, "0"), (">", (("from.last",), "replaceCount"),
+            ("-", (arrow("this.doc", "blockCount"),), block))),
             "whole document has block -1")
     checked(list(map(expr, init(step[6], "guard")["inner"])) == ["this.restoring", True], "busy scope")
     expect(init(step[8], "state"), ("from.constLast",))

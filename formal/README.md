@@ -321,7 +321,9 @@ python3 -B formal/scope.py
 
 ### 链接文字
 
-[LinkLabel.v](LinkLabel.v) 使用从 [LinkText::encode](../src/document/linktext.h) 取得的逐字符输出。独立读取器从左向右读十进制字符引用，不把解出的字面字符重新放回词法分析。atomic_label 允许任意后缀，label_is_not_structure 排除裸露的左右方括号、竖线和反斜杠。link_round_trip 在没有期望长度的条件下恢复整个文字并停在真正的闭括号。普通和带样式的链接共用这一步，标题、目标、代码片段和装饰标记有各自的生成步骤。定理只针对该文字通道，实际 MD4C、Qt、URL 和样式的组合仍须另行核对。
+[LinkLabel.v](LinkLabel.v) 使用从 [LinkText::encode](../src/document/linktext.h) 取得的逐字符输出。独立读取器从左向右读十进制字符引用，不把解出的字面字符重新放回词法分析。atomic_label 允许任意后缀，label_is_not_structure 排除裸露的左右方括号、竖线和反斜杠。link_round_trip 在没有期望长度的条件下恢复整个文字并停在真正的闭括号。嵌入式和带样式的链接保留这条编码路径，标题、目标、代码片段和装饰标记有各自的生成步骤。定理只针对该文字通道，实际 MD4C、Qt、URL 和样式的组合仍须另行核对。
+
+[ReadableLabel.v](ReadableLabel.v) 的 choice 补充完整普通标签的路径。只有单个未装饰的完整文字运行可以直接拼写，数字间的单个波浪号由相邻数字判断。仅当独立导出且无引用定义风险时允许一对外层括号。局部导出和表格标签继续编码方括号。读者自行识别外括号、读取核心和最终边界，定理对任意后缀成立。字符分类假设是 Qt 的字母数字判定排除实体起始和结构符号。该结论只涉及链接文字通道，引用定义的全局解析和所有临近语法仍需分别验证。
 
 ## 局部片段、历史与已保存版本
 
@@ -350,7 +352,7 @@ python3 -B formal/scope.py
 | GridTarget::resolve、State::shape、GridState 构造与 restorePadding、restore | [GridHistory.v](GridHistory.v) 验证目标、几何逆操作和逐列扫描。行高只修改上、下内边距，区别属性缺席和零，保留宿主编号、正文和其余属性。反向恢复要求表格形状与合并单元格归属仍匹配。 |
 | 原生调用及保存回调 | [TableCalls.v](TableCalls.v) 使用 NativeEntries 生成的参数类型。record_capture_restore 从原始通知和两个端点计算捕获参数，绑定保存的句柄后证明完整恢复。geometry_calls 连接目标解析和双向几何操作。step_commit 用方向选择两栈，在缓冲区一致、版本有效和两个票据均新鲜时证明恢复的正文与提交的源版本来自同一端点。 |
 
-以上结论以 Qt 的段位置、格式和选区观察值为边界。假设框架标记和格式载荷经过 Qt 片段复制后保真，逻辑属性键完整，整数在宿主表示范围内。记录路径取普通新命令，回放从预检成功处开始。跨列表嵌套、合并历史命令、任意分散选区、片段换出文件的读写、对象资源的异步生命周期和回调重入尚未统一验证。
+以上结论以 Qt 的段位置、格式和选区观察值为边界。假设框架标记和格式载荷经过 Qt 片段复制后保真，逻辑属性键完整，整数在宿主表示范围内。记录路径取普通新命令，回放从预检成功处开始。列表、合并和分散命令的后续结论及限制见下文。
 
 ## 表后段落的删除、写回与重读
 
@@ -361,6 +363,38 @@ python3 -B formal/scope.py
 - split_grants 用 NativeEdit 的合法批次证明分隔符和后续段落可分开提交，中间的隐藏定义逐个代码单元保留。定位两个原文范围、Qt 通知与组合输入之间的所有对应关系，以及磁盘编码到 Qt 重建仍有独立证明义务。
 
 视图切换时的光标可见性使用真实窗口的切换当帧、绘制后与稳定后观察值。Rocq 的逻辑帧相等尚不涵盖 Qt 实际像素坐标。
+
+## 跨列表、合并与分散片段的历史精化
+
+### 两种不同的检查
+
+只检查「撤销后再重做回到当前状态」有一个盲点。若捕获时漏掉了一项属性，后续两次回放都可以使用同一个错误端点。[TraceHistory.v](TraceHistory.v) 另外维护只存在于证明中的完整快照历史。每条新命令把编辑前的整个值存入参考栈。紧邻的合并输入保留此前的端点。参考撤销、重做只交换整份快照，完全不读取生产片段的偏移和载荷。
+
+[HistoryRequests.v](HistoryRequests.v) 的请求只含原始排名、消耗的段数与新增载荷。exact_plan 对所有通过边界检查的请求导出两个端点和间隔。request_matches 将从右向左的替换与独立的从左向右拼接相对照。请求规范不接收旧片段、预期输出或逆命令。
+
+实际模型用有序片段栈，按原始排名从后向前应用编辑，先在未改动的当前文档中捕获所有逆片段，再按保存时的排名从前向后恢复。每次移动只消耗一个栈项。失败分支和成功分支分别验证。cold_trace 对从空栈开始的任意有限事件序列证明当前文档相等，两个方向的每一级历史都能恢复对应的完整端点。事件包括新分散命令、单段输入合并、双向移动及拒绝、历史容量调整和重置。容量为零时允许目标方向不保留逆命令。
+
+行的类型是任意的。它可以包含完整段落属性、列表成员、格式区间、表格开闭标记、公式源、图片元数据、来源位置或其他值，不需要按显示文字、相等散列或对象占位符识别位置。每个执行过的前缀也是有限序列，因而能分别检查。[SeriesPublication.v](SeriesPublication.v) 的 every_observation 对任意整份文档的观察函数给出相等性。这项参数化结果需要具体实现把有关信息都交给该模型。被 C++ 入口漏掉的字段不能从量词中自动恢复。
+
+### 函数到命题
+
+[series.py](series.py) 和 [refhistory.py](refhistory.py) 读取 Clang 语法树。SeriesProgram 的位置、宽度、合并条件、保留区间与回放方向来自这些分支。[SeriesCalls.v](SeriesCalls.v) 的实参类型取自 NativeEntries。调用时的文档和状态通过对应类型的句柄取得。外部查找失败或落在未解释分支时返回 None。
+
+| C++ 函数 | 已验证的结论 |
+| --- | --- |
+| EditHistory::inlineRuns、extent、closedRun，State::canReplace | 完整列表与借用列表共用对象所有权判断。外部索引及非图片的有主对象不能进入自足的文本运行。closed_guard 从实际区间的检查反推列表无外部成员。局部列表需要被替换的每一行仍在同一宿主内。 |
+| State::capture、restore，UndoHistory::projection | [ListReplay.v](ListReplay.v) 的 projection_owner 从编辑前的左右互补区间决定列表归属。restored_members 区分完整重建与借用宿主，后者要求逻辑宿主持续有效。retain_styles 验证嵌套列表返回父列表时按创建映射取回格式。capture_restore 用实际参数连接两次句柄读取。issued 和 actual_snapshot 从文档和段数生成保存值。等宽、等长及单项列表同样需要检查所有权。 |
+| UndoHistory::record，State::continues | merge_iff 和 retained_command 推导普通局部合并所需的同一排名、两侧单行、相同闭合模式以及无附加命令等条件。coalesce 保留最早的内容和末次改动后的实时内容。新分支清空重做方向。 |
+| foldProjection、foldDefinition、foldDependents、swapFragment | fold_from_call 对扩展区间包含前一输入的分支验证临时文档的相对排名及重新捕获。[SeriesProjection.v](SeriesProjection.v) 的 widened_projection 验证两端不受影响的部分。原有 RefHistory.registration 验证中间排名到原排名的转换，retained_head 验证更早的分散片段不会交换命令元数据。 |
+| StepRanges::record、replay | [MergedRanges.v](MergedRanges.v) 的 coalesced 验证任意多次有合法回执的替换仍保留原始出现位置的值。both_directions 在按序、如实描述幸存区的运行表上，证明两个方向都从目标读取各自的缺口，保留未变区间。call_preserves、replay_bound 约束原生实参。 |
+| UndoHistory::step，EditHistory::transfer | [SparseReplay.v](SparseReplay.v) 的 reconstruct 从任意通过范围预检的命令反推分解，调用者无需提供「正确分段」。every_accepted 同时给出未变间隔、恢复内容和反向捕获。successful_inverse 在反向宿主仍可用时证明逆向回放。failure 和 forward 检查实际方向、目标栈容量和整批拒绝。 |
+| 已序列化的 restored 回调 | SeriesPublication.commit_exact 在两个端点已有正文、原文根和来源的耦合关系时，证明回放和逆命令保持这种关系，且新鲜票据下提交对应根。stale_keeps_dirty 验证缓存或正文不同时，过期票据不能把失败标成干净状态。 |
+
+### 仍需具体证明的边界
+
+- 事件序列覆盖上述机器的全部转移。还需对各个 Qt 命令证明实际通知生成了正确的编辑范围和完整载荷，包括所有跨视图组合输入、预编辑、选择方向和回调重入。把某种输入写成一个抽象替换本身不能证明它的 C++ 实现正确。
+- 列表格式使用逻辑对象键。Qt 的文档内分配、片段复制、字符属性和对象资源保持性仍是接口契约。分散窗口要求原始段数有效、按序、不交叠，且不能把同一个需重建的列表切成几个借用范围。几何、负段号的整篇和外部重载分别见各自的证明。
+- 保留表的逐点语义与合法运行表的双向回放分别验证。仍需把所有来源树重平衡、Qt 通知合并与运行表枚举统一精化。文件编码、实际外部资源、临时文件映射和并发修改不能仅由逻辑行相等推出。
 
 ## 尚未闭合的证明义务
 

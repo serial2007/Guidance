@@ -277,17 +277,25 @@ def payload_guard(body):
     frame,objects=body[4]["inner"][-1]["inner"][:2]
     checked(early(frame,False)==("||",("!",("first.isValid",)),
             ("!=",((("construct","QTextCursor","first"),"currentFrame"),),"root")),"root block")
-    expect(objects["inner"][0],((("first.text",),"contains"),"ObjectReplacementCharacter","default"))
+    return lower(inline_guard(objects),{
+        (">=",("f.objectIndex",),"0"):"indexed",
+        ("!=",("f.objectType",),"NoObject"):"object",
+        ("f.isImageFormat",):"image"})
+
+
+def inline_guard(call):
+    checked(early(call,False)==("!",("inlineRuns","first")),"list and closed-run ownership")
+    guard=editor_declaration("undohistory.h","EditHistory::inlineRuns","FunctionDecl","inlineRuns",definition=True)
+    objects,ok=guard["inner"][-1]["inner"]
+    returned(ok,True)
+    expect(objects["inner"][0],((("block.text",),"contains"),"ObjectReplacementCharacter","default"))
     begin,_,test,inc,runs=unique(objects["inner"][1]["inner"])["inner"]
-    expect(init(begin,"it"),("first.begin",))
+    expect(init(begin,"it"),("block.begin",))
     expect(test,("!",("it.atEnd",)))
     expect(inc,("operator++","it"))
     fmt,exclude=runs["inner"]
     expect(init(fmt,"f"),((("it.fragment",),"charFormat"),))
-    return lower(early(exclude,False),{
-        (">=",("f.objectIndex",),"0"):"indexed",
-        ("!=",("f.objectType",),"NoObject"):"object",
-        ("f.isImageFormat",):"image"})
+    return early(exclude,False)
 
 
 def extract_references():
