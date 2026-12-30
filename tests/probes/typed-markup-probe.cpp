@@ -498,6 +498,68 @@ int run(int argc, char **argv) {
   type("```bar");
   check(page->toPlainText()=="foo\nbar" && !Markdown::code(page->textCursor().block()),
         "fence on own line does not leave an empty code line");
+  // A save is an observation, never an extra input key. Compare every
+  // prefix with a fresh projection, including styled and repeated text.
+  for (const auto &original : QStringList{"same\n\nsame", "**same**\n\nsame"}) {
+    for (const auto &mark : QStringList{"```cpp ", "~~~cpp ", "## ", "> ", "- "}) {
+      load(original);
+      for (auto ch : mark) {
+        type(QString(ch));
+        const auto spelling = ed->currentMarkdown();
+        QTextDocument reopened;
+        Markdown::read(&reopened, spelling);
+        const auto live = page->document()->begin(), fresh = reopened.begin();
+        check(page->toPlainText() == reopened.toPlainText() &&
+              Markdown::blockKind(live) == Markdown::blockKind(fresh) &&
+              Markdown::sourceLine(live) == Markdown::sourceLine(fresh) &&
+              live.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) ==
+              fresh.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) &&
+              spelling.endsWith("\n\nsame"),
+              qPrintable(QString("conversion %1 key %2: %3 -> %4 (source %5, kinds %6/%7, literal %8/%9)")
+                .arg(mark, QString(ch), page->toPlainText(), reopened.toPlainText(), spelling)
+                .arg(int(Markdown::blockKind(live))).arg(int(Markdown::blockKind(fresh)))
+                .arg(Markdown::sourceLine(live)).arg(Markdown::sourceLine(fresh))));
+      }
+      const auto converted = ed->currentMarkdown();
+      page->undoWithCursor();
+      check(page->toPlainText()==mark.trimmed()+"same\nsame", "undo restores the prefix before its conversion");
+      page->redoWithCursor();
+      check(ed->currentMarkdown()==converted, "redo changed the converted spelling");
+    }
+  }
+  load("leftRIGHT");
+  QTextCursor interior(page->document());
+  interior.setPosition(4);
+  page->setTextCursor(interior);
+  type("```");
+  check(page->toPlainText()=="left```RIGHT" && page->textCursor().position()==7 &&
+        !Markdown::code(page->document()->lastBlock()), "fence trigger crossed the surviving suffix");
+  for (const auto &mark : QStringList{"- [x] ", "~~~cpp ", "# ", "> ", "- "}) {
+    load("prior\n\nline");
+    page->moveCursor(QTextCursor::End);
+    QString visible = page->toPlainText();
+    for (auto ch : mark) {
+      type(QString(ch));
+      visible += ch;
+      QTextDocument opened;
+      const auto saved = ed->currentMarkdown();
+      Markdown::read(&opened,saved);
+      check(opened.toPlainText()==visible && page->toPlainText()==visible,
+            qPrintable(QString("literal mid-line prefix: %1 reopened from %2").arg(visible,saved)));
+    }
+  }
+  for (const auto &mark : QStringList{"`", "``", "$"}) {
+    load("one\n\ntwo");
+    page->moveCursor(QTextCursor::End);
+    type(mark);
+    // Same cursor, same pending glyphs, same document, different edit.
+    auto other = page->document()->find("one");
+    other.insertText("new");
+    type(mark.size()==2 ? "`" : "x");
+    check(!ed->editingFormula() && !Markdown::code(page->document()->lastBlock()) &&
+          page->toPlainText()=="new\ntwo"+mark+(mark.size()==2 ? "`" : "x"),
+          "a stale delimiter resumed history across a different edit");
+  }
   load("");
   type("before$");
   commit("变量");

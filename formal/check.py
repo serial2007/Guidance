@@ -88,7 +88,7 @@ def translate(node, variables, guards=()):
     if kind == "CXXBoolLiteralExpr":
         return "true" if node["value"] else "false"
     if kind == "IntegerLiteral":
-        require(node["value"] in ("0", "1") and node["type"]["qualType"] == "unsigned long long", node)
+        require(0 <= int(node["value"]) <= 127 and node["type"]["qualType"] == "unsigned long long", node)
         return node["value"]
     if kind == "ConditionalOperator":
         test, yes, no = children
@@ -176,6 +176,7 @@ def main():
         generators = {
             "Clipboard": extract_clipboard,
             "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
+            "MarkupProgram": lambda: translate_header(KERNEL.with_name("markupkernel.h"), "MarkupKernel"),
             "Native": lambda: extract_program() + extract_publication(edit),
             "ClockProgram": lambda: extract_clock(edit),
             "Kernel": lambda: extract() + extract_install(),

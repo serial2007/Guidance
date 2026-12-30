@@ -174,7 +174,16 @@ def extract_origins(edit):
     checked([(v["name"],expr(v["inner"][0])) for v in initial["inner"]] == [("x","0"),("y","0")],
             "initial cursor coordinates")
     fn = var(closure,"authorize")
-    skip, issue, *_ = fn["inner"][-1]["inner"]
+    skip, issue, left, lcut, _, _, right, rcut, *_ = fn["inner"][-1]["inner"]
+    checked(expr(var(left, "left")) == ("if", "x", ("operator()", "locate", ("-", "x", "1")), ("-", "1"))
+            and expr(var(right, "right")) == ("if", ("<", "end", ("before.size",)),
+                ("operator()", "locate", "end"), ("construct", "int", ("source.size",))),
+            "anchors for retained neighbours")
+    for cut, name, side in ((lcut, "left", "last"), (rcut, "right", "first")):
+        predicate, update = cut["inner"]
+        checked(expr(predicate) == ("&&", "map", (">=", name, "0")) and
+                expr(update) == ("=", name, (("map.token", name), side)),
+                "outside edge of the retained source spelling")
     same, nothing = skip["inner"]
     checked(expr(same) == ("&&", ("==","x","end"), ("==","y","newEnd")) and
             nothing["kind"]=="ReturnStmt" and not nothing.get("inner"), "zero-length change")

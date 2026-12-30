@@ -7,10 +7,12 @@ container writer is a different path, not a successful raw-slice command.
 if __package__:
     from .frames import methods, init, expect, early, returned, arrow
     from .resident import source_notification
+    from .automatic import triggers
     from .viewport import expr, strip, checked, walk, lower, unique
 else:
     from frames import methods, init, expect, early, returned, arrow
     from resident import source_notification
+    from automatic import triggers
     from viewport import expr, strip, checked, walk, lower, unique
 
 
@@ -174,15 +176,19 @@ def extract_commands():
     m = methods("editor/editor.h", "Editor", {"Editor":0,"publishSlice":3,"publishLanguage":2,"codeActions":0,
                                              "writeVerbatim":3,"recordedSpelling":5,
                                              "pasteSourceRows":1,"prepareFenceProjection":4,
+                                             "typeDelimiter":1,"typeBlockPrefix":1,"typeEmphasis":2,
+                                             "typeTask":1,"insertRule":1,
+                                             "buildMarkdownCursorMap":4,"wirePageDocument":1,
                                              "noteFenceDependency":2,"describeBodyInput":1,"sourceBoundary":3,
                                              "installFenceProjection":3,"reconcileFences":0})
+    m.update(methods("editor/editor.h","Editor::PendingDelimiter",{"matches":1}))
     source_notification(m["Editor"])
     code_rows(m["writeVerbatim"])
     return "\n".join(["From Corelib Require Import Lists.ListDef.",
                       "Require Import EditRender Kernel StringEditor Native KeptRuns FenceProgram.",
                       source_slice(m["publishSlice"]),publish_language(m["publishLanguage"]),
                       dialog(m["codeActions"]),final_writes(m["recordedSpelling"]),
-                      fence_scope(m), projection(m), ""])
+                      fence_scope(m), projection(m), triggers(m), ""])
 def final_writes(b):
     """Observe collection and sealing in the very same list. A terminal
     paragraph is not a decoration of the last delimiter character."""
@@ -383,8 +389,8 @@ def projection(m):
             early(first,"owner.raw.first")==("!","index") and
             early(last,"owner.raw.last")==("==","index",("map.plain.size",)), "line edges")
     checked([(x["name"],expr(x["inner"][0])) for x in offsets["inner"]] == [
-        ("at",("map.sourceStart.value","index",neg)),
-        ("prior",("map.sourceStart.value",("-","index","1"),neg))], "adjacent offsets")
+        ("at",(("map.at","index"),"first")),
+        ("prior",(("map.at",("-","index","1")),"last"))], "outside edges of adjacent tokens")
     returned(done, ("if",("&&",("&&",(">=","prior","0"),("<","prior","at")),
                    ("<","at","length")),("+","owner.raw.first","at"),neg))
     return """

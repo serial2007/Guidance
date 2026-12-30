@@ -1,4 +1,5 @@
 #include "document/markdown.h"
+#include "document/markupkernel.h"
 #include "document/markdownblocks.h"
 #include "document/markdowntable.h"
 
@@ -52,7 +53,7 @@ QString codeSpan(QString text) {
 QString literal(QStringView text, bool cell, bool escaped, bool start, bool label) {
   QString out;
   out.reserve(text.size());
-  static const QRegularExpression prefix(R"(^ {0,3}(?:[#]{1,6}(?=\s|$)|[+>-](?=\s|$)|[0-9]{1,9}[.)](?=\s)|-(?=--+\s*$)))");
+  static const QRegularExpression prefix(R"(^ {0,3}(?:[#]{1,6}(?=\s|$)|>|[+-](?=\s|$)|[0-9]{1,9}[.)](?=\s)|-(?=--+\s*$)))");
   int marker = -1;
   if (start && !label) {
     const auto match = prefix.matchView(text);
@@ -89,11 +90,12 @@ QString literal(QStringView text, bool cell, bool escaped, bool start, bool labe
       continue;
     }
     const bool inside = i > 0 && i+1 < text.size() && text[i-1].isLetterOrNumber() && text[i+1].isLetterOrNumber();
-    if (i == marker || ch == '\\' || ch == '*' || ch == '`' || (cell && ch == '|') ||
+    const bool protect = i == marker || ch == '*' || ch == '`' || (cell && ch == '|') ||
         (escaped && QStringView(u"$[_~-+#.>)").contains(ch)) ||
         (ch == '_' && !inside) ||
         (ch == '~' && !(inside && text[i-1].isDigit() && text[i+1].isDigit())) ||
-        (linkSyntax && ch == '['))
+        (linkSyntax && ch == '[');
+    if (ch == '\\' || (protect && MarkupKernel::punctuation(ch.unicode())))
       out += '\\';
     out += ch;
   }
@@ -214,9 +216,10 @@ public:
     }
     link();
     flush();
-    // Markdown discards blank lines containing only padding. Keep the
-    // last authored space visible without altering structural indentation.
-    if (!cell && result.endsWith(u' ') && b.text().trimmed().isEmpty())
+    // A literal final space is an authored glyph. A raw space here would
+    // be trimmed or become part of a hard break. This is outside verbatim
+    // rows and before adding any structural prefix or style wrapper.
+    if (!cell && result.endsWith(u' '))
       result.replace(result.size()-1, 1, "&#32;");
     return paragraph.startsWith("<p ") ? paragraph + result + "</p>" : paragraph + result;
   }

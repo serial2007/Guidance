@@ -233,6 +233,15 @@ inline void splitHeadingImages(QTextDocument *doc) {
     }
     if (!large || text.left(start).trimmed().isEmpty())
       continue;
+    // Splitting a heading consumes one paragraph for the illustration.
+    // Use the adjoining empty body slot when present. Do not consume
+    // authored placeholders, a table boundary or the terminal paragraph.
+    const auto slot = b.next();
+    if (Markdown::bodyLine(slot) && slot.length()==1 && slot.next().isValid() &&
+        !slot.blockFormat().boolProperty(BlockMeta::LegacyEmpty) &&
+        !slot.blockFormat().hasProperty(BlockMeta::Anchors) &&
+        !QTextCursor(slot).currentTable() && !QTextCursor(slot.next()).currentTable())
+      QTextCursor(slot).deletePreviousChar();
     QTextCursor split(b);
     split.setPosition(b.position() + start);
     split.insertBlock(Markdown::standardParagraphFormat(doc), QTextCharFormat());
@@ -3727,7 +3736,9 @@ public:
           result += "</" + tag + ">";
         tag = kind;
         group = match.captured(1);
-        result += gap;
+        // Whitespace between complete block elements is HTML indentation.
+        // Feeding it through as list text would create a trailing glyph.
+        result += gap.trimmed();
         result += "<" + tag + ">";
       }
       result += "<li>" + match.captured(3) + "</li>";

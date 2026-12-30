@@ -226,27 +226,15 @@ struct Baseline {
     QList<TextDiff::Change> mapped;
     int shift = 0;
     for (const auto &c : delta) {
-      const int left = locate(c.before - 1);
-      const int next = locate(c.before);
+      const int left = map.token(locate(c.before - 1)).last;
+      const int next = map.token(locate(c.before)).first;
       int start = next;
       if (!c.removed) {
-        // Both edges are valid insertion points, even with hidden markup
-        // before the first or after the last visible character.
-        if (!right) {
-          start = c.before == 0 ? 0 : (left < 0 ? -1 : left + 1);
-          // The left map entry points to the ampersand. Keep the
-          // insertion inside its style run but outside the entire entity.
-          if (left >= 0 && left < source.size() && source.at(left) == u'&') {
-            const auto token = QStringView(source).mid(left, SourceFormat::entityLimit);
-            const int end = int(token.indexOf(u';'));
-            if (end > 1 && (next < 0 || left+end < next)) {
-              const auto decoded = SourceFormat::cursorEntity(token.sliced(1, end-1));
-              if (!decoded.isEmpty() && QStringView(visible.text).first(c.before).endsWith(decoded))
-                start = left+end+1;
-            }
-          }
-        } else if (c.before == visible.text.size())
-          start = source.size();
+        // The cursor map has already tokenized the spelling. A second
+        // local parser here would disagree about escaped ampersands and
+        // literal code. Both insertion cuts must lie outside kept tokens.
+        if (!right) start = c.before == 0 ? 0 : (left < 0 ? -1 : left+1);
+        else if (c.before == visible.text.size()) start = source.size();
       }
       if (start < 0 || (c.removed && (locate(c.before + c.removed - 1) != start + c.removed - 1 ||
           QStringView(source).mid(start, c.removed) != QStringView(visible.text).mid(c.before, c.removed))))

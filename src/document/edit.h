@@ -580,7 +580,11 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
         rawRanges.append({x,end-x,y,newEnd-y});
         return;
       }
+      // Both retained neighbours keep their complete spelling. This
+      // narrows the grant even when an entity or escape spans many
+      // source units. It cannot expand it (TokenEdges.narrower).
       int left = x ? locate(x - 1) : -1;
+      if (map && left >= 0) left = map->token(left).last;
       // The last-resort writer has to handle invisible neighbours too
       // (e.g. a soft line break displayed as a space). In that case use
       // the *inside* edge of the original selection. Never walk outwards
@@ -588,6 +592,7 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
       const int first = recovery && x < before.size() ? locate(x) : -1;
       const int last = recovery && end > x ? locate(end-1) : -1;
       int right = end < before.size() ? locate(end) : int(source.size());
+      if (map && right >= 0) right = map->token(right).first;
       if (recovery) {
         // A rebased raw pane has no authority over extra source-only
         // prefixes or suffixes. Only its actual input is replaceable.

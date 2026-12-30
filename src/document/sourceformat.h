@@ -2,6 +2,7 @@
 #include "document/editkernel.h"
 #include <QStringList>
 #include "storage/sessioncache.h"
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <memory>
@@ -19,6 +20,19 @@ QString decodeEntities(QStringView text);
 struct CursorMap {
   QString plain;
   QList<int> sourceStart;
+  // The navigation anchor is a glyph position, not necessarily a cut.
+  // Keep the spelling of each compound token when lexing it, including
+  // a single entity which decodes to several UTF-16 units. Ordinary
+  // documents need no extra entry per character.
+  struct Token { int anchor, first, last; }; // inclusive raw offsets
+  QList<Token> compounds;
+
+  [[nodiscard]] Token token(int raw) const {
+    const auto it = std::lower_bound(compounds.cbegin(), compounds.cend(), raw,
+        [](const Token &t, int at) { return t.anchor < at; });
+    return it != compounds.cend() && it->anchor == raw ? *it : Token{raw,raw,raw};
+  }
+  [[nodiscard]] Token at(int column) const { return token(sourceStart.value(column,-1)); }
 
   // Literal replacement requires one consecutive source unit per
   // displayed unit. Equal endpoints can conceal a hole and a duplicate.
@@ -51,7 +65,13 @@ struct CursorMap {
   }
   [[nodiscard]] int literalOffset(int pos, int count, qsizetype raw,
                                   Edges edges = Edges::Selected) const {
-    return literal(sourceStart,plain.size(),raw,pos,count,edges);
+    const int at = literal(sourceStart,plain.size(),raw,pos,count,edges);
+    if (at < 0 || compounds.isEmpty()) return at;
+    const auto it = std::lower_bound(compounds.cbegin(), compounds.cend(), at,
+        [](const Token &t, int cut) { return t.last < cut; });
+    if (it != compounds.cend() && it->first < at+count)
+      return -1;
+    return at;
   }
 };
 static_assert([] {

@@ -89,6 +89,14 @@ python3 -B formal/scope.py
 - [Partitions.v](Partitions.v) 对路径上的每次拼接都计费。把拼接的高度差转移到返回的两棵子树高度上，得到分裂至多 5h + 1 次分裂与桥接调用。[RankSplice.v](RankSplice.v) 的 splice_correct 组合两次分裂和两次合并，精确给出保留和移出区间。indexed_calls 允许任意有限的建树后操作序列。计数针对索引结构，移动智能指针按常数时间计，未把回收 k 个删除节点或输出 k 行误计为对数工作。
 - [RowIntervals.v](RowIntervals.v) 从任意字符串推导跨行替换的区间。[rowedit.py](rowedit.py) 核对 SemanticLines::replace 的保留端点、分行和单行更新分支。[RetainedRows.v](RetainedRows.v) 验证空行、单独一个换行、左右同时保留及单行快速路径。[SourceRows.v](SourceRows.v) 的 first_closer_after_call 连接带符号选区、实际写入原语、旧行索引和新字符串。对任意起始行，查到的闭符之前没有更早的合格闭符。无结果时，余下部分确实没有匹配。
 
+### 正文自动转换
+
+[Automatic.v](Automatic.v) 检查转换的几项独立条件。arbitrary_spelling 说明连续写出的文字转义能按原顺序读回。consume_span 和 end_is_caret 要求暂存符号确实属于当前输入，移到行尾的操作不得越过右侧文字。exact_history 针对暂存期间的编辑、离开和更换文档事件验证旧历史何时仍可用。block_preserves_right 与 emphasis_scope 验证删除行前缀或成对标记的实际顺序，连同撤销前的文字和剩余格式范围。paragraph_inverse 核对结构分隔和可编辑空段的计数。
+
+[automatic.py](automatic.py) 核对编辑器的提前退出、标记与历史一起失效、消耗符号、代码块转换以及游标映射的转义分支。它从强调转换的光标操作提取两个删除区间。MarkupProgram 从 [markupkernel.h](../src/document/markupkernel.h) 提取边界判定。证明的文本切口使用正文逻辑坐标。完整的触发语法识别、Qt 样式合并、每一种原文映射以及暂态事件如何进入模型仍需核验。
+
+[TokenEdges.v](TokenEdges.v) 的 narrower 要求输入的单元有完整拼写区间。当未编辑的左邻取拼写末端、右邻取拼写开端时，授权只能收窄。intact 验证两侧完整拼写均保留。普通字符不占用额外索引。转义和实体的起止位置在读到该词法单元时记录，查找按源码坐标进行。
+
 ### 源码窗口的直接失效
 
 [resident.py](resident.py) 在 Editor 的内容变更通知里核对先更新行索引、再标记缓存失效的顺序。还核对窗口首次填充、缓存为空时的撤销、绘制后的发布检查和过期时的退出。SyntaxProgram 从 BlockRange 的判定和缓存版本推进分支生成。插入或删除使行号移动时，失效范围延伸到所有可能的旧行号。它只遍历已缓存的槽位。通知内立即读取不依赖稍后的行数变化事件。

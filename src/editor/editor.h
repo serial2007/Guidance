@@ -1,5 +1,6 @@
 #pragma once
 #include "app/desktoplaunch.h"
+#include "document/markupkernel.h"
 #include "editor/choicebox.h"
 #include <future>
 #include "editor/documentprogress.h"
@@ -60,10 +61,22 @@ private:
   FormulaPanel *formulaPanel = nullptr;
   DictionaryPanel *dictionaryPanel = nullptr;
   QTimer dictionaryTimer;
-  int delimiterEnd = -1;
-  QString delimiter;
+  // All three parts of a pending conversion have one lifetime. A
+  // matching text suffix alone cannot authorize restoring old history.
+  struct PendingDelimiter {
+    QPointer<QTextDocument> document;
+    int end;
+    QString text;
+    UndoHistory::Suspended history;
+    bool matches(const QTextCursor &cursor) const {
+      const int column = cursor.positionInBlock();
+      return MarkupKernel::consecutive(cursor.position(), end, text.size(), column,
+          document && document == cursor.document(), !cursor.hasSelection(),
+          cursor.block().text().left(column).endsWith(text));
+    }
+  };
+  std::optional<PendingDelimiter> delimiter;
   bool taskSeparatorPending = false;
-  UndoHistory::Suspended beforeDelimiter;
   Formatting formatting{page, page->imageFiles};
   Office *office = new Office(page, &formatting);
   MarkdownSourceEdit *source = new MarkdownSourceEdit;
@@ -2118,6 +2131,7 @@ private:
           const int semi = i + length;
           const auto decoded = SourceFormat::cursorEntity(entity.sliced(1, length-1));
           if (!decoded.isEmpty()) {
+            out.compounds.append({i,i,semi});
             for (const auto ch : decoded)
               add(inlineCell ? EditHistory::textUnit(ch) : ch, i);
             i = semi + 1;
@@ -2125,10 +2139,8 @@ private:
           }
         }
       }
-      // Markdown's escapable ASCII punctuation also includes symbols,
-      // e.g. backtick and tilde, which QChar::isPunct() excludes.
-      if (ch == '\\' && i + 1 < n && (md[i + 1].isPunct() || md[i + 1] == u'|' ||
-          (inlineCell && md[i+1] >= u'!' && md[i+1] <= u'~' && !md[i+1].isLetterOrNumber()))) {
+      if (ch == '\\' && i + 1 < n && MarkupKernel::punctuation(md[i+1].unicode())) {
+        out.compounds.append({i+1,i,i+1});
         add(md[i + 1], i + 1);
         i += 2;
         continue;
@@ -2204,6 +2216,7 @@ private:
     // A replacement in the live document would otherwise be an unmapped
     // gap exactly where the original source range must be authorized.
     out.plain = bodyBaseline.visible.text;
+    out.compounds = base.compounds;
     out.sourceStart = QList<int>(out.plain.size(), -1);
     int b = 0, t = 0;
     for (const auto &change : TextDiff::changes(base.plain, out.plain)) {
@@ -2251,6 +2264,7 @@ private:
         return;
       }
       MarkdownCursorMap exact;
+      exact.compounds = map.compounds;
       qsizetype i = 0;
       for (qsizetype pos = 0; pos < bodyText.size(); ++pos) {
         if (i < map.plain.size() && sameUnit(bodyText[pos], map.plain[i])) {
@@ -2943,67 +2957,19 @@ private:
       range.mergeBlockFormat(owner);
     }
     SectionReplacement result{start, last, next, std::move(after)};
-    // Between prose blocks the importer preserves every extra line
-    // beyond the ordinary separator. A heading or fence consumes it.
-    // Only replace these generated blanks. The neighbouring paragraphs
-    // remain outside both the replacement and the user's source grants.
-    auto boundary = [&](bool before) {
-      const auto original = before ? old.begin() : old.lastBlock();
-      const auto replacement = before ? next->begin() : next->lastBlock();
-      const bool priorProse = Markdown::bodyLine(original);
-      if (priorProse == Markdown::bodyLine(replacement)) return true;
-      const int boundary = before ? start : last+1;
-      const auto gap = draft.gap(before ? change.first : change.first+int(change.before.size()), boundary, before);
-      if (gap.terminal) {
-        if (before) return true;
-        const auto preceding = Markdown::BlockBoundary::end(Markdown::blockKind(original));
-        const auto following = Markdown::BlockBoundary::end(Markdown::blockKind(replacement));
-        if (gap.visible != preceding.additional(gap.raw)) return false;
-        result.last += gap.visible;
-        result.trailing = following.additional(gap.raw);
-        Markdown::appendEmptyParagraphs(next.get(), result.trailing);
-        return true;
-      }
-      if (gap.raw < 2) return true;
-      const auto neighbour = doc->findBlockByNumber(before ? boundary-gap.visible-1 : boundary+gap.visible);
-      {
-        if (!neighbour.isValid() || !Markdown::bodyLine(neighbour)) return true;
-        // The rendered neighbour may be ordinary text made from a
-        // structural HTML line. Use the importer's actual source rule.
-        const int peer = before ? change.first-gap.raw-1 :
-            change.first + (onDisk ? int(change.before.size()) : change.count) + gap.raw;
-        auto raw = indexedSource ? indexedSource->line(peer).toString()
-                                 : source->document()->findBlockByNumber(peer).text();
-        // Use the same ruby prepass as a complete import. Valid ruby
-        // starts a prose run while an unrecognized HTML tag does not.
-        if (raw.contains(u"<ruby", Qt::CaseInsensitive)) {
-          Ruby::prepare(raw, QString(QChar(0xe003)));
-        }
-        if (!SourceFormat::proseLine(raw)) return true;
-      }
-      const int blanks = gap.raw - 1;
-      if (gap.visible != (priorProse ? blanks : 0)) return false;
-      if (priorProse) {
-        if (before) result.start -= blanks;
-        else result.last += blanks;
-        return true;
-      }
-      auto format = replacement.blockFormat();
-      const auto initial = QTextCursor(replacement).blockCharFormat();
-      QTextCursor insert(replacement);
-      if (!before) insert.movePosition(QTextCursor::EndOfBlock);
-      insert.beginEditBlock();
-      for (int i = 0; i < blanks; ++i) {
-        auto preceding = format;
-        preceding.setProperty(BlockMeta::HardBreak, true);
-        insert.setBlockFormat(preceding);
-        insert.insertBlock(format, initial);
-      }
-      insert.endEditBlock();
-      (before ? result.leading : result.trailing) = blanks;
-      return true;
-    };
-    if (!boundary(true) || !boundary(false)) return {};
+    // Interior empty paragraphs belong to the separator, independently
+    // of either neighbour's role (Automatic.paragraph_inverse). Changing
+    // this section must not remove or synthesize its neighbours. Only at
+    // EOF does the terminal owner's structural LF count affect the span.
+    const auto gap = draft.gap(change.first+int(change.before.size()),last+1,false);
+    if (gap.terminal && Markdown::blockKind(old.lastBlock()) != Markdown::blockKind(next->lastBlock())) {
+      const auto preceding = Markdown::BlockBoundary::end(Markdown::blockKind(old.lastBlock()));
+      const auto following = Markdown::BlockBoundary::end(Markdown::blockKind(next->lastBlock()));
+      if (gap.visible != preceding.additional(gap.raw)) return {};
+      result.last += gap.visible;
+      result.trailing = following.additional(gap.raw);
+      Markdown::appendEmptyParagraphs(next.get(), result.trailing);
+    }
     // A section can publish a visible leaf as soon as its text changes.
     // Resolve the destination scripts on the detached replacement first,
     // using the same inheritance rules as a full import.
@@ -3098,8 +3064,7 @@ private:
     QScopedValueRollback<bool> syncing(loading, true);
     const auto previous = page->textCursor();
     const int anchor = previous.anchor(), position = previous.position();
-    // A single source paragraph stays at the same source rank even when
-    // changing its kind adds or removes generated blank body paragraphs.
+    // A single source paragraph retains its rank across a change of role.
     // Never look up intermediate body ranks from a half-applied batch.
     auto &pair = *outlinePair;
     bool rebase = pair.ready && pair.raw && pair.stableRanks() && pair.body == doc &&
@@ -3382,7 +3347,7 @@ private:
     if (index>map.plain.size() || map.plain!=b.text()) return -1;
     if (!index) return owner.raw.first;
     if (index==map.plain.size()) return owner.raw.last;
-    const int at=map.sourceStart.value(index,-1), prior=map.sourceStart.value(index-1,-1);
+    const int at=map.at(index).first, prior=map.at(index-1).last;
     return prior>=0 && prior<at && at<length ? owner.raw.first+at : -1;
   }
 
@@ -3539,6 +3504,33 @@ private:
     }
     return {};
   }
+  // A provisional row may expose its glyphs as source only when all
+  // retained pieces have that same spelling. In particular, a save
+  // between keys can already have quoted a literal or preserved a style.
+  // Inspect just the runs of this row. Never unescape a surviving owner.
+  bool literalSpelling(const QTextBlock &line) const {
+    const auto &base = bodyBaseline.visible;
+    const int end = line.position()+line.length()-1;
+    for (int at=line.position(); at<end;) {
+      const auto run=base.runs.containing(at);
+      if (!run.length) {
+        const auto gap=base.runs.gapAt(at,int(base.text.size()));
+        if (!gap || gap->start+gap->length<=at) return false;
+        at=gap->start+gap->length;
+        continue;
+      }
+      if (!bodyBasis || !sameSnapshot(bodyBasis->text(),markdown)) return false;
+      const int old=run.original+(at-run.start);
+      const auto owner=bodyOwners.lineAt(old);
+      if (!owner || owner->body.last<=old || owner->fence ||
+          owner->body.last-owner->body.first != owner->raw.last-owner->raw.first) return false;
+      const int n=qMin(qMin(end-at,run.start+run.length-at),owner->body.last-old);
+      const int start=owner->raw.first+(old-owner->body.first);
+      if (QStringView(markdown).sliced(start,n)!=QStringView(base.text).sliced(old,n)) return false;
+      at+=n;
+    }
+    return true;
+  }
   void leaveSourceLine() {
     if (loading || inSource() || pendingSourceLine.isNull()) return;
     if (!page->history.acceptsInput()) return;
@@ -3567,10 +3559,11 @@ private:
       if (!literal) {
         // Only pending literal input may become a source row. Visible
         // glyphs of rich runs are not a spelling of the user's markup.
-        if (!Markdown::bodyLine(b)) return;
+        if (!Markdown::bodyLine(b) || !literalSpelling(b)) return;
         for (auto it = b.begin(); !it.atEnd(); ++it) {
           const auto f = it.fragment().charFormat();
           if (Markdown::special(f) || f.hasProperty(Ruby::Reading) || f.boolProperty(InlineMeta::Escaped) ||
+              f.fontWeight()>=QFont::Bold || f.fontItalic() || f.fontStrikeOut() || f.fontUnderline() ||
               !Markdown::span(it.fragment()).isEmpty()) return;
         }
       }
@@ -3641,6 +3634,7 @@ private:
   }
   void wirePageDocument(const std::function<void(int)> &advance = {}) {
     auto *doc = page->document();
+    delimiter.reset();
     pendingSourceLine = {};
     pendingFences.reset();
     if (!blockSummary.current(doc)) {
@@ -3659,6 +3653,12 @@ private:
       // Qt announces existing content on a layout swap.
       if (pos == 0 && !removed && added == doc->characterCount() && blockSummary.current(doc))
         return;
+      // A distinct edit invalidates the suspended undo endpoint even
+      // when neither the caret nor the visible marker changed.
+      if (!page->history.automatic && (removed || added)) {
+        delimiter.reset();
+        taskSeparatorPending = false;
+      }
       outlinePair->checkRanks();
       page->history.narrowSection(pos, removed, added);
       page->history.narrowFormat(pos, removed, added);
@@ -5730,14 +5730,15 @@ private:
   }
   bool typeDelimiter(const QString &text) {
     if (page->textOnly()) {
-      delimiter.clear();
+      delimiter.reset();
       return false;
     }
+    if (delimiter && !delimiter->matches(page->textCursor())) delimiter.reset();
     const bool afterTask = std::exchange(taskSeparatorPending, false);
-    if (delimiter.isEmpty() && text.size() == 1 && QStringLiteral("\\`$*~_[]-+#.>)").contains(text[0]) &&
+    if (!delimiter && text.size() == 1 && QStringLiteral("\\`$*~_[]-+#.>)").contains(text[0]) &&
         typePunctuation(text[0]))
       return true;
-    if (delimiter.isEmpty() && text == " ") {
+    if (!delimiter && text == " ") {
       const auto c = page->textCursor();
       if (typeBlockPrefix(c))
         return true;
@@ -5745,20 +5746,19 @@ private:
           c.blockFormat().marker() != QTextBlockFormat::MarkerType::NoMarker)
         return true;
     }
-    if (delimiter.isEmpty() && text != "`" && text != "$")
+    if (!delimiter && text != "`" && text != "$")
       return text.startsWith('-') && typeHorizontalRule(text);
     auto c = page->textCursor();
     if (page->isReadOnly() || c.hasSelection() || text.isEmpty() || !text.front().isPrint()) {
-      delimiter.clear();
+      delimiter.reset();
       return false;
     }
     const bool block = Markdown::code(c.block());
     const bool inCode = page->currentCharFormat().fontFixedPitch();
     const auto left = c.block().text().left(c.positionInBlock());
-    if (c.position() != delimiterEnd || !left.endsWith(delimiter))
-      delimiter.clear();
-    const auto pending = std::exchange(delimiter, {});
-    auto original = std::exchange(beforeDelimiter, {});
+    const auto pending = delimiter ? std::move(delimiter->text) : QString();
+    auto original = delimiter ? std::move(delimiter->history) : UndoHistory::Suspended{};
+    delimiter.reset();
     auto consume = [&] {
       c.setPosition(c.position() - pending.size(), QTextCursor::KeepAnchor);
       c.removeSelectedText();
@@ -5779,8 +5779,9 @@ private:
       }
       return false;
     }
-    if (block && (!tick || !c.atBlockEnd() || Markdown::sameCodeBlock(c.block(), c.block().next())))
-      return false;
+    const bool edge = MarkupKernel::fenceAtCaret(block, c.currentTable() != nullptr,
+        c.atBlockEnd(), !block || !Markdown::sameCodeBlock(c.block(), c.block().next()));
+    if (block && (!tick || !edge)) return false;
     if (!block && pending == "`" && !tick) {
       auto format = page->currentCharFormat();
       consume();
@@ -5809,9 +5810,7 @@ private:
     if ((left.size() - slash) % 2)
       return false;
     if (tick && pending == "``" && (block || !c.currentTable())) {
-      // Before existing text, wait for a space so a language can follow the fence.
-      if (!block && left == pending && !c.atBlockEnd())
-        return false;
+      if (!edge) return false;
       if (!block && c.atBlockEnd()) {
         const auto token = RawCode::FenceBoundary::read(left+text);
         const auto peer = blockSummary.fencePeer(c.block(),token);
@@ -5852,9 +5851,8 @@ private:
       c.insertText(text, Markdown::textFormat(page->currentCharFormat()));
       page->setTextCursor(c);
     }
-    beforeDelimiter = std::move(original);
-    delimiter = tick && pending == "`" ? QStringLiteral("``") : text;
-    delimiterEnd = page->textCursor().position();
+    delimiter = PendingDelimiter{page->document(), page->textCursor().position(),
+        tick && pending == "`" ? QStringLiteral("``") : text, std::move(original)};
     if (!block) {
       pendingSourceLine = QTextCursor(page->textCursor().block());
       pendingSourceLine.setKeepPositionOnInsert(true);
@@ -6371,7 +6369,7 @@ private:
         cursor.setPosition(pos);
         cursor.setPosition(pos + 1, QTextCursor::KeepAnchor);
         if (FormulaMeta::isFormula(cursor.charFormat())) {
-          delimiter.clear();
+          delimiter.reset();
           editFormula(cursor, fromRight);
           return true;
         }
@@ -6379,7 +6377,7 @@ private:
     }
     if (key->key() != Qt::Key_Shift && key->key() != Qt::Key_CapsLock) {
       if (mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
-        delimiter.clear();
+        delimiter.reset();
       // A compose key can carry no text before the IME commits the word.
       else if (!key->text().isEmpty() && typeDelimiter(key->text()))
         return true;
@@ -7859,7 +7857,7 @@ public:
     });
     addAction(office->overwriteAction);
     connect(office->overwriteAction, &QAction::toggled, this, [this] {
-      delimiter.clear();
+      delimiter.reset();
       applyCursorOptions();
     });
     connect(formulaPanel->input, &QPlainTextEdit::undoAvailable, this, syncHistory);
@@ -7882,10 +7880,9 @@ public:
     connect(formulaPanel->download, &QToolButton::clicked, this, &Editor::downloadFormula);
     connect(page, &QTextEdit::cursorPositionChanged, this, [this] {
       taskSeparatorPending = false;
-      if (page->textCursor().position() == delimiterEnd && !page->textCursor().hasSelection())
+      if (!delimiter || (page->textCursor().position() == delimiter->end && !page->textCursor().hasSelection()))
         return;
-      delimiter.clear();
-      beforeDelimiter = {};
+      delimiter.reset();
     });
     connect(office->navAction, &QAction::triggered, this, [this](bool on) {
       outlineRequested = on;
@@ -8256,9 +8253,10 @@ private:
   static bool stripCellStrike(MarkdownCursorMap &map, QStringView expected) {
     if (!map.plain.contains(u'~')) return false;
     MarkdownCursorMap stripped;
+    stripped.compounds = map.compounds;
     int delimiter = 0;
     for (int i = 0; i < map.plain.size(); ++i) {
-      if (map.plain.at(i) == u'~') {
+      if (map.plain.at(i) == u'~' && map.at(i).first == map.at(i).last) {
         int width = 1;
         while (i+width < map.plain.size() && map.plain.at(i+width) == u'~' &&
                map.sourceStart.at(i+width) == map.sourceStart.at(i)+width) ++width;
@@ -8298,23 +8296,9 @@ private:
     // A source token is indivisible. In particular an escaped pipe owns
     // its backslash, and both UTF-16 units of a decoded entity own one token.
     auto tokenStart = [&](int pos) {
-      if (pos == map.plain.size()) return int(original.size());
-      int at = map.sourceStart.at(pos);
-      int slashes = 0;
-      while (at > slashes && original.at(at-slashes-1) == u'\\') ++slashes;
-      return at-(slashes & 1);
+      return pos == map.plain.size() ? int(original.size()) : map.at(pos).first;
     };
-    auto tokenEnd = [&](int pos) {
-      if (!pos) return 0;
-      const int at = map.sourceStart.at(pos-1);
-      if (original.at(at) == u'&') {
-        const auto token = QStringView(original).mid(at+1, SourceFormat::entityLimit-1);
-        const int semi = int(token.indexOf(u';'));
-        if (semi > 0 && !SourceFormat::cursorEntity(token.first(semi)).isEmpty())
-          return at+semi+2;
-      }
-      return at+1;
-    };
+    auto tokenEnd = [&](int pos) { return pos ? map.at(pos-1).last+1 : 0; };
     const int left = tokenEnd(offset), right = tokenStart(limit);
     if (left > right) return {};
     int at = g.removed ? tokenStart(offset) : offset ? left : right;
@@ -9377,8 +9361,8 @@ private:
     auto append = [&](int last) {
       if (first >= last)
         return true;
-      const int left = first ? sourcePos(first - 1) : -1;
-      const int right = last < before.text.size() ? sourcePos(last) : int(markdown.size());
+      const int left = first ? map.token(sourcePos(first - 1)).last : -1;
+      const int right = last < before.text.size() ? map.token(sourcePos(last)).first : int(markdown.size());
       if ((first && left < 0) || right <= left || right > markdown.size())
         return false;
       int from = left + 1;
@@ -9692,10 +9676,11 @@ private:
       }
       return map.sourceStart.value(pos+offset, fallback);
     };
-    const int start = position(after-1, -1)+1;
-    int end = position(after+added, int(rows.size()));
+    const int start = map.token(position(after-1, -1)).last+1;
+    int end = map.token(position(after+added, int(rows.size()))).first;
     while (end > start && rows.at(end-1) == u'\n') --end;
-    const int from = position(after, -1), to = position(after+added-1, -1)+1;
+    const int from = map.token(position(after, -1)).first;
+    const int to = map.token(position(after+added-1, -1)).last+1;
     const bool exact = added && start <= from && from < to && to <= end;
     const auto core = exact ? rows.mid(from, to-from) : payload;
     QList<QString> proposals;
@@ -9723,6 +9708,19 @@ private:
     }
     if (auto styled = inlineReplacement(a, z, after, after+added))
       propose(a, z, *styled);
+    // An incomplete punctuation run may otherwise make the parser expose
+    // *other* tokens (for example, a neighbouring space entity) as source.
+    // Only the new text can be quoted. The same row check below decides
+    // whether the resulting spelling actually reproduces the input.
+    if (added && first==last && !Markdown::verbatim(first)) {
+      QString literal;
+      for (const auto ch : payload) {
+        if (MarkupKernel::punctuation(ch.unicode()) || ch==u' ')
+          literal += "&#" + QString::number(ch.unicode()) + ";";
+        else literal += ch;
+      }
+      if (literal != payload) propose(left,right,literal);
+    }
 
     // A physical row can be only part of a paragraph. Grow the read window
     // geometrically up to its surrounding blank lines. Neither endpoint
@@ -10478,8 +10476,7 @@ private:
     clearZoomAnchor();
     preeditSelection = nullptr;
     office->showLinkLocation({});
-    delimiter.clear();
-    beforeDelimiter = {};
+    delimiter.reset();
     if (!formulaPanel->isHidden())
       formulaPanel->dismiss();
     page->clearImageSelection();

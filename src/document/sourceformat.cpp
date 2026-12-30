@@ -1,4 +1,5 @@
 #include "document/sourceformat.h"
+#include "document/markupkernel.h"
 #include <QDataStream>
 #include <QCache>
 #include <QMutex>
@@ -941,11 +942,33 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   InlineContext context;
   int listDepth = -1;
   int table = 0;
+  int blankRun = 0, lastFrame = -2;
   for (int i = 0; i < lines.size(); ++i) {
     auto line = lines[i];
     const auto trimmed = line.trimmed();
     const auto parsed = context.scan(line);
     const auto payload = QStringView(lines[i]).sliced(parsed.prefix);
+    // Empty source rows are accounted for exactly once, independently
+    // of whether the neighbouring paragraph just became a heading, a
+    // list, a quote or a fenced block. Never inspect literal code rows.
+    if (!lineBreak.isEmpty() && parsed.kind != InlineContext::Payload &&
+        parsed.kind != InlineContext::Close) {
+      if (line.isEmpty()) {
+        ++blankRun;
+        output << line;
+        continue;
+      }
+      if (blankRun) {
+        const bool start = i == blankRun;
+        const bool priorFrame = lastFrame == i-blankRun-1;
+        const bool nextFrame = (start || priorFrame) && i < last && line.contains('|') &&
+            !separator(row(lines.at(i+1)), false).isEmpty();
+        const auto structural = MarkupKernel::reserved(start,priorFrame,nextFrame);
+        const auto extra = MarkupKernel::additional(blankRun,structural);
+        for (auto n=extra; n; --n) output << lineBreak << QString();
+        blankRun = 0;
+      }
+    }
     if (parsed.kind == InlineContext::Close || parsed.kind == InlineContext::Payload ||
         (parsed.kind == InlineContext::Open && !parsed.prefix)) {
       const int fenceIndent = context.fenceIndent();
@@ -985,16 +1008,6 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         const auto entity = literal.front() == u'~' ? QStringLiteral("&#126;") : QStringLiteral("&#96;");
         line.replace(offset, literal.size(), entity.repeated(literal.size()));
       }
-    }
-    // A top-level list consumes one blank separator. Keep any additional
-    // body paragraphs as parser-only blocks, just as for table headers.
-    // Losing one makes the writer's structural spelling fail its round trip.
-    if (!lineBreak.isEmpty() && i >= 3 && lines[i-1].isEmpty() && lines[i-2].isEmpty() &&
-        !line.startsWith(u'\t') && item.match(line).hasMatch()) {
-      int start = i-2;
-      while (start && lines[start-1].isEmpty()) --start;
-      if (start)
-        for (int n=start+1; n<i; ++n) output << lineBreak << QString();
     }
     if (tasks && trimmed.endsWith(']')) {
       static const QRegularExpression emptyTask(R"(^[ \t]*(?:[-+*]|\d{1,9}[.)])\h+\[[ xX]\]\h*$)");
@@ -1109,19 +1122,8 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     const int firstRow = i;
     const auto indent = line.left(line.indexOf(trimmed));
     if (!marker.isEmpty()) {
-      // One empty line separates Markdown blocks. Preserve additional
-      // editable paragraphs when Markdown collapses blank lines.
-      if (!lineBreak.isEmpty()) {
-        int start = i;
-        while (start > 0 && lines[start - 1].trimmed().isEmpty())
-          --start;
-        // GFM tables need a block boundary before the header. Without it the
-        // header can become literal text at the end of prose.
-        if (start == i && i > 0 && prose(lines.at(i-1)))
-          output << QString();
-        for (int n = start + 1; n < i; ++n)
-          output << lineBreak << QString();
-      }
+      // GFM tables need a block boundary before the header.
+      if (!lineBreak.isEmpty() && i > 0 && prose(lines.at(i-1))) output << QString();
       // The parser emits one event per cell, including empty ones.
       TableLayout layout{alignment, 0, false, {}};
       auto recordTasks = [&](const QStringList &fields, int r) {
@@ -1165,15 +1167,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         // The structural reader has already ended this table. Pin the
         // same boundary in parser input, without consuming any source.
         if (i < last && !lines.at(i+1).isEmpty()) output << QString();
-        // Qt already creates one empty block at the closing frame edge.
-        // Preserve additional blank paragraphs before the following prose.
-        int next = i + 1;
-        while (next <= last && lines.at(next).isEmpty())
-          ++next;
-        if (next <= last && prose(lines.at(next)) &&
-            !(next < last && !separator(row(lines.at(next+1)), false).isEmpty()))
-          for (int n = i + 4; n <= next; ++n)
-            output << QString() << lineBreak;
+        lastFrame = i;
       }
       continue;
     }
