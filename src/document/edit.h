@@ -6,6 +6,7 @@
 #include "document/readonlysource.h"
 #include "document/editversion.h"
 #include "document/editkernel.h"
+#include "document/inputmethod.h"
 #include "document/sourceformat.h"
 #include "document/textdiff.h"
 #include <optional>
@@ -231,14 +232,18 @@ static_assert(!std::is_default_constructible_v<GapWriter> && !std::is_copy_const
 // A notification may encompass a larger layout run. Keep that run out of
 // the grant, including when a replacement is reported as delete + insert.
 class InputRange final {
-  std::optional<Grant> active;
+  struct Intent {
+    Grant extent;
+    std::optional<InputMethod::Plan> split;
+  };
+  std::optional<Intent> active;
   // A non-copyable, non-movable capability token. Keeping the returned
   // Binding alive is the only way an edit can publish an authorized range
   // to record(); it restores the previous grant on scope exit.
   class Binding final {
     InputRange *owner;
-    std::optional<Grant> previous;
-    Binding(InputRange *owner, std::optional<Grant> previous)
+    std::optional<Intent> previous;
+    Binding(InputRange *owner, std::optional<Intent> previous)
         : owner(owner), previous(previous) {}
     friend class InputRange;
   public:
@@ -253,10 +258,18 @@ public:
     auto previous = active;
     if (enabled && !cursor.isNull() && !cursor.hasComplexSelection()) {
       const int a=cursor.anchor(), b=cursor.position();
-      active = a<0 || b<0 ? Grant{-1,-1}
-                          : Grant{qsizetype(EditKernel::lowerEdge(a,b)),qsizetype(EditKernel::upperEdge(a,b))};
+      active = Intent{a<0 || b<0 ? Grant{-1,-1}
+                          : Grant{qsizetype(EditKernel::lowerEdge(a,b)),qsizetype(EditKernel::upperEdge(a,b))},{}};
     }
     return Binding(this, previous);
+  }
+  [[nodiscard]] Binding bindCommit(const InputMethod::Plan &plan, bool enabled) {
+    auto previous = active;
+    if (enabled) {
+      active = Intent{{plan.firstCut(),plan.endCut()},{}};
+      if (plan.separate()) active->split = plan;
+    }
+    return Binding(this,previous);
   }
   bool bound() const { return active.has_value(); }
   // QTextDocument::contentsChange reports two native extents. Its
@@ -310,14 +323,31 @@ public:
     // An invalid notification must leave the next input's grant intact.
     const int before = origins.runs.covered();
     auto next=active;
-    if (next && !restrictChange(*next, pos, removed, added)) return {};
+    if (next && !restrictChange(next->extent, pos, removed, added)) return {};
     if (!EditKernel::spliceable(before,pos,removed,added,
                                 std::numeric_limits<int>::max()-1)) return {};
     // The caller supplies only the actual, already narrowed input. The
     // returned receipt and the new immutable leaf cover the same units.
-    auto value = capture(pos, added);
-    if (value.size() != added) return {};
-    origins.runs.replace(pos, removed, std::move(value));
+    if (next && next->split) {
+      const auto &plan = *next->split;
+      if (pos!=plan.firstCut() || removed!=plan.endCut()-pos) return {};
+      const int kept = removed-plan.deleted()-plan.erased();
+      if (kept<0 || kept>added) return {};
+      auto value = capture(plan.target(),added-kept);
+      if (value.size()!=added-kept) return {};
+      // A joined Qt notification can span untouched punctuation or
+      // objects. Commit both cuts on a private root, retaining their
+      // intervening pieces, original positions and annotations.
+      auto runs = origins.runs;
+      runs.replace(plan.start(),plan.deleted(),QString());
+      runs.replace(plan.target(),plan.erased(),std::move(value));
+      origins.runs = std::move(runs);
+      next->split.reset();
+    } else {
+      auto value = capture(pos, added);
+      if (value.size() != added) return {};
+      origins.runs.replace(pos, removed, std::move(value));
+    }
     active=next;
     return TextDiff::Change{pos, removed, pos, added};
   }

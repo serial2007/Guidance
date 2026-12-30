@@ -88,6 +88,7 @@ Inductive Request :=
 | CutRange (selection : Selection)
 | PasteRange (selection : Selection)
 | ComposeText (payload:string)
+| InputMethodCommit (relative removed:Argument) (payload draft:string)
 | DropComposition | StepBack | StepForward
 | ReplaceSource (payload:string) | OpenSource (payload:string)
 | LeaveRow | Store | Redraw.
@@ -141,6 +142,46 @@ Definition pick limit d selection (cut:bool) :=
    never authorizes removing a selection or creating a history step. *)
 Definition paste limit d selection :=
   match clip d with EmptyString=>d | value=>change limit d selection value end.
+(* Resolve an IME replacement in the string with its selection removed.
+   The two cuts can be disjoint in either order. Preedit belongs to the
+   live state, never to the stored string or an undo endpoint. *)
+Definition placeDraft d draft :=
+  document (currentEnd d) (undoStack d) (redoStack d) (clip d)
+    (match draft with EmptyString=>None | _=>Some draft end).
+Definition relativePosition a delta :=
+  match delta with
+  | Offset k=>Some (a+k)
+  | Negative k=>if Nat.ltb a k then None else Some (a-k)
+  end.
+Definition originalCut a n p := if Nat.ltb a p then p+n else p.
+Definition safeCuts s a n p k :=
+  andb (endpoints s a n)
+    (andb (seam (units s) (originalCut a n p)) (seam (units s) (originalCut a n (p+k)))).
+Definition imeCaret a p k added :=
+  if Nat.ltb a p then a else if Nat.leb a (p+k) then p+added else a-k+added.
+Definition relativeInput limit d delta removed v draft :=
+  let s:=source d in
+  if Nat.leb (size s) limit then
+    match bounds s (focused d),removed with
+    | Some (a,n),Offset k=>
+      match relativePosition a delta with
+      | None=>d
+      | Some p=>
+        let rest:=size s-n in
+        if andb (andb (Nat.leb (p+k) rest)
+                      (Nat.leb (rest-k+size v+size draft) limit)) (safeCuts s a n p k)
+        then
+          match v,k with
+          | EmptyString,0=>placeDraft d draft
+          | _,_=>let remaining:=firstn a (units s)++skipn (a+n) (units s) in
+            let next:=firstn p remaining++units v++skipn (p+k) remaining in
+            placeDraft (replace d (asString next) (imeCaret a p k (size v))) draft
+          end
+        else d
+      end
+    | _,_=>d
+    end
+  else d.
 Definition send limit d req :=
   match req with
   | Write sel value => change limit d sel value
@@ -159,6 +200,7 @@ Definition send limit d req :=
   | CutRange sel => pick limit d sel true
   | PasteRange sel => paste limit d sel
   | ComposeText payload => document (currentEnd d) (undoStack d) (redoStack d) (clip d) (Some payload)
+  | InputMethodCommit delta removed value draft=>relativeInput limit d delta removed value draft
   | DropComposition | LeaveRow => document (currentEnd d) (undoStack d) (redoStack d) (clip d) None
   | StepBack =>
       match undoStack d with

@@ -58,6 +58,112 @@ static void emptyParagraphs() {
   verify();
 }
 
+// Offsets refer to the string after removing a directed selection.
+// Reading the screen alone cannot detect a receipt at the wrong offset.
+static void relativeCommit(Editor &editor, WritingPage &page) {
+  auto *source=dynamic_cast<MarkdownSourceEdit *>(editor.findChild<QMarkdownTextEdit *>());
+  check(source, "source IME target");
+  const QString original = "abcdef";
+  auto verify = [&](auto *view, bool raw) {
+    for (bool accept : {false,true})
+      for (bool reverse : {false,true}) {
+        editor.load(original,{});
+        editor.showSource(raw);
+        view->setFocus();
+        auto c = view->textCursor();
+        c.setPosition(reverse ? 4 : 2);
+        c.setPosition(reverse ? 2 : 4,QTextCursor::KeepAnchor);
+        view->setTextCursor(c);
+        for (const auto &word : QStringList{"n","ni","ni hao"}) {
+          QInputMethodEvent pending(word,{});
+          QApplication::sendEvent(view,&pending);
+          check(view->toPlainText()==original && !editor.hasPendingEdits() &&
+                editor.currentMarkdown()==original && view->inputCursor().anchor()==c.anchor() &&
+                view->inputCursor().position()==c.position(),"preedit consumed a selected range");
+        }
+        QInputMethodEvent finish;
+        if (accept) finish.setCommitString("你好");
+        QApplication::sendEvent(view,&finish);
+        if (accept) {
+          check(view->toPlainText()=="ab你好ef" && editor.currentMarkdown()=="ab你好ef" &&
+                editor.stepHistory(false) && editor.currentMarkdown()==original &&
+                !editor.stepHistory(false),"composition split a single replacement into two steps");
+        } else {
+          check(view->textCursor().position()==c.position() && view->textCursor().anchor()==c.anchor() &&
+                view->toPlainText()==original && editor.currentMarkdown()==original &&
+                !editor.stepHistory(false),"cancel left an edit or lost selection direction");
+        }
+      }
+    for (auto [anchor,focus] : {std::pair{3,3}, {2,4}, {4,2}}) {
+      for (auto [offset,n] : {std::pair{-1,1}, {1,0}, {1,1}, {-2,0}, {-1,2}, {0,1},
+                             {-7,0}, {1,-1}, {0,10}, {INT_MAX,0}, {0,INT_MAX}, {INT_MIN,2}}) {
+        editor.load(original,{});
+        editor.showSource(raw);
+        view->setFocus();
+        auto c = view->textCursor();
+        c.setPosition(anchor);
+        c.setPosition(focus,QTextCursor::KeepAnchor);
+        view->setTextCursor(c);
+        const int a=qMin(anchor,focus), z=qMax(anchor,focus);
+        const qint64 first=qint64(a)+offset;
+        const bool valid=first>=0 && n>=0 && first+n<=original.size()-(z-a);
+        auto expected = original;
+        if (valid) expected.remove(a,z-a).replace(first,n,"Z");
+        QInputMethodEvent commit;
+        commit.setCommitString("Z",offset,n);
+        QApplication::sendEvent(view,&commit);
+        const auto saved = editor.currentMarkdown();
+        if (saved != expected || view->toPlainText()!=expected)
+          qWarning()<<"relative IME"<<raw<<anchor<<focus<<offset<<n<<expected<<view->toPlainText()<<saved;
+        check(saved==expected && view->toPlainText()==expected, "IME receipt and visible edit disagree");
+        if (!valid) {
+          check(view->textCursor().position()==focus && view->textCursor().anchor()==anchor &&
+                !editor.hasPendingEdits() && !editor.stepHistory(false), "invalid IME edit consumed state");
+        } else {
+          check(editor.stepHistory(false) && editor.currentMarkdown()==original &&
+                editor.stepHistory(true) && editor.currentMarkdown()==expected, "IME edit was not one undo unit");
+        }
+      }
+    }
+    // The changed cuts straddle a noncanonical spelling of an unchanged
+    // character. A text-only check could miss re-encoding that character.
+    const QString middle = "A&#x42;C";
+    const QString input = "aa"+middle+"zz";
+    for (bool right : {false,true}) {
+      editor.load(input,{});
+      editor.showSource(raw);
+      const int keep = raw ? int(middle.size()) : 3;
+      const int start = right ? 0 : keep+2;
+      QTextCursor c(view->document());
+      c.setPosition(start+2);
+      c.setPosition(start,QTextCursor::KeepAnchor);
+      view->setTextCursor(c);
+      QInputMethodEvent change;
+      change.setCommitString("X",right ? keep : -start,2);
+      QApplication::sendEvent(view,&change);
+      const auto visible = raw ? middle : QStringLiteral("ABC");
+      const auto saved = right ? middle+"X" : "X"+middle;
+      check(view->toPlainText()==(right ? visible+"X" : "X"+visible) &&
+            editor.currentMarkdown()==saved, "IME cuts rewrote the intervening owner");
+      check(editor.stepHistory(false) && editor.currentMarkdown()==input &&
+            editor.stepHistory(true) && editor.currentMarkdown()==saved, "disjoint receipt lost the raw middle");
+    }
+    editor.load("a🌱b",{});
+    editor.showSource(raw);
+    QTextCursor c(view->document());
+    c.setPosition(1);
+    view->setTextCursor(c);
+    QInputMethodEvent split;
+    split.setCommitString("x",1,0);
+    QApplication::sendEvent(view,&split);
+    check(view->toPlainText()=="a🌱b" && !editor.hasPendingEdits() && !editor.stepHistory(false),
+          "relative insertion broke a UTF-16 scalar");
+  };
+  verify(&page,false);
+  verify(source,true);
+  editor.showSource(false);
+}
+
 int run(int argc, char **argv) {
   qputenv("GUIDANCE_WINDOWED_EDIT", "1");
   QApplication app(argc, argv);
@@ -76,6 +182,7 @@ int run(int argc, char **argv) {
       break;
   auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
   check(editor && page, "editor");
+  relativeCommit(*editor,*page);
   QString source;
   for (int i = 0; i < 1100; ++i)
     source += QStringLiteral("第 %1 段 保留原文 🌱\n\n").arg(i);

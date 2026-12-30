@@ -80,6 +80,17 @@ class SourceLines {
   std::unique_ptr<Logical::SemanticLines> lines;
 public:
   bool isEmpty() const { return !lines; }
+  // An IME layout can notify a whole paragraph, including its separator,
+  // without changing the source. Equal counts alone are not evidence:
+  // compare the complete affected row to the old immutable projection.
+  bool unchanged(const QTextDocument *doc, int pos, int removed, int added) const {
+    if (!lines || !doc || removed!=added || removed<0 || pos<0 ||
+        lines->rows()!=doc->blockCount() || lines->length()!=doc->characterCount()-1) return false;
+    const auto row = doc->findBlock(pos);
+    return row.isValid() && removed<=row.length()-(pos-row.position()) &&
+           lines->position(row.blockNumber())==row.position() &&
+           lines->line(row.blockNumber())==row.text();
+  }
   bool literalFenceRow(int row, QStringView before, QStringView after, QStringView language) const {
     return lines && lines->literalFenceRow(row, before, after, language);
   }
@@ -905,7 +916,7 @@ private:
     // reapplies the current zoom in afterUndoRedo. Keep native cleanup live.
     if (doc->availableUndoSteps() > 256 && !cleanup.isActive())
       cleanup.start(0);
-    if (displayChange(removed, added))
+    if (displayChange(removed, added) || sourcePreviewOnly(pos,removed,added))
       return;
     if (!automatic && !projecting && !future.isEmpty() && branchChanged) branchChanged();
     if (!doc->isUndoRedoEnabled() || (!automatic && !doc->isUndoAvailable())) {
@@ -1193,6 +1204,12 @@ public:
   }
   bool displayChange(int removed, int added) const {
     return !EditHistory::needsMirror(viewZoom || preediting, automatic, removed == added);
+  }
+  std::function<bool()> sourcePreedit;
+  bool sourcePreviewOnly(int pos, int removed, int added) const {
+    // Identical text can be a real replacement with new style ownership.
+    // Only a preedit delivery can claim a transient notification.
+    return sourcePreedit && sourcePreedit() && sourceLines.unchanged(doc,pos,removed,added);
   }
   // The source view has already verified both complete paragraph runs.
   // A QTextLayout update can be folded into the next contentsChange. Check

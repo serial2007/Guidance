@@ -18,6 +18,7 @@ if __package__:
     from .native import CLANG, declaration, extract_program
     from .pieces import extract_pieces, extract_reload
     from .notification import extract_restriction
+    from .ime import extract_ime
     from .history import extract_transfer, extract_replay
     from .rank import extract_rank
     from .prefix import extract_prefix
@@ -44,6 +45,7 @@ else:
     from native import CLANG, declaration, extract_program
     from pieces import extract_pieces, extract_reload
     from notification import extract_restriction
+    from ime import extract_ime
     from history import extract_transfer, extract_replay
     from rank import extract_rank
     from prefix import extract_prefix
@@ -177,6 +179,7 @@ def main():
             "Clipboard": extract_clipboard,
             "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
             "MarkupProgram": lambda: translate_header(KERNEL.with_name("markupkernel.h"), "MarkupKernel"),
+            "TypingProgram": lambda: translate_header(KERNEL.with_name("typingkernel.h"), "TypingKernel"),
             "Native": lambda: extract_program() + extract_publication(edit),
             "ClockProgram": lambda: extract_clock(edit),
             "Kernel": lambda: extract() + extract_install(),
@@ -189,6 +192,7 @@ def main():
             "Transfer": extract_transfer,
             "ReplayProgram": extract_replay,
             "Notice": extract_restriction,
+            "IMEProgram": extract_ime,
             "Anchor": extract_anchors,
             "ProjectionGuard": extract_projection_guard,
             "RankProgram": extract_rank,

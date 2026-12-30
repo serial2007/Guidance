@@ -89,6 +89,17 @@ python3 -B formal/scope.py
 - [Partitions.v](Partitions.v) 对路径上的每次拼接都计费。把拼接的高度差转移到返回的两棵子树高度上，得到分裂至多 5h + 1 次分裂与桥接调用。[RankSplice.v](RankSplice.v) 的 splice_correct 组合两次分裂和两次合并，精确给出保留和移出区间。indexed_calls 允许任意有限的建树后操作序列。计数针对索引结构，移动智能指针按常数时间计，未把回收 k 个删除节点或输出 k 行误计为对数工作。
 - [RowIntervals.v](RowIntervals.v) 从任意字符串推导跨行替换的区间。[rowedit.py](rowedit.py) 核对 SemanticLines::replace 的保留端点、分行和单行更新分支。[RetainedRows.v](RetainedRows.v) 验证空行、单独一个换行、左右同时保留及单行快速路径。[SourceRows.v](SourceRows.v) 的 first_closer_after_call 连接带符号选区、实际写入原语、旧行索引和新字符串。对任意起始行，查到的闭符之前没有更早的合格闭符。无结果时，余下部分确实没有匹配。
 
+### 输入法提交和预编辑
+
+输入法指定的偏移以移除原选区后的插入点为原点。删除选区和相对替换可能横跨一段既有内容，甚至横跨一段拼写不同但显示相同的源码。合并通知只能描述受影响的外接区间。两个切口不相邻时，InputRange 在同一个私有根中依次应用这两个切口，保留中间的原有片段。
+
+- [ime.py](ime.py) 从 [inputmethod.h](../src/document/inputmethod.h) 读取带符号的判断和位置计算，提取边界和分离条件。它同时核对选区挂起与恢复、正文及源码的范围绑定、实际取值起点和两次替换后的发布顺序。光标来自实际编辑器，预编辑开启后按原选区解释命令。
+- [InputMethod.v](InputMethod.v) 的 admissible 证明输入范围和剩余容量的充分必要条件。left_grants、right_grants 和 crossed_grants 分别验证替换位于选区左侧、右侧和跨越选区时的原文保留。projected 与 exact_capture 核验连续写入及分离写入的结果和捕获长度。ime_refines 把实际计划接入字符串编辑规约。
+- [InputStream.v](InputStream.v) 的 exactly_once、no_resplit 和 seam 核对提交字符串的有序分段。每一步都允许重新观察公式、代码和前缀状态。没有单元丢失或重复交付，代理对和 CRLF 不会被切开。preedit_invariant 验证屏幕上的单点光标不会改变逻辑选区的方向。分段定理针对目标仍存活、投递能完成的操作，未把失效后的新文档当作原来的目标。
+- [IMEFrame.v](IMEFrame.v) 分开核验无效参数、纯预编辑、提交和历史往返。commit_screen 将线性替换接入直接更新和屏幕差异覆盖的证明。源码显示通知必须同时有预编辑来源和相同的原行。相同文本的主动覆盖仍改变片段归属。
+
+这里的字符串输入是 Qt 交付的逻辑单元。自动转换和输入法分段分别验证。分段无损本身不能证明每一种快捷操作都实现了正确的格式。非线性表格选区、输入法属性、嵌套视图的实际事件投递，以及 Qt 返回的图形与光标位置仍需要独立核验。
+
 ### 正文自动转换
 
 [Automatic.v](Automatic.v) 检查转换的几项独立条件。arbitrary_spelling 说明连续写出的文字转义能按原顺序读回。consume_span 和 end_is_caret 要求暂存符号确实属于当前输入，移到行尾的操作不得越过右侧文字。exact_history 针对暂存期间的编辑、离开和更换文档事件验证旧历史何时仍可用。block_preserves_right 与 emphasis_scope 验证删除行前缀或成对标记的实际顺序，连同撤销前的文字和剩余格式范围。paragraph_inverse 核对结构分隔和可编辑空段的计数。

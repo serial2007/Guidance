@@ -11,6 +11,7 @@
 #include "editor/viewportlayout.h"
 #include "editor/cursorhost.h"
 #include "editor/textpointer.h"
+#include "editor/inputmethod.h"
 #include <QSignalBlocker>
 #include <QCache>
 #include <QJsonArray>
@@ -1648,6 +1649,30 @@ template<class Base> class ViewportControl : public ViewpointEdit<Base> {
   }
 protected:
   Viewpoint surface = makeSurface();
+  EditorInput::Composition compositionSelection;
+  bool preeditDelivery = false;
+  void inputMethodEvent(QInputMethodEvent *event) override {
+    if (this->isReadOnly()) return event->ignore();
+    const auto plan = EditorInput::inputPlan(inputCursor(),*event);
+    if (!plan) return event->ignore();
+    using Step = EditorInput::Composition::Step;
+    auto cursor = this->textCursor();
+    const bool writing = !event->commitString().isEmpty() || plan->erased();
+    const auto step = compositionSelection.advance(cursor, writing, !event->preeditString().isEmpty());
+    if (step==Step::Commit || step==Step::Cancel) {
+      QInputMethodEvent clear;
+      {
+        QScopedValueRollback<bool> transient(preeditDelivery,true);
+        Base::inputMethodEvent(step==Step::Cancel ? event : &clear);
+      }
+      setTextCursor(cursor);
+      if (step==Step::Cancel) return;
+    } else if (step==Step::Start) {
+      setTextCursor(cursor);
+    }
+    QScopedValueRollback<bool> transient(preeditDelivery,!writing);
+    Base::inputMethodEvent(event);
+  }
   bool viewportEvent(QEvent *event) override {
     // Let each editor resolve links, grips and other special targets first.
     const bool handled = Base::viewportEvent(event);
@@ -1678,8 +1703,13 @@ public:
     this->viewport()->setMouseTracking(true);
   }
   const Viewpoint &viewpoint() const final { return surface; }
+  QTextCursor inputCursor() const { return compositionSelection.logical(this->textCursor()); }
+  bool deliveringPreedit() const { return preeditDelivery; }
   void setDocument(QTextDocument *next) final {
-    if (next != this->document()) surface.detachDocument();
+    if (next != this->document()) {
+      compositionSelection.clear();
+      surface.detachDocument();
+    }
     Base::setDocument(next);
   }
   // Only font choice is delegated. All hosts must validate IME geometry.

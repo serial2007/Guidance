@@ -1,6 +1,7 @@
 #pragma once
 #include "app/desktoplaunch.h"
 #include "document/markupkernel.h"
+#include "document/typingkernel.h"
 #include "editor/choicebox.h"
 #include <future>
 #include "editor/documentprogress.h"
@@ -932,7 +933,11 @@ private:
     }
     if (event->type() == QEvent::InputMethod && !edit->isReadOnly()) {
       auto *ime = static_cast<QInputMethodEvent *>(event);
-      const auto c = edit->textCursor();
+      const auto c = edit->inputCursor();
+      if (!EditorInput::inputPlan(c,*ime)) {
+        ime->ignore();
+        return true;
+      }
       if (c.hasSelection() && !ime->preeditString().isEmpty())
         preeditSelection = edit;
       if (office->overwriteAction->isChecked() && preeditSelection != edit &&
@@ -5728,6 +5733,13 @@ private:
     page->ensureCursorVisible();
     return true;
   }
+  static bool printableHead(QStringView text) {
+    if (text.isEmpty()) return false;
+    const auto first=text.front();
+    if (!first.isHighSurrogate()) return first.isPrint();
+    return text.size()>=2 && text[1].isLowSurrogate() &&
+           QChar::isPrint(QChar::surrogateToUcs4(first,text[1]));
+  }
   bool typeDelimiter(const QString &text) {
     if (page->textOnly()) {
       delimiter.reset();
@@ -5735,21 +5747,21 @@ private:
     }
     if (delimiter && !delimiter->matches(page->textCursor())) delimiter.reset();
     const bool afterTask = std::exchange(taskSeparatorPending, false);
-    if (!delimiter && text.size() == 1 && QStringLiteral("\\`$*~_[]-+#.>)").contains(text[0]) &&
+    if (!delimiter && text.size() == 1 && TypingKernel::typed(text[0].unicode()) &&
         typePunctuation(text[0]))
       return true;
     if (!delimiter && text == " ") {
       const auto c = page->textCursor();
       if (typeBlockPrefix(c))
         return true;
-      if (!c.hasSelection() && c.currentList() && c.atBlockStart() && (afterTask || c.atBlockEnd()) &&
+      if (afterTask && !c.hasSelection() && c.currentList() && c.atBlockStart() &&
           c.blockFormat().marker() != QTextBlockFormat::MarkerType::NoMarker)
         return true;
     }
     if (!delimiter && text != "`" && text != "$")
       return text.startsWith('-') && typeHorizontalRule(text);
     auto c = page->textCursor();
-    if (page->isReadOnly() || c.hasSelection() || text.isEmpty() || !text.front().isPrint()) {
+    if (page->isReadOnly() || c.hasSelection() || !printableHead(text)) {
       delimiter.reset();
       return false;
     }
@@ -5859,49 +5871,59 @@ private:
     }
     return true;
   }
+  // Scan only the undispatched suffix. A word cannot activate a command
+  // in its interior. The first space can end a prefix; later spaces in
+  // that same word run cannot. See InputStream.exactly_once and seam.
+  qsizetype inputRun(QStringView text, bool math) const {
+    const auto cursor = math ? formulaPanel->input->inputCursor() : page->inputCursor();
+    const bool code = !math && (Markdown::code(cursor.block()) || page->currentCharFormat().fontFixedPitch());
+    bool inspectSpace = !math && !code;
+    for (qsizetype i=0; i<text.size(); ++i) {
+      const auto ch = text[i];
+      bool space = false;
+      if (inspectSpace && ch==u' ') {
+        inspectSpace = false;
+        space = (i==0 && taskSeparatorPending) ||
+            (Markdown::bodyLine(cursor.block()) && !Markdown::special(page->currentCharFormat()) &&
+             blockPrefix(cursor.block().text().left(cursor.positionInBlock()) + text.first(i).toString()).hasMatch());
+      }
+      const bool line = ch==u'\r' || ch==u'\n' || ch==QChar::LineSeparator || ch==QChar::ParagraphSeparator;
+      if (!TypingKernel::splitUnit(ch.unicode(),math,code,TypingKernel::typed(ch.unicode()),space,line))
+        continue;
+      if (i) return i;
+      return ch==u'\r' && text.size()>1 && text[1]==u'\n' ? 2 : 1;
+    }
+    return text.size();
+  }
   bool commitMarkup(QObject *target, QInputMethodEvent *event) {
     const auto text = event->commitString();
-    if (text.isEmpty() || !event->preeditString().isEmpty() ||
-        event->replacementLength() || event->replacementStart())
-      return false;
+    if (text.isEmpty()) return false;
     const bool math = target == formulaPanel->input;
-    if (!math && page->textOnly()) return false;
-    const auto cursor = math ? formulaPanel->input->textCursor() : page->textCursor();
-    if (cursor.hasSelection() || page->isReadOnly())
-      return false;
-    // An IME can commit the whole marker and its space in one event.
-    if (!math && text.size() > 1 && text.contains(' ') &&
-        Markdown::bodyLine(cursor.block()) && !Markdown::special(page->currentCharFormat())) {
-      const auto space = text.indexOf(' ');
-      const auto prefix = cursor.block().text().left(cursor.positionInBlock()) + text.left(space);
-      if (blockPrefix(prefix).hasMatch()) {
-        for (const auto &part : {text.left(space), QStringLiteral(" "), text.mid(space + 1)}) {
-          if (part.isEmpty())
-            continue;
-          QInputMethodEvent input;
-          input.setCommitString(part);
-          QApplication::sendEvent(page, &input);
+    const auto cursor = math ? formulaPanel->input->inputCursor() : page->inputCursor();
+    if (!TypingKernel::eligible(cursor.hasSelection(),page->isReadOnly(),
+        !event->preeditString().isEmpty(),event->replacementLength() || event->replacementStart(),
+        !math && page->textOnly())) return false;
+    if (text.size()>1) {
+      const auto n = inputRun(text,math);
+      if (n < text.size()) {
+        // A dispatched segment is either one complete operator or a
+        // maximal plain run. Never send the remainder to a new document.
+        const QPointer<Editor> self(this);
+        const QPointer<QTextDocument> document(page->document());
+        qsizetype at=0, length=n;
+        bool formula=math;
+        while (true) {
+          QInputMethodEvent part;
+          part.setCommitString(text.sliced(at,length));
+          QApplication::sendEvent(formula ? static_cast<QWidget *>(formulaPanel->input) : page, &part);
+          at+=length;
+          if (at==text.size() || !self || !document || page->document()!=document || inSource() || isReadOnly())
+            break;
+          formula=editingFormula();
+          length=inputRun(QStringView(text).sliced(at),formula);
         }
         return true;
       }
-    }
-    // Some IMEs deliver a whole opening fence or a delimiter together
-    // with the first word. Keep ordinary text runs in one IME transaction.
-    const auto split = [math](QChar ch) {
-      return ch == '$' || (!math && QStringLiteral("`*~_[]\\").contains(ch));
-    };
-    if (text.size() > 1 && std::any_of(text.cbegin(), text.cend(), split)) {
-      for (qsizetype i = 0; i < text.size();) {
-        auto end = i + 1;
-        if (!split(text[i]) && !(i && text[i-1] == ']' && text[i] == ' '))
-          while (end < text.size() && !split(text[end]))
-            ++end;
-        QInputMethodEvent part;
-        part.setCommitString(text.mid(i, end - i));
-        QApplication::sendEvent(editingFormula() ? static_cast<QWidget *>(formulaPanel->input) : page, &part);
-        i = end;
-      }
-      return true;
     }
     if (math)
       return text == "$" && formulaPanel->input->closeDelimiter();
@@ -6977,6 +6999,7 @@ public:
     office->convertAll = convertAll;
     page->history.branchChanged = [this] { sourceHistory.discardReloadRedo(); };
     sourceHistory.branchChanged = [this] { page->history.discardReloadRedo(); };
+    sourceHistory.sourcePreedit = [this] { return source->deliveringPreedit(); };
     page->history.replayReload = sourceHistory.replayReload =
         [this](const UndoHistory::External &target, bool redo) { return replayReload(target, redo); };
     page->history.swapVersion = [this](const UndoHistory::Version &version, int anchor, int position) -> std::optional<UndoHistory::Version> {
@@ -7411,7 +7434,7 @@ public:
     sourceHighlightTimer.setSingleShot(true);
     connect(&sourceHighlightTimer, &QTimer::timeout, this, &Editor::highlightSourceSlice);
     connect(source->document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
-      if (!removed && !added)
+      if ((!removed && !added) || sourceHistory.sourcePreviewOnly(pos,removed,added))
         return;
       // Qt's syntax highlighter can change revision() without editing text.
       lastSwitch.reset();

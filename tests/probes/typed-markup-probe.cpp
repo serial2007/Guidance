@@ -456,6 +456,53 @@ int run(int argc, char **argv) {
   check(Markdown::code(page->textCursor().block()) && page->toPlainText()=="int", "combined IME fence");
   commit("```");
   check(!Markdown::code(page->textCursor().block()), "IME exits fence");
+  // Splitting an IME commit differently must not skip a trigger between
+  // ordinary letters, or split the two UTF-16 units of the first glyph.
+  for (const auto &text : QStringList{"\\>literal","\\-word","\\#heading","---正文",
+                                    "`🌱a`","$🌱$","**🌱**","- [x]  task","## title",
+                                    "```a```b","$x$**text**"}) {
+    load("");
+    commit(text);
+    const auto emitted = ed->currentMarkdown();
+    const auto shown = page->toPlainText();
+    load("");
+    for (auto scalar : text.toUcs4()) {
+      const char32_t value=scalar;
+      commit(QString::fromUcs4(&value,1));
+    }
+    check(ed->currentMarkdown()==emitted && page->toPlainText()==shown,
+          qPrintable("IME conversion changed with packet boundaries: "+text));
+    load(emitted);
+    check(page->toPlainText()==shown,qPrintable("IME conversion replay changed content: "+text));
+  }
+  load("");
+  commit("`🌱`");
+  check(page->toPlainText()=="🌱" && page->document()->find("🌱").charFormat().fontFixedPitch(),
+        "supplementary scalar did not open inline code");
+  // During composition only the painted caret is collapsed. The original
+  // directed selection is still the destination and disables shortcuts.
+  for (const auto &text : QStringList{"`text`","$x$","**bold**","```","- [x] work"}) {
+    for (bool reverse : {false,true}) {
+      load("previous");
+      QTextCursor range(page->document());
+      range.setPosition(reverse ? 8 : 0);
+      range.setPosition(reverse ? 0 : 8,QTextCursor::KeepAnchor);
+      page->setTextCursor(range);
+      QInputMethodEvent pending("compose",{});
+      QApplication::sendEvent(page,&pending);
+      commit(text);
+      const auto saved=ed->currentMarkdown();
+      check(!ed->editingFormula() && page->toPlainText()==text && page->textCursor().position()==text.size(),
+            qPrintable("provisional selection lost on commit: "+text));
+      page->undoWithCursor();
+      check(page->toPlainText()=="previous" && ed->currentMarkdown()=="previous",
+            "IME selection replacement was not a single history entry");
+      page->redoWithCursor();
+      check(ed->currentMarkdown()==saved,"IME selection redo");
+      load(saved);
+      check(page->toPlainText()==text,qPrintable("literal selection reinterpreted as syntax: "+saved));
+    }
+  }
   load("");
   type("a`");
   check(!page->currentCharFormat().fontFixedPitch(), "pending tick");

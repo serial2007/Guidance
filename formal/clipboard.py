@@ -171,9 +171,14 @@ def verify_entries(body, raw):
 def verify_input():
     if __package__:
         from .frames import methods
+        from .ime import wiring
     else:
         from frames import methods
+        from ime import wiring
     verify_target()
-    verify_entries(methods("editor/writingpage.h","WritingPage",
-                           {"pasteMime":3,"cut":0,"preparePastedImages":4,"commitPaste":2}),
-                   methods("editor/markdownsourceedit.h","MarkdownSourceEdit",{"insertSource":2,"cutSource":0}))
+    body = methods("editor/writingpage.h","WritingPage",
+                   {"pasteMime":3,"cut":0,"preparePastedImages":4,"commitPaste":2,"inputMethodEvent":1})
+    raw = methods("editor/markdownsourceedit.h","MarkdownSourceEdit",
+                  {"insertSource":2,"cutSource":0,"inputMethodEvent":1})
+    verify_entries(body,raw)
+    wiring(body["inputMethodEvent"],raw["inputMethodEvent"])

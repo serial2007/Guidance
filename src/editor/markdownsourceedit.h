@@ -276,18 +276,10 @@ protected:
     // Qt may report both neighbouring syntax rows for a single IME
     // replacement. Capture the actual selection before dispatch, so the
     // history receipt and the paired draft see the same narrow operation.
-    auto range = textCursor();
-    bool bind = !event->commitString().isEmpty() || event->replacementLength() > 0;
-    if (event->replacementStart() || event->replacementLength()) {
-      const qint64 first = qint64(range.position()) + event->replacementStart();
-      const qint64 last = first + event->replacementLength();
-      bind = bind && !range.hasSelection() && first >= 0 && last >= first && last < document()->characterCount();
-      if (bind) {
-        range.setPosition(int(first));
-        range.setPosition(int(last), QTextCursor::KeepAnchor);
-      }
-    }
-    const auto receipt = inputRange.bind(range, bind);
+    const auto plan = EditorInput::inputPlan(inputCursor(), *event);
+    if (!plan) return event->ignore();
+    const bool bind = !event->commitString().isEmpty() || plan->erased();
+    const auto receipt = inputRange.bindCommit(*plan, bind);
     const auto &text = event->preeditString();
     if (text.isEmpty() || isReadOnly())
       return ViewportControl::inputMethodEvent(event);

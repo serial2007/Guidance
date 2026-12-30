@@ -8,11 +8,13 @@ if __package__:
     from .frames import methods, init, expect, early, returned, arrow
     from .resident import source_notification
     from .automatic import triggers
+    from .ime import trigger as ime_trigger
     from .viewport import expr, strip, checked, walk, lower, unique
 else:
     from frames import methods, init, expect, early, returned, arrow
     from resident import source_notification
     from automatic import triggers
+    from ime import trigger as ime_trigger
     from viewport import expr, strip, checked, walk, lower, unique
 
 
@@ -177,12 +179,13 @@ def extract_commands():
                                              "writeVerbatim":3,"recordedSpelling":5,
                                              "pasteSourceRows":1,"prepareFenceProjection":4,
                                              "typeDelimiter":1,"typeBlockPrefix":1,"typeEmphasis":2,
-                                             "typeTask":1,"insertRule":1,
+                                             "typeTask":1,"insertRule":1,"inputRun":2,"commitMarkup":2,
                                              "buildMarkdownCursorMap":4,"wirePageDocument":1,
                                              "noteFenceDependency":2,"describeBodyInput":1,"sourceBoundary":3,
                                              "installFenceProjection":3,"reconcileFences":0})
     m.update(methods("editor/editor.h","Editor::PendingDelimiter",{"matches":1}))
     source_notification(m["Editor"])
+    ime_trigger(m)
     code_rows(m["writeVerbatim"])
     return "\n".join(["From Corelib Require Import Lists.ListDef.",
                       "Require Import EditRender Kernel StringEditor Native KeptRuns FenceProgram.",

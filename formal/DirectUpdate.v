@@ -2,7 +2,7 @@
    reopening or second full paint occurs on its implementation side. *)
 From Corelib Require Import Lists.ListDef.
 Require Import Kernel EditRender Operations Rendering Schedule StringEditor Native NativeEdit Damage Transfer IndexedRows.
-Require Import Notice Restriction KeptRuns.
+Require Import Notice Restriction KeptRuns InputMethod.
 Set Implicit Arguments.
 
 (* From arbitrary caller coordinates to native replacement instructions.
@@ -124,13 +124,14 @@ Definition invoke limit d op :=
     document (snapshot s (attention 0 0 (attributes (attentionAt d))))
       (currentEnd d::undoStack d) [] (clip d) None
   | ComposeText value => preedit d (Some value)
+  | InputMethodCommit delta count value draft=>invokeIME limit d delta count value draft
   | DropComposition | LeaveRow => preedit d None
   | Store | Redraw => d
   end.
 Theorem implemented_request limit d e : invoke limit d e=send limit d e.
 Proof.
   destruct e; try reflexivity; try apply select_refines; cbn [invoke send];
-    try apply issue_refines; try apply clip_refines.
+    try apply issue_refines; try apply clip_refines; try apply ime_refines.
   - rewrite issue_refines. unfold change, accepted, pick.
     destruct (bounds _ _) as [[a [|n]]|];try reflexivity.
     destruct (writable _ _ _ _ _); reflexivity.

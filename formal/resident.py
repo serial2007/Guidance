@@ -24,7 +24,8 @@ def source_notification(constructor):
     expect(receiver, "this")
     expect(mode, "default")
     guard, switch, pair, change, publish, *_ = strip(callback)["inner"][-1]["inner"]
-    checked(early(guard, None) == ("&&", ("!", "removed"), ("!", "added")), "empty notice")
+    checked(early(guard, None) == ("||", ("&&", ("!", "removed"), ("!", "added")),
+            ("this.sourceHistory.sourcePreviewOnly","pos","removed","added")), "transient source preview")
     expect(switch, ("this.lastSwitch.reset",))
     expect(pair, ((("operator->", "this.outlinePair"), "checkRanks"),))
     expect(init(change, "change"), ("this.source.outlineIndex.change", document, "pos", "added"))

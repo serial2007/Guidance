@@ -90,8 +90,10 @@ QString literal(QStringView text, bool cell, bool escaped, bool start, bool labe
       continue;
     }
     const bool inside = i > 0 && i+1 < text.size() && text[i-1].isLetterOrNumber() && text[i+1].isLetterOrNumber();
-    const bool protect = i == marker || ch == '*' || ch == '`' || (cell && ch == '|') ||
-        (escaped && QStringView(u"$[_~-+#.>)").contains(ch)) ||
+    // Formula objects have already gone through formulaText. A dollar
+    // reaching the literal writer must never open a formula on replay.
+    const bool protect = i == marker || ch == '*' || ch == '`' || ch == '$' || (cell && ch == '|') ||
+        (escaped && QStringView(u"[_~-+#.>)").contains(ch)) ||
         (ch == '_' && !inside) ||
         (ch == '~' && !(inside && text[i-1].isDigit() && text[i+1].isDigit())) ||
         (linkSyntax && ch == '[');
@@ -216,11 +218,14 @@ public:
     }
     link();
     flush();
-    // A literal final space is an authored glyph. A raw space here would
-    // be trimmed or become part of a hard break. This is outside verbatim
-    // rows and before adding any structural prefix or style wrapper.
-    if (!cell && result.endsWith(u' '))
-      result.replace(result.size()-1, 1, "&#32;");
+    // Spaces bordering a structural prefix can be consumed as marker
+    // padding, just as final spaces can become a hard break. Encode the
+    // content edge before the block writer adds its own separators.
+    if (!cell) {
+      if (result.startsWith(u' ') && (!bodyLine(b) || b.blockFormat().indent()))
+        result.replace(0, 1, "&#32;");
+      if (result.endsWith(u' ')) result.replace(result.size()-1, 1, "&#32;");
+    }
     return paragraph.startsWith("<p ") ? paragraph + result + "</p>" : paragraph + result;
   }
 };

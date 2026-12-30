@@ -1485,6 +1485,7 @@ inline QString spanContent(const QTextFragment &frag, bool inHeading,
   }
   auto text = (combined.isNull() ? frag.text() : combined).toHtmlEscaped();
   text.replace('|', "&#124;")
+      .replace('$', "&#36;")
       .replace('*', "&#42;")
       .replace('_', "&#95;")
       .replace('`', "&#96;");
@@ -1545,7 +1546,7 @@ inline QString nestedEmphasis(const QList<EmphasisRun> &runs, int first, int sto
     } else {
       part = runs[first].text;
       part.replace('\\', "\\\\").replace('*', "\\*").replace('~', "\\~")
-          .replace('_', "\\_").replace('`', "\\`").replace('|', "\\|");
+          .replace('_', "\\_").replace('`', "\\`").replace('|', "\\|").replace('$', "\\$");
       part = wrapEmphasis(part, style & EmphasisRun::Bold, style & EmphasisRun::Italic, false);
     }
     // Crossing ranges need separate closing and opening markers. A

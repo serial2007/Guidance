@@ -5,6 +5,7 @@
 #include "document/edit.h"
 #include "editor/monopaint.h"
 #include "editor/batchprogress.h"
+#include "editor/inputmethod.h"
 #include "editor/codescroll.h"
 #include "editor/justify.h"
 #include "editor/viewpoint.h"
@@ -972,11 +973,11 @@ public:
     return language == "ja" ? Readings::Language::Japanese :
            language == "zh" ? Readings::Language::Chinese : Readings::Language::Auto;
   }
-  void annotateCommit(const QString &text) {
+  void annotateCommit(const QString &text, qsizetype start) {
     auto inserted = textCursor();
-    const int start = inserted.position() - text.size();
-    if (start < 0 || inserted.hasSelection())
+    if (start < 0 || text.size() > document()->characterCount()-1-start || inserted.hasSelection())
       return;
+    inserted.setPosition(int(start+text.size()));
     inserted.setPosition(start, QTextCursor::KeepAnchor);
     if (inserted.selectedText() == text)
       Readings::annotate(inserted, readingLanguage(), Readings::Action::Typed, readingCategories());
@@ -5547,7 +5548,7 @@ public:
         edit.beginEditBlock();
         if (!insertTextWithScriptFonts(event->text()))
           QTextEdit::keyPressEvent(event);
-        annotateCommit(event->text());
+        annotateCommit(event->text(),textCursor().position()-event->text().size());
         edit.endEditBlock();
         history.setUndoSelection(anchor, position);
         event->accept();
@@ -5737,12 +5738,14 @@ public:
         event->commitString().isEmpty() && !event->replacementLength());
     QTextEdit::inputMethodEvent(event);
   }
-  QTextCursor composingSelection;
   ResizeAnchor compositionView;
   int compositionTrack = 0;
   void inputMethodEvent(QInputMethodEvent *event) override {
     if (isReadOnly())
       return;
+    const auto logical = inputCursor();
+    const auto plan = EditorInput::inputPlan(logical,*event);
+    if (!plan) return event->ignore();
     auto replacement = textCursor();
     const bool committing = !event->commitString().isEmpty() || event->replacementLength() > 0;
     const bool starting = replacement.hasSelection() && !committing && !event->preeditString().isEmpty();
@@ -5760,57 +5763,44 @@ public:
     }
     const bool composing = surface.windowed() && (!event->preeditString().isEmpty() ||
         !replacement.block().layout()->preeditAreaText().isEmpty());
-    // A preedit is display state. Keep the directed selection until commit,
-    // including a range containing only paragraph separators.
-    if (!composingSelection.isNull()) {
-      if (composingSelection.document() != document() || replacement.hasSelection() ||
-          replacement.position() != composingSelection.selectionStart() ||
-          replacement.block().layout()->preeditAreaText().isEmpty()) {
-        composingSelection = {};
-        compositionView.cursor = {};
-      } else if (committing) {
-        QInputMethodEvent clear;
-        {
-          QScopedValueRollback<bool> clearing(history.automatic, true);
-          deliverInputMethod(&clear);
-        }
-        replacement = std::exchange(composingSelection, {});
-        compositionView.cursor = {};
-        setTextCursor(replacement);
-      } else if (event->preeditString().isEmpty()) {
+    // Source, body and overlays share the logical selection transition.
+    // The body additionally pins its viewport and restores typing style.
+    using Step = EditorInput::Composition::Step;
+    const auto step = compositionSelection.advance(replacement,committing,!event->preeditString().isEmpty());
+    if (step==Step::Commit) {
+      QInputMethodEvent clear;
+      {
         QScopedValueRollback<bool> clearing(history.automatic, true);
-        QScopedValueRollback<bool> moving(changingWindow, true);
-        deliverInputMethod(event);
-        const bool refreshed = !surface.windowed() || surface.refreshComposition(replacement.blockNumber());
-        setTextCursor(std::exchange(composingSelection, {}));
-        if (surface.windowed() && (!refreshed || !(compositionView.cursor.isNull()
-            ? surface.seek(0) : surface.pin(compositionView.cursor.position(), compositionView.y, compositionTrack))))
-          recoverWindow();
-        compositionView.cursor = {};
-        viewport()->update();
-        return;
+        deliverInputMethod(&clear);
       }
+      compositionView.cursor = {};
+      setTextCursor(replacement);
+    } else if (step==Step::Cancel) {
+      QScopedValueRollback<bool> clearing(history.automatic, true);
+      QScopedValueRollback<bool> moving(changingWindow, true);
+      deliverInputMethod(event);
+      const bool refreshed = !surface.windowed() ||
+          surface.refreshComposition(document()->findBlock(replacement.selectionStart()).blockNumber());
+      setTextCursor(replacement);
+      if (surface.windowed() && (!refreshed || !(compositionView.cursor.isNull()
+          ? surface.seek(0) : surface.pin(compositionView.cursor.position(), compositionView.y, compositionTrack))))
+        recoverWindow();
+      compositionView.cursor = {};
+      viewport()->update();
+      return;
     }
-    auto input = replacementFormat(replacement);
-    if (starting && (input || selectedBodyLines(replacement))) {
-      composingSelection = replacement;
-      replacement.setPosition(replacement.selectionStart());
-      if (input)
-        replacement.setCharFormat(*input);
+    auto input = replacementFormat(logical);
+    if (step==Step::Start) {
+      if (input) replacement.setCharFormat(*input);
       setTextCursor(replacement);
     }
-    auto intended = replacement;
-    if (!replacement.hasSelection() && event->replacementLength() > 0) {
-      const int start = replacement.position() + event->replacementStart();
-      if (start >= 0 && start + event->replacementLength() < document()->characterCount()) {
-        auto range = replacement;
-        range.setPosition(start);
-        range.setPosition(start + event->replacementLength(), QTextCursor::KeepAnchor);
-        intended = range;
-        input = replacementFormat(range);
-        if (input)
-          setCurrentCharFormat(*input);
-      }
+    if (!replacement.hasSelection() && plan->erased()) {
+      auto range = replacement;
+      range.setPosition(plan->target());
+      range.setPosition(plan->target()+plan->erased(), QTextCursor::KeepAnchor);
+      input = replacementFormat(range);
+      if (input)
+        setCurrentCharFormat(*input);
     }
     updateRubyBoundary();
     if (!replacement.hasSelection() && currentCharFormat().isImageFormat() &&
@@ -5819,15 +5809,15 @@ public:
     // Updating a composition marks the entire block dirty in Qt even
     // though no document text or line-height preference has changed.
     const bool preeditOnly = !committing;
-    const auto insertion = history.expectTyping(surface.windowed() && committing && !automaticReading &&
-        !intended.hasComplexSelection() ? intended.selectionStart() : -1,
-        intended.selectionEnd()-intended.selectionStart());
-    const auto intent = inputRange.bind(intended, committing && !automaticReading);
+    const bool annotate = automaticReading && Readings::affectsReading(event->commitString()) &&
+                          !Markdown::verbatim(replacement.block());
+    const bool linear = committing && !annotate && !logical.hasComplexSelection();
+    const auto insertion = history.expectTyping(surface.windowed() && linear ? plan->firstCut() : -1,
+        plan->endCut()-plan->firstCut());
+    const auto intent = inputRange.bindCommit(*plan,linear);
     QScopedValueRollback<bool> preedit(history.automatic, history.automatic || preeditOnly);
     const bool join = (committing || !event->preeditString().isEmpty()) &&
         ((input && replacement.hasSelection()) || selectedBodyLines(replacement));
-    const bool annotate = automaticReading && Readings::affectsReading(event->commitString()) &&
-                          !Markdown::verbatim(replacement.block());
     const int anchor = replacement.anchor(), position = replacement.position();
     // During a compound edit Qt can scroll between removal and insertion.
     // Its revision is already new, but contentsChange has not published the
@@ -5874,7 +5864,7 @@ public:
       event->setAccepted(composition.isAccepted());
     }
     if (annotate)
-      annotateCommit(event->commitString());
+      annotateCommit(event->commitString(),plan->target());
     if (join || annotate)
       replacement.endEditBlock();
     if (join && surface.windowed()) {
