@@ -104,6 +104,11 @@ public:
     // owns two additional zero-width sites at the ends of the markers.
     int openingEnd = -1, closingEnd = -1, requiredWidth = 0;
     int appendFeeds = 0;
+    // A structural separator can be separated from the altered paragraph
+    // by invisible source (e.g. a reference definition). Never grant the
+    // intervening units to either replacement.
+    struct Boundary { int first, last; QString source; };
+    std::shared_ptr<const Boundary> boundary;
   };
   class Gap final {
     friend class OriginRuns;

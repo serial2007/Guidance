@@ -521,6 +521,27 @@ public:
     return c;
   }
 
+  // The focus is independent of the selection anchor and the first
+  // visible row. A passive check must not materialize a distant body row.
+  template<class Edit> static bool focusVisible(const Edit &view) {
+    static_assert(std::is_base_of_v<CursorHost,Edit>);
+    return view.viewport()->rect().intersects(view.cursorRect());
+  }
+  // The destination has now been shown and its reading anchor installed.
+  // Only a previously visible focus may displace that anchor. Prepare the
+  // source line before checking its horizontal extent, as in alignSource.
+  template<class Edit> static void followFocus(Edit &view) {
+    const auto &surface=view.viewpoint();
+    const auto target=view.textCursor();
+    if (target.isNull() || target.document()!=surface.document()) return;
+    if constexpr (std::is_base_of_v<QPlainTextEdit,Edit>) {
+      const int row=target.blockNumber();
+      if (surface.prepareSourceRows) surface.prepareSourceRows({row,row+1});
+    }
+    if (!focusVisible(view))
+      locate(view,target,Landing::Center);
+  }
+
   // 【唯一主动跳转入口】查找、段落定位、链接和大纲共享本流程。
   // 先提交逻辑选区，再执行一次目标对齐。恢复历史时滚动由保存的锚点决定。
   // 不允许先调用 Qt 的 ensureCursorVisible 再居中，否则会泄露中途的位置。

@@ -490,7 +490,10 @@ void markBreak(QTextCursor &cursor) {
 
 BlockKind endOwner(QTextDocument *doc) {
   const auto last = doc->lastBlock();
-  if (last.length() == 1 && last.previous().isValid() && QTextCursor(last.previous()).currentTable())
+  // A joined block with no glyphs (for example a rule) still owns
+  // its own end boundary. Only an empty body block is a frame stop.
+  if (last.length() == 1 && blockKind(last) == BlockKind::Body &&
+      last.previous().isValid() && QTextCursor(last.previous()).currentTable())
     return BlockKind::Table;
   return blockKind(last);
 }

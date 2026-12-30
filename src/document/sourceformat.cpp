@@ -329,7 +329,10 @@ void OriginRuns::measure(SessionCache::Usage &usage) const {
     usage.bytes += sizeof(Page) + page->children.size()*sizeof(Tree) + page->entries.size()*sizeof(Piece);
     for (const auto &item : page->entries) {
       usage.add(item.buffer);
-      if (item.writing) usage.add(item.writing->source);
+      if (item.writing) {
+        usage.add(item.writing->source);
+        if (item.writing->boundary) usage.add(item.writing->boundary->source);
+      }
     }
     for (const auto &child : page->children) self(self,child);
   };

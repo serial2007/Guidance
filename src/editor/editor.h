@@ -8263,6 +8263,8 @@ public:
             (contentDirty || (raw ? !sourceLoaded : !bodyLoaded || sourceChanged)))
           switching->beginLongTask();
       }
+      const bool followFocus = !replacing && (raw ? Rendering::Viewpoint::focusVisible(*page)
+                                                   : Rendering::Viewpoint::focusVisible(*source));
       const auto saved = replacing ? ViewPosition{} : viewPosition();
       const auto previous = std::exchange(lastSwitch, std::nullopt);
       if (!replacing && raw && indexedSource) {
@@ -8288,6 +8290,7 @@ public:
       mode->setToolTip(raw ? "返回排版" : "源码");
       QTextCursor reading;
       qreal readingY = saved.y;
+      std::optional<int> readingX;
       bool start = !saved.top;
       if (!replacing) {
         const auto sourceText = raw || sourceChanged ? markdown : sourceBaseline;
@@ -8344,6 +8347,8 @@ public:
                               saved.top == previous->after.top && saved.y == previous->after.y;
         if (sameLine) {
           readingY = previous->before.y;
+          if (sameCursor && saved.left == previous->after.left)
+            readingX = previous->before.left;
           start = !previous->before.top;
         }
         const int edge = sameLine ? previous->before.first : start ? 0 :
@@ -8352,9 +8357,9 @@ public:
           reading = QTextCursor(target);
           reading.setPosition(edge);
         }
-        // The insertion point can be thousands of paragraphs offscreen.
-        // Publishing it must never scroll away from the reading position.
-        const auto landing = reading.isNull() ? Rendering::Landing::Reveal : Rendering::Landing::Preserve;
+        // The hidden widget still has its old dimensions. Defer any
+        // scrolling until the destination owns the active viewport.
+        const auto landing = Rendering::Landing::Preserve;
         if (raw) Rendering::Viewpoint::locate(*source, cursor, landing);
         else Rendering::Viewpoint::locate(*page, cursor, landing);
       }
@@ -8383,8 +8388,15 @@ public:
         } else {
           alignToViewportTop(reading, readingY);
         }
-        lastSwitch = SwitchPositions{outlinePair, page->document()->revision(), saved, viewPosition()};
+        if (readingX)
+          (raw ? source->viewpoint() : page->viewpoint()).scrollAcross(*readingX);
       }
+      if (!replacing && (followFocus || reading.isNull())) {
+        if (raw) Rendering::Viewpoint::followFocus(*source);
+        else Rendering::Viewpoint::followFocus(*page);
+      }
+      if (!reading.isNull())
+        lastSwitch = SwitchPositions{outlinePair, page->document()->revision(), saved, viewPosition()};
       loading = replacing;
       if (switching) switching->set(100);
       office->refreshCursorStatus();
@@ -9417,6 +9429,7 @@ private:
     // paired the source with a rich cache. Its position comes from the
     // previous structural owner, never from the cached HTML.
     // A complete frame and its suffix take priority over a bare stop.
+    if (!writing) writing=writeBreaks(*gap,first);
     if (!writing && !gap->removed) writing=writeTableInput(*gap);
     if (!writing && !gap->removed) writing=writeAtStop(*gap,first);
     if (!writing && !html.isEmpty()) return;
@@ -9537,8 +9550,85 @@ private:
     return result;
   }
 
-  // A second input at the same seam may extend an existing gap. Identify
-  // a frame by its opening marker, not the last unit of the latest input.
+  // A body receipt can remove structural breaks and then grow when
+  // typing continues before save. Bind both sides to retained positions.
+  std::optional<Written> writeBreaks(const BodyGap &g,const QTextBlock &first) const {
+    if (!g.start || !g.before || first.position()!=g.start || QTextCursor(first).currentTable()) return {};
+    const auto &base=bodyBaseline.visible;
+    const int from=g.before+g.removed;
+    if (from>base.text.size() || base.original(g.start-1)!=g.before-1) return {};
+    for (int i=g.before;i<from;++i) if (base.text.at(i)!=u'\n') return {};
+    auto *frame=QTextCursor(first.previous()).currentTable();
+    if (!frame) {
+      // A deleted empty paragraph is not a request to restyle the next
+      // heading, list or quote. Keep the required structural separators.
+      if (!g.removed || g.length || !first.previous().isValid() ||
+          first.previous().length()!=1 || !Markdown::bodyLine(first.previous())) return {};
+      const auto next=bodyOwners.lineAt(from);
+      if (!next || next->body.first!=from || next->fence) return {};
+      const int end=next->raw.first;
+      int low=end;
+      while (low && markdown.at(low-1)==u'\n') --low;
+      if (end-low-g.removed<3) return {};
+      return Written{g.before,g.removed,0,end-g.removed,end,{}};
+    }
+    if (frame->lastPosition()+1!=g.start) return {};
+    const int at=bodyOwners.frameEnd(base.original(frame->firstPosition()-1),*frame);
+    if (at<0 || at>=markdown.size() || markdown.at(at)!=u'\n') return {};
+    int end=at;
+    while (end<markdown.size() && markdown.at(end)==u'\n') ++end;
+    const int feeds=end-at;
+    if (end==markdown.size()) return {};
+    const auto marker=SourceFormat::tableContinuation;
+    const bool joined=feeds<=2 && QStringView(markdown).sliced(end).startsWith(marker) &&
+                      (end+marker.size()==markdown.size() || markdown.at(end+marker.size())==u'\n');
+    if (joined) {
+      if (g.removed || !g.length) return {};
+      end+=int(marker.size());
+      if (end>=markdown.size() || markdown.at(end)!=u'\n') return {};
+      while (end<markdown.size() && markdown.at(end)==u'\n') ++end;
+    } else if (!g.removed) return {};
+    if (!g.length && first.length()==1 && Markdown::bodyLine(first)) {
+      if (feeds-g.removed<3) return {};
+      return Written{g.before,g.removed,0,at,at+g.removed,{}};
+    }
+    if (feeds>2 && feeds-2>g.removed) return {};
+    if (g.length) {
+      auto start=first;
+      int blanks=0;
+      while (blanks<g.length && start.isValid() && start.length()==1 && Markdown::bodyLine(start)) {
+        start=start.next();
+        ++blanks;
+      }
+      if (blanks==g.length)
+        return Written{g.before,g.removed,g.length,at,end,QString(qsizetype(blanks)+2,u'\n')};
+      // The new break and the paragraph can belong to one coalesced
+      // input. The full paragraph must still have its original right
+      // boundary, and no introduced block may escape the same frame.
+      const auto next=bodyOwners.lineAt(from);
+      if (!next || next->body.first!=from || next->raw.first<end || next->fence) return {};
+      const auto last=first.document()->findBlock(g.start+g.length);
+      if (!start.isValid() || !last.isValid() || last.position()<start.position()) return {};
+      const int right=last.position()+last.length()-1;
+      if ((right==base.runs.covered()?base.text.size():base.original(right))!=next->body.last) return {};
+      for (auto b=start;;b=b.next()) {
+        if (!b.isValid() || Markdown::verbatim(b) || QTextCursor(b).currentTable()) return {};
+        if (b==last) break;
+      }
+      auto value=Markdown::writeOwner(start,last,page->pureMarkdown);
+      Written change{g.before,g.removed,g.length,next->raw.first,next->raw.last,std::move(value)};
+      if (!joined || blanks) {
+        auto separator=blanks ? QString(qsizetype(blanks)+2,u'\n')
+                              : u'\n'+marker.toString()+QStringLiteral("\n\n");
+        change.boundary=std::make_shared<Written::Boundary>(Written::Boundary{at,end,std::move(separator)});
+      }
+      return change;
+    }
+    // A bare LF cannot express the absence of the frame's closing
+    // paragraph. Use the same continuation as the full block writer.
+    const auto value=u'\n'+marker.toString()+QString(qMax(0,2-feeds),u'\n');
+    return Written{g.before,g.removed,0,at,at+qMax(0,feeds-2),value};
+  }
   // A frame seam and a projected code stop both own a zero-width
   // insertion. In particular the second frame must never supply the
   // address just because its opening marker shares this paragraph.
@@ -10987,6 +11077,10 @@ private:
     int x = 0, y = 0;
     auto put = [&](const Written *writing) {
       if (!writing || writing->first<0 || writing->last<writing->first || writing->last>markdown.size()) return false;
+      if (const auto &edge=writing->boundary) {
+        if (edge->first<0 || edge->last<edge->first || edge->last>writing->first) return false;
+        snapshot->changes.append({edge->first,edge->last-edge->first,edge->source});
+      }
       const int removed = writing->last-writing->first;
       snapshot->changes.append({writing->first, removed, writing->source});
       terminalFeeds=qMax(terminalFeeds,writing->appendFeeds);

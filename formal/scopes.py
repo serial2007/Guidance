@@ -128,7 +128,7 @@ def check_coordinates(m):
     expect(init(dest,"at"),("+","owner.first",("construct","int","part.before")))
     returned(done,("construct","Written",("fields","g.before","g.removed","g.length","at",
                          ("+","at",("construct","int","part.removed")),
-                         ("encoded.mid","part.after","part.added"), *("fieldDefault",)*4)))
+                         ("encoded.mid","part.after","part.added"), *("fieldDefault",)*4,("defaultValue","std::shared_ptr<const Boundary>"))))
 
 
 def check_rows(m):

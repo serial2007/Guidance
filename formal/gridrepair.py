@@ -44,7 +44,7 @@ def held_binding(steps):
 
 
 def literal_row(m):
-    test,dispatch,_=m["describeBodyInput"][14]["inner"][1]["inner"][2]["inner"]
+    test,dispatch,_=m["describeBodyInput"][15]["inner"][1]["inner"][2]["inner"]
     expect(test,("literalTableRow","first"))
     expect(unique(dispatch["inner"]),("operator=","writing",("this.writeLiteralRow",("operator*","gap"),("*","grid"),"cell")))
     base,row,valid,start,stop,bounds,offset,result=m["writeLiteralRow"]
@@ -63,7 +63,7 @@ def literal_row(m):
         returned(check["inner"][1],("defaultValue","std::optional<Written>"))
     expect(init(offset,"at"),("+",left,("-","g.before","begin")))
     returned(result,("construct","Written",("fields","g.before","g.removed","g.length","at",
-        ("+","at","g.removed"),("captureUnits",("grid.document",),"g.start","g.length"),*("fieldDefault",)*4)))
+        ("+","at","g.removed"),("captureUnits",("grid.document",),"g.start","g.length"),*("fieldDefault",)*4,("defaultValue","std::shared_ptr<const Boundary>"))))
     cell,at,edge,frame,raw,end,guard,attach,local,read,check,frames,shape,install=m["restoreLiteralRow"]
     expect(init(cell,"cell"),("grid.cellAt",("first.position",)))
     expect(init(at,"at"),("-",("grid.firstPosition",),"1"))

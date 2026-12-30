@@ -108,6 +108,49 @@ static void blankRowSwitches(const QString &root) {
       }
     }
   }
+
+  // One physical line can cover many body lines. The reading anchor
+  // can stay put only while the active end of the selection is visible.
+  auto *source=dynamic_cast<MarkdownSourceEdit *>(window.findChild<QMarkdownTextEdit *>());
+  check(source,"source switch host");
+  const auto text=(QStringLiteral("A long paragraph with variable length words. ").repeated(12)+"\n\n").repeated(120);
+  auto visible=[](auto *view) { return view->viewport()->rect().intersects(view->cursorRect()); };
+  for (bool raw : {false,true}) for (bool reverse : {false,true}) {
+    editor->showSource(false);
+    editor->loadFile(text,{});
+    editor->showSource(raw);
+    source->setLineWrapMode(QPlainTextEdit::NoWrap);
+    QApplication::processEvents();
+    auto prepare=[&](auto *host) {
+      auto first=QTextCursor(host->document()->findBlockByNumber(host->document()->blockCount()/2));
+      Rendering::Viewpoint::locate(*host,first,Rendering::Landing::BlockTop);
+      QApplication::processEvents();
+      auto c=host->cursorForPosition(host->viewport()->rect().center());
+      const int pos=c.position();
+      select(pos+int(reverse),pos);
+      host->ensureCursorVisible();
+      QApplication::processEvents();
+      check(visible(host),"switch starts with a visible focus");
+    };
+    if (raw) prepare(source);
+    else prepare(page);
+    const auto before=editor->viewPosition();
+    for (int step=0;step<4;++step) {
+      editor->showSource(!editor->inSource());
+      auto verifyFocus=[&](auto *host) {
+        check(visible(host),"focus outside viewport on switch");
+        QApplication::processEvents();
+        host->viewport()->grab();
+        QApplication::processEvents();
+        check(visible(host),"first paint lost mapped focus");
+      };
+      if (editor->inSource()) verifyFocus(source);
+      else verifyFocus(page);
+      if (editor->inSource()==raw)
+        check(before.sameCursor(editor->viewPosition()),"round trip moved logical selection");
+    }
+    check(!editor->hasPendingEdits() && editor->currentMarkdown()==text,"following focus changed source");
+  }
 }
 
 int run(int argc, char **argv) {

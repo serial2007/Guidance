@@ -323,6 +323,45 @@ python3 -B formal/scope.py
 
 [LinkLabel.v](LinkLabel.v) 使用从 [LinkText::encode](../src/document/linktext.h) 取得的逐字符输出。独立读取器从左向右读十进制字符引用，不把解出的字面字符重新放回词法分析。atomic_label 允许任意后缀，label_is_not_structure 排除裸露的左右方括号、竖线和反斜杠。link_round_trip 在没有期望长度的条件下恢复整个文字并停在真正的闭括号。普通和带样式的链接共用这一步，标题、目标、代码片段和装饰标记有各自的生成步骤。定理只针对该文字通道，实际 MD4C、Qt、URL 和样式的组合仍须另行核对。
 
+## 局部片段、历史与已保存版本
+
+[fragment.py](fragment.py) 从 UndoHistory::State 的 range、capture、fragment 和 restore、UndoHistory::step 的逆操作构造，以及 Editor 绑定的 restored 回调中提取局部路径。此处处理根框架内、非列表、非表格、未换出的普通文本片段。证明确认选区的来源和末端计算、要交换的段落数、首段恢复的属性来源，以及目标版本与实际写入间的关系。定理没有把外部给定的目标片段作为输入。
+
+[FragmentState.v](FragmentState.v) 将每个段落表示成一个带格式的头和任意多个带属性的 UTF-16 单元。头部保留段落格式和块初始字符格式。首段在逻辑序列中也有一个头，Qt 游标坐标对应其后的切口。因此，只有一个空段的选区可以没有任何文字，却仍须恢复这个头。这里将完整格式值作为不透明标识，同一文档内的对象索引不作为跨文档身份。
+
+- [FragmentRange.v](FragmentRange.v) 的 rank_window 从首段排名和段数导出两个 UTF-16 端点。captured_fragment 和 restore_fragment 证明空首段、空末段、重复文字和段落数变化都不会把相邻段落带入片段。
+- [FragmentReplay.v](FragmentReplay.v) 的 no_format_collapse 证明该编码可唯一解回原段落及属性。paired_round_trip 将恢复出的实际序列解码后交给反向步骤，证明正文、格式、原文版本、来源和临时位置恢复。选区遵循 C++ 折叠到较小端点并限界的规则，不主张保留原选区方向。
+- [FragmentLiteral.v](FragmentLiteral.v) 验证撤销自动转换时只合并 Escaped 属性。成对标记要求两端宽度相同且非零，单边命令用零宽度参数代表整个标记范围。偏移不合法和没有标记的路径不执行相应合并。
+- [FragmentCalls.v](FragmentCalls.v) 直接接受由 NativeEntries 生成的实参类型。capture_restore 将快照句柄的内容绑定到上一次捕获的结果。selected_stack 从实际方向参数决定历史栈的角色。解释器返回 None 表示当前模型没有覆盖该调用。
+- [FragmentCommit.v](FragmentCommit.v) 把活动的已保存版本回调与 Edit::restore 连接。callback_exact 表明在缓冲区身份可靠的前提下，反向同步草稿的快捷路径只会复用内容和缓存相同的版本。dirty_iff 给出需要写入时因任一票据过期而保持未保存的条件。saved_fragment_commit 证明新鲜票据下，最终正文片段、目标源码和缓存对应同一历史端点，原始行尾基准留在宿主文档。
+
+**精化边界**　这里的 Qt 接口模型假定稳定布局下按段号查找、选区提取和插入保留选区内的字符及属性，首段头按上述接口单独恢复。范围和段数已经过上游校验，整数运算在 Qt 可表示范围内。当前步骤采用单个局部区域、无几何操作和无栈裁剪的分支。完整的片段停放与复原、任意回调干预、通知发出后的副作用，以及原始字节编码仍需另行衔接。真实 Qt 上的往返检查只能验证有限输入。
+
+## 表格与内嵌对象的历史端点
+
+[tablehistory.py](tablehistory.py) 从 Clang 语法树生成 TableHistoryProgram。[TableState.v](TableState.v) 区分文档内的对象编号、表格位置、单元格属性和正文。[FragmentState.v](FragmentState.v) 把框架开闭和单元格交界保存在段首，把图片、公式和自定义数据保存在对象字符上。同一替代字符可以有不同的载荷。
+
+| C++ 路径 | 命题及适用范围 |
+| --- | --- |
+| EditHistory::normalizeExtent、extent、sameCellFormat、sameGroup 和 UndoHistory::record | [FrameRoute.v](FrameRoute.v) 在两个起点都是表格内非列表段落时验证相邻单元格的裁剪条件。contained_route 推出两个范围均在单元格内，坐标、跨度和逻辑属性相符。跨过末端或框架、行列不符时，crossing_requires_document 得到负段号路径。 |
+| EditHistory::extent、closedRun 的正文分支 | [RootRoute.v](RootRoute.v) 在规范化后以非列表正文开头的有效连续段上验证两次尝试。只要任一侧包含子框架，初次截取和重试都会拒绝局部替换。all_objects 给出含占位符时重试所允许的每个字符格式。此处以包含末端的段为最后一项，重试资格和组匹配任取。 |
+| State::ownsInitial、capture 和 restore | [CellReplay.v](CellReplay.v) 证明第一段保留活动单元格起始标记，格内后续段落恢复保存的段首格式。cell_roundtrip 需要起始标记一致。all_table_heads_is_wrong 说明将保护扩大到格内全部段落时为何丢失格式。 |
+| State::range、capture、park、fragment、restore 和 UndoHistory::step | [WholeReplay.v](WholeReplay.v) 证明负段号选取整篇，首段头单独复原，反向命令交换段数。whole_roundtrip 对任意非空段序列证明双向回放，按 C++ 规则把光标折叠到较小端点。payload_unique 排除仅按字符和外观合并对象。保留驻留片段的定理覆盖含子框架或对象的分支。 |
+| GridTarget::resolve、State::shape、GridState 构造与 restorePadding、restore | [GridHistory.v](GridHistory.v) 验证目标、几何逆操作和逐列扫描。行高只修改上、下内边距，区别属性缺席和零，保留宿主编号、正文和其余属性。反向恢复要求表格形状与合并单元格归属仍匹配。 |
+| 原生调用及保存回调 | [TableCalls.v](TableCalls.v) 使用 NativeEntries 生成的参数类型。record_capture_restore 从原始通知和两个端点计算捕获参数，绑定保存的句柄后证明完整恢复。geometry_calls 连接目标解析和双向几何操作。step_commit 用方向选择两栈，在缓冲区一致、版本有效和两个票据均新鲜时证明恢复的正文与提交的源版本来自同一端点。 |
+
+以上结论以 Qt 的段位置、格式和选区观察值为边界。假设框架标记和格式载荷经过 Qt 片段复制后保真，逻辑属性键完整，整数在宿主表示范围内。记录路径取普通新命令，回放从预检成功处开始。跨列表嵌套、合并历史命令、任意分散选区、片段换出文件的读写、对象资源的异步生命周期和回调重入尚未统一验证。
+
+## 表后段落的删除、写回与重读
+
+[framebreak.py](framebreak.py) 提取 WritingPage::eraseBlankBoundary、Editor::writeBreaks、SourceFormat::transform、Markdown::read 与 endOwner 的相关分支。[BreakOwnership.v](BreakOwnership.v) 在可编辑长度、相邻块类别、字符判断和原文位置已知时给出以下结论。
+
+- deletion_safe 与 terminal_protected 排除框架标记和不可编辑的文末哨兵。frame_progress 和 from_next_block 证明实际的分隔符能被删掉。
+- retains_blank 约束仍需保留空段的情况。erase_and_reopen 对任意正数个换行和非空单行续接标记证明，消去对应空段后能写出唯一的续接行，保持两侧内容并重新命中读取条件。delete_reopen 同时排除把下一个表格或文末作为可合并正文。
+- split_grants 用 NativeEdit 的合法批次证明分隔符和后续段落可分开提交，中间的隐藏定义逐个代码单元保留。定位两个原文范围、Qt 通知与组合输入之间的所有对应关系，以及磁盘编码到 Qt 重建仍有独立证明义务。
+
+视图切换时的光标可见性使用真实窗口的切换当帧、绘制后与稳定后观察值。Rocq 的逻辑帧相等尚不涵盖 Qt 实际像素坐标。
+
 ## 尚未闭合的证明义务
 
 arbitrary_function 的函数类型为 Args → program，Args 可任取。program 可以按读取结果动态选择后续指令。尚未建立所有 C++ 入口到 program 的逐函数翻译。编译器清单、原生模板结构检查和 Rocq 定理分别报告，不能互相代替。ghostDirty 和 ghostWritten 是证明时用来记录义务的变量。未清空损伤时只证明义务延续。每次实际对外发布前这些义务都已履行，仍须由具体窗口系统与发布路径共同保证。

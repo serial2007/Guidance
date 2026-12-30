@@ -5481,6 +5481,33 @@ public:
     if (clearsOwner(c) || (!removeCodeBlock(c) && !removeWholeInline(c)))
       eraseText(c);
   }
+  // An unselected deletion can own a paragraph separator but never a
+  // table marker. Keep the following block's class when the left
+  // paragraph is empty, even if Qt would otherwise unlist it first.
+  bool eraseBlankBoundary(QTextCursor c, bool back) {
+    if (isReadOnly() || c.hasSelection() || c.currentTable()) return false;
+    const auto block=c.block();
+    const auto previous=block.previous();
+    const auto empty=[](QTextBlock b) {
+      return b.isValid() && b.length()==1 && Markdown::bodyLine(b) && !Markdown::sourceLine(b);
+    };
+    const bool afterFrame=c.atBlockStart() && previous.isValid() && QTextCursor(previous).currentTable();
+    const bool beforeFrame=c.atBlockEnd() && block.next().isValid() && QTextCursor(block.next()).currentTable();
+    const bool protectedLeft=afterFrame || (previous.isValid() && Markdown::horizontalRule(previous));
+    int at=-1;
+    if (back && c.atBlockStart() && empty(previous)) at=previous.position();
+    else if (empty(block) && (!back || protectedLeft)) at=block.position();
+    else if ((back && afterFrame) || (!back && beforeFrame)) return true;
+    if (at<0) return false;
+    // Qt reports a paragraph separator for its non-editable sentinel too.
+    if (at>=document()->characterCount()-1 || document()->characterAt(at)!=QChar::ParagraphSeparator)
+      return beforeFrame || protectedLeft;
+    c.setPosition(at);
+    c.setPosition(at+1,QTextCursor::KeepAnchor);
+    eraseText(c);
+    finishLayout();
+    return true;
+  }
   void keyPressEvent(QKeyEvent *event) override {
     const auto movement = event->key();
     QScopedValueRollback<bool> direction(movingBackward,
@@ -5582,6 +5609,12 @@ public:
       auto c = textCursor();
       const bool back = event->key() == Qt::Key_Backspace;
       const bool word = lineMods==Qt::ControlModifier;
+      // Select a character or word only inside an unprotected span.
+      // PreviousWord can otherwise select the entire preceding frame.
+      if (eraseBlankBoundary(c,back)) {
+        event->accept();
+        return;
+      }
       if (!c.hasSelection() && !Markdown::code(c.block())) {
         const auto unit = word ? (back ? QTextCursor::PreviousWord : QTextCursor::NextWord)
                                : (back ? QTextCursor::PreviousCharacter : QTextCursor::NextCharacter);

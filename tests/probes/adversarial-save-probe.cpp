@@ -63,6 +63,70 @@ int run(int argc, char **argv) {
   dataDirectory() = root.path();
   initializePreferences(preferences());
 
+  // A structural table break and an editable blank have different
+  // spellings. Reopen the actual saved bytes, without the rich cache.
+  for (bool pure : {false,true}) for (int feeds : {1,2,3,5}) {
+    const auto frame=QStringLiteral("left &#65;\n\n|A|B|\n|---|---|\n|&#65;|**B**|");
+    const auto suffix=QStringLiteral("next &#65;\n\n__right__");
+    const auto path=root.filePath(QString("boundary-%1-%2.md").arg(pure).arg(feeds));
+    const auto original=frame+QString(feeds,u'\n')+suffix;
+    check(MdStore::writeBytes(path,original.toUtf8()),"frame boundary fixture");
+    std::unique_ptr<NotebookWindow> window;
+    Editor *editor=nullptr;
+    WritingPage *page=nullptr;
+    openFile(root.path(),path,pure,window,editor,page);
+    UnexpectedDialog unexpected;
+    auto stop=[&] {
+      auto *t=Markdown::tables(page->document()).value(0);
+      check(t,"blank deletion must not select a table");
+      return page->document()->findBlock(t->lastPosition()+1);
+    };
+    page->setFocus();
+    page->setTextCursor(QTextCursor(stop()));
+    for (int k=0;k<feeds && stop().length()==1;++k) {
+      QTest::keyClick(page,pure?Qt::Key_Delete:Qt::Key_Backspace,
+                      feeds>2?Qt::ControlModifier:Qt::NoModifier);
+      app.processEvents();
+    }
+    check(stop().text()=="next A","closing paragraph did not join the next block");
+    const auto live=page->document()->toRawText();
+    editor->fileActions().save->trigger();
+    app.processEvents();
+    const auto saved=readFile(path);
+    check(saved.startsWith(frame) && saved.endsWith(suffix),"joining rewrote an adjacent owner");
+    check(window->close(),"close joined frame");window.reset();
+    openFile(root.path(),path,pure,window,editor,page);
+    check(!unexpected.seen && page->document()->toRawText()==live && stop().text()=="next A",
+          "reopening recreated the deleted frame break");
+    editor->fileActions().save->trigger();
+    app.processEvents();
+    check(readFile(path)==saved,"second save changed the frame boundary");
+    check(window->close(),"close reopened frame");
+  }
+
+  {
+    const auto path=root.filePath("terminal.md");
+    const auto raw=QByteArray("|A|B|\n|---|---|\n|&#65;|**B**|");
+    check(MdStore::writeBytes(path,raw),"terminal table fixture");
+    std::unique_ptr<NotebookWindow> window;
+    Editor *editor=nullptr;
+    WritingPage *page=nullptr;
+    openFile(root.path(),path,false,window,editor,page);
+    UnexpectedDialog unexpected;
+    page->setFocus();
+    page->setTextCursor(QTextCursor(page->document()->lastBlock()));
+    for (auto modifier : {Qt::NoModifier,Qt::ControlModifier}) {
+      QTest::keyClick(page,Qt::Key_Backspace,modifier);
+      app.processEvents();
+      check(Markdown::tables(page->document()).size()==1 && editor->currentMarkdown()==raw,
+            "deleting a terminal sentinel removed a frame");
+    }
+    editor->fileActions().save->trigger();
+    app.processEvents();
+    check(!unexpected.seen && readFile(path)==raw,"terminal frame changed on disk");
+    check(window->close(),"close terminal frame");
+  }
+
   // Adversarial mixed separators, trailing blank lines, legacy placeholders
   // and mixed block types. Every save must succeed without a failure dialog.
   const QStringList fixtures{

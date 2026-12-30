@@ -240,7 +240,7 @@ def prior_paragraph(m):
            ("writeBlocks","row","row","this.page.pureMarkdown","default")),arrow("site","trailing")))
     def describe(node,take,put,a,z,value):
         checked(early(node,None)==("!",("base.runs.describe",("operator*","gap"),"size",
-            ("fields",original,take,put,a,z,value,*("fieldDefault",)*4))),"authorized spelling")
+            ("fields",original,take,put,a,z,value,*("fieldDefault",)*4,("defaultValue","std::shared_ptr<const Boundary>")))),"authorized spelling")
     describe(save,"0",n,arrow("site","at"),arrow("site","at"),"source")
     expect(erase["inner"][0],("&&",("!",n),removed))
     line,guard,old,parse,offset,same,ends,reject,send=erase["inner"][1]["inner"]
@@ -483,7 +483,15 @@ def final_writes(b):
     _, basis, _, _, _, feeds, _, collect, _, _, _, widen, _, _, outside, _, visit, tail, limit, _, sealed, *rest = b
     expect(basis, ("operator=", (arrow("snapshot","origins"),"text"), "markdown"))
     expect(init(feeds,"terminalFeeds"), "0")
-    _, _, put, feed, growth, ok = init(collect,"put")["inner"][-1]["inner"]
+    _, boundary, _, put, feed, growth, ok = init(collect,"put")["inner"][-1]["inner"]
+    lookup,present,body=boundary["inner"]
+    expect(init(lookup,"edge"),"writing.boundary")
+    expect(present,("edge.operator bool",))
+    guard,extra=body["inner"]
+    a,z=arrow("edge","first"),arrow("edge","last")
+    checked(early(guard,False)==("||",("||",("<",a,"0"),("<",z,a)),(">",z,"writing.first")),
+            "only ordered, disjoint boundary and paragraph writes")
+    expect(extra,(append,("fields",a,("-",z,a),arrow("edge","source"))))
     expect(put,(append,("fields","writing.first","removed","writing.source")))
     expect(feed,("=","terminalFeeds",("qMax","terminalFeeds","writing.appendFeeds")))
     returned(ok,True)

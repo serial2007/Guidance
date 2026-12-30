@@ -475,6 +475,115 @@ static void closedListHistory() {
         "deferred baseline survives list undo and redo");
 }
 
+// A cell owns its opening marker. Further paragraph separators in
+// that cell own the initial character formats of their respective rows.
+static void frameHistory() {
+  Rendering::ViewportControl<QTextEdit> view;
+  auto *doc=view.document();
+  auto fill=[](QTextDocument *target, const QString &label, int tag) {
+    QTextCursor c(target);
+    c.insertText("same");
+    for (int i=0;i<2;++i) {
+      auto *table=c.insertTable(2,2);
+      auto cell=table->cellAt(1,0);
+      auto style=cell.format().toTableCellFormat();
+      style.setTopPadding(8+i);
+      cell.setFormat(style);
+      auto at=cell.firstCursorPosition();
+      at.insertText("same");
+      QTextCharFormat initial;
+      initial.setProperty(QTextFormat::UserProperty+333,tag);
+      at.insertBlock(QTextBlockFormat(),initial);
+      QTextImageFormat image;
+      image.setName("same.png");
+      image.setProperty(QTextFormat::ImageAltText,label);
+      at.insertImage(image);
+      image.setName("formula.png");
+      image.setProperty(FormulaMeta::Source,label+QString::number(i));
+      at.insertImage(image);
+      c.movePosition(QTextCursor::End);
+      c.insertText("same");
+    }
+  };
+  auto verify=[](QTextDocument *target,const QString &label,int tag) {
+    const auto grids=Markdown::tables(target);
+    check(grids.size()==2,"frame count after replay");
+    for (int i=0;i<grids.size();++i) {
+      const auto cell=grids[i]->cellAt(1,0);
+      check(cell.format().toTableCellFormat().topPadding()==8+i,"cell marker format changed");
+      auto b=cell.lastCursorPosition().block();
+      check(b.charFormat().intProperty(QTextFormat::UserProperty+333)==tag,"inner initial format lost");
+      auto c=QTextCursor(b);
+      c.movePosition(QTextCursor::NextCharacter);
+      check(c.charFormat().isImageFormat() && c.charFormat().stringProperty(QTextFormat::ImageAltText)==label,
+            "image identity lost");
+      c.movePosition(QTextCursor::NextCharacter);
+      check(c.charFormat().stringProperty(FormulaMeta::Source)==label+QString::number(i),
+            "formula payload lost");
+    }
+  };
+  fill(doc,"original",11);
+  QTextDocument replacement;
+  fill(&replacement,"updated",22);
+  verify(doc,"original",11);
+  UndoHistory history;
+  history.bind(doc);
+  QTextCursor c(doc);
+  c.beginEditBlock();
+  c.select(QTextCursor::Document);
+  c.insertFragment(QTextDocumentFragment(&replacement));
+  c.endEditBlock();
+  verify(doc,"updated",22);
+  for(int pass=0;pass<2;++pass){
+    check(history.step(&view,false),"cross-frame undo");
+    verify(doc,"original",11);
+    check(history.step(&view,true),"cross-frame redo");
+    verify(doc,"updated",22);
+  }
+  // Resume a one-row state whose range starts inside the second cell
+  // paragraph. Use the same capture and inverse as the live undo stack.
+  auto stack=history.snapshot();
+  stack.past.clear();
+  const int row=Markdown::tables(doc).first()->cellAt(1,0).lastCursorPosition().blockNumber();
+  using State=decltype(stack.past)::value_type;
+  QTextDocument prior;
+  fill(&prior,"prior",33);
+  stack.past.append(State::capture(&prior,row,0,0,1,1));
+  history.resume(&view,std::move(stack),false);
+  check(history.step(&view,false),"inner paragraph undo");
+  check(doc->findBlockByNumber(row).charFormat().intProperty(QTextFormat::UserProperty+333)==33,
+        "restoring a later cell paragraph must set its own initial format");
+  check(history.step(&view,true),"inner paragraph redo");
+  verify(doc,"updated",22);
+  // Restoring a row owns only vertical padding. Preserve property
+  // presence (an absent pad differs from zero) and the live cell object.
+  using Target=std::decay_t<decltype(State{}.geometry->target)>;
+  auto table=Markdown::tables(doc).last();
+  auto a=table->cellAt(1,0);
+  auto fmt=a.format().toTableCellFormat();
+  fmt.setBackground(Qt::yellow);
+  a.setFormat(fmt);
+  auto before=a.format();
+  const Target where{table->firstCursorPosition().blockNumber(),1,2,2};
+  const auto shape=State::shape(where,table,0,0);
+  fmt.clearProperty(QTextFormat::TableCellTopPadding);
+  fmt.setBottomPadding(0);
+  a.setFormat(fmt);
+  const auto inverse=State::shape(where,table,0,0);
+  shape.restore(doc);
+  check(a.format()==before,"row restore changed unrelated property order");
+  inverse.restore(doc);
+  check(!a.format().hasProperty(QTextFormat::TableCellTopPadding) &&
+        a.format().hasProperty(QTextFormat::TableCellBottomPadding),"redo collapsed missing padding to zero");
+  fmt.setBackground(Qt::blue);
+  a.setFormat(fmt);
+  shape.restore(doc);
+  check(a.format().background().color()==Qt::blue && a.format().objectIndex()==before.objectIndex() &&
+        a.format().toTableCellFormat().topPadding()==9 &&
+        !a.format().hasProperty(QTextFormat::TableCellBottomPadding),"row undo replaced a later cell property");
+  verify(doc,"updated",22);
+}
+
 static void listHistory() {
   Rendering::ViewportControl<QTextEdit> view;
   auto *doc = view.document();
@@ -539,6 +648,7 @@ int run(int argc, char **argv) {
   deferredEdits();
   closedListHistory();
   listHistory();
+  frameHistory();
   preferences().setValue("undoLimit", 3);
   preferences().setValue("redoLimit", 2);
   preferences().setValue("zoom", 6);

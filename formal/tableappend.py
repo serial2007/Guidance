@@ -14,7 +14,7 @@ def extract_append():
 
 
 def verify(m):
-    gate,write=m["describeBodyInput"][11]["inner"]
+    gate,write=m["describeBodyInput"][12]["inner"]
     expect(gate,("&&",("!",("writing.operator bool",)),("!",arrow("gap","removed"))))
     expect(write,("operator=","writing",("this.writeTableInput",("operator*","gap"))))
     doc,end,begin,skip,take,guard,first,gate,tail,shared,loop,at,done=m["writeTableInput"]
@@ -49,7 +49,7 @@ def verify(m):
     expect(init(at,"at"),("construct","int",size))
     def only_insert(value):
         return ("construct","Written",("fields","g.before","0","g.length","at","at",value,
-                                       *("fieldDefault",)*4))
+                                       *("fieldDefault",)*4,("defaultValue","std::shared_ptr<const Boundary>")))
     returned(done,only_insert(("suffix.mid","shared","default")))
     f=m["writeFrame"]
     expect(init(f[0],"opening"),("-",("grid.firstPosition",),"1"))

@@ -169,7 +169,7 @@ def boundary_program(m):
         ("!=","stop",("base.runs.covered",)):"(negb complete)",
         ("<=","g.length",("-",("last.blockNumber",),("first.blockNumber",))):"(Nat.leb units breaks)"})
     returned(emit,("construct","Written",("fields","g.before","0","g.length",("-","at","1"),"at",
-         ("writeBlocks","first","last","this.page.pureMarkdown","default"),*("fieldDefault",)*4)))
+         ("writeBlocks","first","last","this.page.pureMarkdown","default"),*("fieldDefault",)*4,("defaultValue","std::shared_ptr<const Boundary>"))))
     scan=m["blankSite"][-5]["inner"]
     expect(init(scan[0],"p"),"low")
     expect(scan[2],("<","p","high"))

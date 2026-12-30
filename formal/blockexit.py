@@ -166,7 +166,7 @@ def verify(m):
     expect(checks[19],("old.endEditBlock",))
     expect(checks[20],("doc.setModified","modified"))
     expect(checks[21],("this.mirrorStop","at",False,"terminal"))
-    gate,store=m["describeBodyInput"][12]["inner"]
+    gate,store=m["describeBodyInput"][13]["inner"]
     expect(gate,("&&",("!",("writing.operator bool",)),("!",arrow("gap","removed"))))
     expect(store,("operator=","writing",("this.writeAtStop",("operator*","gap"),"first")))
     guards=m["writeAtStop"]
@@ -208,7 +208,7 @@ def verify(m):
     writes=[expr(n["inner"][0]) for n in walk(guards[11]) if n.get("opcode") in ("=","++","--")]
     checked("at" not in writes,"spacing may not move the source boundary")
     returned(m["writeAtStop"][-1],("construct","Written",("fields","g.before","0","g.length",
-             "at","at",("move","added"),*("fieldDefault",)*4)))
+             "at","at",("move","added"),*("fieldDefault",)*4,("defaultValue","std::shared_ptr<const Boundary>"))))
     return program
 
 

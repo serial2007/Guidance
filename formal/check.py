@@ -74,6 +74,9 @@ if __package__:
     from .editedblocks import extract_blocks
     from .receiptplan import extract_receipt_plan
     from .authoring import extract_authoring
+    from .fragment import extract_fragment
+    from .tablehistory import extract_table_history
+    from .framebreak import extract_frame_break
 else:
     from publication import extract_publication, extract_clock
     from anchors import extract_anchors, extract_projection_guard
@@ -135,6 +138,9 @@ else:
     from editedblocks import extract_blocks
     from receiptplan import extract_receipt_plan
     from authoring import extract_authoring
+    from fragment import extract_fragment
+    from tablehistory import extract_table_history
+    from framebreak import extract_frame_break
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "src/document/editkernel.h"
@@ -309,6 +315,9 @@ def main():
             "EditedProgram": extract_blocks,
             "ReceiptProgram": extract_receipt_plan,
             "AuthoringProgram": extract_authoring,
+            "FragmentProgram": extract_fragment,
+            "TableHistoryProgram": extract_table_history,
+            "BreakProgram": extract_frame_break,
             "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
             "MarkupProgram": lambda: translate_header(KERNEL.with_name("markupkernel.h"), "MarkupKernel"),
             "ScopeProgram": lambda: translate_header(KERNEL.with_name("scopekernel.h"), "ScopeKernel"),

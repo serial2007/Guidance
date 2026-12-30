@@ -435,6 +435,20 @@ private:
           cells.append({col, cell.format().toTableCellFormat()});
       }
     }
+    // Re-adding a missing property can change QTextFormat equality even
+    // when all property values agree. Reuse the saved order only when
+    // the fields we do not own agree, keeping the current object index.
+    static QTextTableCellFormat restorePadding(QTextTableCellFormat current, QTextTableCellFormat old) {
+      old.setObjectIndex(current.objectIndex());
+      auto base = current, prior = old;
+      for (int prop : {QTextFormat::TableCellTopPadding, QTextFormat::TableCellBottomPadding}) {
+        base.clearProperty(prop);
+        prior.clearProperty(prop);
+        if (old.hasProperty(prop)) current.setProperty(prop, old.property(prop));
+        else current.clearProperty(prop);
+      }
+      return base == prior ? old : current;
+    }
     void restore(QTextDocument *document) const {
       auto *table = target.resolve(document);
       Q_ASSERT(table);
@@ -449,11 +463,7 @@ private:
       cursor.beginEditBlock();
       for (const auto &[col, old] : cells) {
         auto cell = table->cellAt(target.row, col);
-        auto f = cell.format().toTableCellFormat();
-        for (int prop : {QTextFormat::TableCellTopPadding, QTextFormat::TableCellBottomPadding}) {
-          if (old.hasProperty(prop)) f.setProperty(prop, old.property(prop));
-          else f.clearProperty(prop);
-        }
+        const auto f = restorePadding(cell.format().toTableCellFormat(), old);
         if (f != cell.format()) cell.setFormat(f);
       }
       cursor.endEditBlock();
@@ -757,6 +767,14 @@ private:
       result.fragmentUnits = c.selectionEnd()-c.selectionStart();
       return result;
     }
+    // Only the first paragraph starts on a cell marker. A later block
+    // owns the format of its ordinary preceding paragraph separator.
+    static bool ownsInitial(const QTextCursor &first) {
+      const auto *table = first.currentTable();
+      if (!table) return true;
+      const auto cell = table->cellAt(first.position());
+      return cell.isValid() && cell.firstPosition() < first.position();
+    }
     void restore(QTextDocument *doc) const {
       if (geometry)
         return geometry->restore(doc);
@@ -795,7 +813,7 @@ private:
         bf.setObjectIndex(first.blockFormat().objectIndex());
         first.setBlockFormat(bf);
         leadingList.restore(doc);
-        if (!first.currentTable())
+        if (ownsInitial(first))
           first.setBlockCharFormat(initial);
       }
       // Undoing automatic conversion means the user chose literal syntax.

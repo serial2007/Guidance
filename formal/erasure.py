@@ -20,12 +20,16 @@ def ingress(m):
             ("-",("+",("row.position",),("row.length",)),"1"),
             ("sourceLine","row"),("range.hasComplexSelection",)))
     # Both modifier families use the same selection before trying any
-    # specialised deletion. One-word deletion moves the selection first.
+    # specialised deletion. Structural breaks take priority over either selection.
     keys, erase = m["keyPressEvent"][12]["inner"]
     expect(keys,("&&",("||",("operator==","lineMods","NoModifier"),
            ("operator==","lineMods","ControlModifier")),("||",("==",("event.key",),"Key_Backspace"),
            ("==",("event.key",),"Key_Delete"))))
-    cursor, back, word, select, classify, special, ordinary = erase["inner"]
+    cursor, back, word, boundary, select, classify, special, ordinary = erase["inner"]
+    expect(boundary["inner"][0],("this.eraseBlankBoundary","c","back"))
+    handled,done=boundary["inner"][1]["inner"]
+    expect(handled,("event.accept",))
+    returned(done,None)
     expect(init(cursor,"c"),("this.textCursor",))
     expect(init(back,"back"),("==",("event.key",),"Key_Backspace"))
     expect(init(word,"word"),("operator==","lineMods","ControlModifier"))
