@@ -203,7 +203,7 @@ def check_rows(m):
     expect(init(p[2],"error"),"0")
     loop=p[3]["inner"]
     expect(loop[1]["inner"][0]["inner"][-1],("as_const","tagBreaks"))
-    advance,hold,fold,shadow=loop[-1]["inner"]
+    advance,hold,fold=loop[-1]["inner"]
     r=("operator[]","ranges","error")
     valid=("<","error",("ranges.size",))
     expect(advance["inner"][0],("&&",valid,("<",(r,"end"),"at")))
@@ -211,11 +211,14 @@ def check_rows(m):
     expect(hold["inner"][0],("&&",valid,("<=",(r,"first"),"at")))
     checked(hold["inner"][1]["kind"]=="ContinueStmt","literal tag break")
     expect(fold,("operator=",("operator[]","source","at"),"32"))
-    expect(shadow["inner"][0],"syntax")
-    expect(shadow["inner"][1],("operator=",("operator[]",("*","syntax"),"at"),"32"))
+    expect(p[4]["inner"][0],("ranges.isEmpty",))
+    refresh,done=p[4]["inner"][1]["inner"]
+    expect(refresh["inner"][0],("&&","syntax",("!",("tagBreaks.isEmpty",))))
+    expect(refresh["inner"][1],("operator=",("*","syntax"),("shield","source")))
+    checked(done["kind"]=="ReturnStmt","return after fresh projection")
     p=p[3:]
     expect(init(p[5],"copied"),"0")
-    copy,shadow,point,before,after,lead,token,tail,mirror,save,move=p[6]["inner"][-1]["inner"]
+    copy,before,after,lead,token,tail,save,move=p[6]["inner"][-1]["inner"]
     source=(("construct","QStringView","source"),"sliced")
     expect(copy,("operator+=","masked",(source,"copied",("-","range.first","copied"))))
     for node,name in ((before,"before"),(after,"after")):
@@ -234,12 +237,9 @@ def check_rows(m):
     expect(tail["inner"][1],("operator+=","masked","10"))
     expect(save,("this.rows.append",("fields",("source.mid","range.first",("-","range.end","range.first")),"before","after","range.rowColumns")))
     expect(move,("=","copied","range.end"))
-    projected=(("construct","QStringView",("*","syntax")),"sliced")
-    expect(shadow["inner"][1],("operator+=","shadow",(projected,"copied",("-","range.first","copied"))))
-    expect(init(point,"point"),("masked.size",))
-    expect(mirror["inner"][1],("operator+=","shadow",((("construct","QStringView","masked"),"sliced"),"point")))
     expect(p[-3],("operator+=","masked",(source,"copied")))
-    expect(p[-2]["inner"][1]["inner"][0],("operator+=","shadow",(projected,"copied")))
+    expect(p[-2]["inner"][0],"syntax")
+    expect(p[-2]["inner"][1],("operator=",("*","syntax"),("shield","masked")))
     expect(p[-1],("operator=","source",("move","masked")))
     restore=m["restore"][-1]["inner"][-1]["inner"]
     expect(restore[0],("operator=","cursor",("doc.find","this.marker","cursor","default")))

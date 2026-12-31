@@ -153,30 +153,9 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
     const auto unit = text.at(i).unicode();
     const auto next = i+1<text.size() ? text.at(i+1).unicode() : 0;
     const auto lead=InlineKernel::leading(unit,next,MathKernel::openMath(unit,next));
-    // A quoted parenthesis in a URL is not a formula delimiter.
-    if (lead==InlineKernel::Lead::DestinationStart) {
-      const int end=SourceFormat::Location::close(raw,i+1,SourceFormat::Location::Syntax::Target);
-      if (end>=0) {
-        out+=raw.sliced(i,end+1-i);
-        i=end+1;
-        continue;
-      }
-    }
-    if (lead==InlineKernel::Lead::CodeStart) {
-      const int start = i++;
-      while (i < text.size() && text.at(i)==u'`') ++i;
-      const int n = i-start;
-      // A longer run is not a closing code span of this length.
-      int scan = i;
-      while (scan < text.size() && text.at(scan)!=u'\n') {
-        if (text.at(scan)!=u'`') { ++scan; continue; }
-        const int run = scan;
-        while (scan<text.size() && text.at(scan)==u'`') ++scan;
-        if (scan-run == n) { i = scan; break; }
-      }
-      out += raw.sliced(start,i-start);
-      continue;
-    }
+    // MD4C has already removed competing code and destination markers
+    // from this projection. A visible ]( or backtick has no authority
+    // to skip the raw suffix, even when a matching closer exists there.
     if (lead!=InlineKernel::Lead::MathStart) {
       const int width = MathKernel::quotesNext(unit,next) && i+1<text.size() ? 2 : 1;
       out += raw.sliced(i,width);

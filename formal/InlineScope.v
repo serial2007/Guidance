@@ -331,10 +331,11 @@ Definition originalUnits := map unit.
 Lemma mask_line n a b :
   Nat.eqb (syntaxUnit a b n) LF = Nat.eqb n LF.
 Proof.
-  unfold syntaxUnit,mathToken.
+  unfold syntaxUnit,hiddenMarker,mathToken.
   destruct (Nat.eqb n 60) eqn:E.
   - apply eqb_true in E. subst. destruct a,b;reflexivity.
-  - destruct (Nat.eqb n 36) eqn:F.
+  - destruct (Nat.eqb n 96) eqn:T;[apply eqb_true in T;subst;destruct a,b;reflexivity|].
+    destruct (Nat.eqb n 36) eqn:F.
     + apply eqb_true in F. subst. destruct a,b;reflexivity.
     + destruct (Nat.eqb n 92) eqn:G.
       * apply eqb_true in G. subst. destruct a,b;reflexivity.
@@ -352,9 +353,10 @@ Qed.
 Theorem markup_never_supplies_tokens c a b :
   orb a b=true -> mathToken (syntaxUnit a b c)=false.
 Proof.
-  unfold syntaxUnit. destruct (mathToken c) eqn:T, a,b;
-    cbn [andb orb];intros H; try discriminate; try reflexivity.
-  all: destruct (Nat.eqb c 60);try reflexivity;assumption.
+  unfold syntaxUnit,hiddenMarker,mathToken.
+  destruct (Nat.eqb c 36) eqn:D, (Nat.eqb c 92) eqn:B, a,b;
+    cbn [andb orb];intro H;try discriminate;
+    destruct (Nat.eqb c 60), (Nat.eqb c 96);try reflexivity;cbn [andb orb];now rewrite D,B.
 Qed.
 Theorem raw_payload before payload after :
   selected (originalUnits (before++payload++after)) (length (shielded before))

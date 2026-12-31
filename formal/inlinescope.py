@@ -29,6 +29,18 @@ def check_span(m):
         expect(call["inner"][1],"kind")
         expect(call["inner"][2],value)
         returned(done,"0")
+    expect(m["InlineRows"][9]["inner"][0],("||",(">",("this.bytes.size",),("max",)),
+           ("md_parse",("this.bytes.data",),("construct","MD_SIZE",("this.bytes.size",)),("&","parser"),"this")))
+    for event,op in ((close,"++"),(update,"--")):
+        _,branch,done=event["inner"][-1]["inner"]
+        expect(branch["inner"][0],("opaque","kind"))
+        step=branch["inner"][1]
+        checked(step.get("opcode")==op and step["inner"][0].get("name")=="depth","paired opaque depth")
+        returned(done,"0")
+    body,done=text["inner"][-1]["inner"]
+    checked([x["referencedDecl"]["name"] for x in walk(body) if x.get("kind")=="DeclRefExpr"]
+            ==["self","kind","p","n"],"original text address and count")
+    returned(done,"0")
     # No block (list, quote, table) may push a paired inline endpoint.
     checked(not any(n.get("name")=="active" for n in walk(enter)), "block in inline stack")
     checked([n.get("name") for n in walk(close["inner"][-1]["inner"][0])
@@ -61,6 +73,18 @@ def check_span(m):
 
 def check_damage(m):
     calls=m["text"]
+    gate,actions=calls[0]["inner"]
+    expect(gate,("||",("==","type","MD_TEXT_BR"),("==","type","MD_TEXT_SOFTBR")))
+    previous,emit,opaque,stop=actions["inner"]
+    expect(previous["inner"][0],(">=","this.previous","0"))
+    mark,soft=previous["inner"][1]["inner"]
+    prev=("operator[]","this.rows","this.previous")
+    expect(mark,("=",(prev,"lineBreak"),True))
+    expect(soft["inner"][0],("==","type","MD_TEXT_SOFTBR"))
+    expect(soft["inner"][1],("=",(prev,"soft"),True))
+    expect(emit,("=","this.emitted",True))
+    expect(opaque,("=","this.opaqueAtBreak",(">","this.depth","0")))
+    returned(stop,None)
     checked(early(calls[2],None)==("!",("addressed","offset","count",("this.bytes.size",))),
             "synthetic event has no source address")
     expect(init(calls[3],"point"),("construct","qsizetype","offset"))
@@ -73,7 +97,7 @@ def check_damage(m):
     expect(calls[12],("=","target.ink",True))
     expect(calls[15],("this.include",("fields","this.row","this.row")))
     condition, mark=calls[16]["inner"]
-    expect(condition,("&&",("||",("!=","type","MD_TEXT_CODE"),("!","this.depth")),
+    expect(condition,("&&",("claimed",("==","type","MD_TEXT_CODE"),(">","this.depth","0")),
                       ("!",("this.literalBytes.isEmpty",))))
     first, fill=mark["inner"]
     expect(init(first,"first"),("-","point",("construct","int",("&&",(">","point","target.first"),
@@ -121,14 +145,21 @@ def check_damage(m):
 def check_definitions(m, transform):
     _, scan, _ = m["continuations"]
     checked(literals(scan)==['u"]:"','u"]("','u"]["'], "reference and destination fields")
-    protect, _, first, flag, _, _, batch, target=scan["inner"][-1]["inner"]
+    protect, _, first, flag, _, destination, batch, target=scan["inner"][-1]["inner"]
     expect(protect["inner"][1],("result.setBit","i"))
     expect(init(first,"start"),"i")
     expect(init(flag,"definition"),False)
     col=("operator[]","lines","n")
+    gate,probe=strip(init(destination,"target"))["inner"]
+    expect(gate,(">","start","0"))
+    name,edge,link,ref=strip(probe)["inner"]
+    expect(name,"targetContinuation")
+    expect(edge,(("operator[]","this.rows",("-","start","1")),"lineBreak"))
+    for node in (link,ref):
+        expect(strip(node)["inner"][0],(("operator[]","lines",("-","start","1")),"contains"))
     condition, mark=batch["inner"][-1]["inner"]
-    expect(condition,("hiddenDefinition",(("operator[]","this.rows","n"),"ink"),
-                      ((((col,"trimmed"),),"isEmpty"),),("||","definition","target")))
+    expect(condition,("||",(("operator[]","this.rows","n"),"opaqueBreak"),("hiddenDefinition",(("operator[]","this.rows","n"),"ink"),
+                      ((((col,"trimmed"),),"isEmpty"),),("||","definition","target"))))
     expect(mark,("result.setBit","n"))
     expect(target["inner"][1],("result.setBit",("-","start","1")))
     # A parsed definition must leave the preparation loop before the
@@ -154,7 +185,8 @@ def check_definitions(m, transform):
 
 
 def check_shield(m):
-    refs,copy,cells,_,bytes_,_,unit,loop,result=m["shield"]
+    refs,copy,cells,_,bytes_,scan,unit,loop,result=m["shield"]
+    checked(list(map(expr,strip(init(scan,"scan"))["inner"]))==["raw",True],"capture projected bytes")
     checked(literals(refs)==['u"]:"','u"]("'],"inspect reference definitions and link targets")
     expect(cells["inner"][1]["inner"][0]["inner"][-1],("collect","source"))
     expect(cells["inner"][-1],("fill_n",("+",("syntax.begin",),"cell.start"),("cell.spelling.size",),"120"))
@@ -169,7 +201,7 @@ def check_shield(m):
     expect(init(byte,"ch")["inner"][0],("operator[]","raw","pos"))
     expect(more["inner"][0],("==",("&","ch","192"),"128"))
     checked(more["inner"][1]["kind"]=="ContinueStmt","skip UTF-8 continuation byte")
-    expect(patch["inner"][0],("&&",("||",("||",("==","ch","60"),("==","ch","36")),("==","ch","92")),
+    expect(patch["inner"][0],("&&",("hiddenMarker","ch"),
             ("scan.literalBytes.testBit","pos")))
     expect(patch["inner"][1],("operator=",("operator[]","syntax","unit"),"120"))
     expect(bump,("+=","unit",("if",(">=","ch","240"),"2","1")))
@@ -236,9 +268,8 @@ Definition prepareRow (protected:bool) (original decorated:Text) :=
   if protected then original else decorated.
 Definition mathToken c:=orb (Nat.eqb c 36) (Nat.eqb c 92).
 Definition syntaxUnit (literal html:bool) (c:nat) :=
-  if andb literal (orb (Nat.eqb c 60) (mathToken c)) then 120
+  if andb literal (hiddenMarker c) then 120
   else if andb html (mathToken c) then 120 else c.
-Definition claimed (code nested:bool) := orb (negb code) (negb nested).
 Definition exposed first pos count slash :=
   (pos-(if andb (Nat.ltb first pos) slash then 1 else 0), pos+count).
 Definition byteStep (continuation:bool) (ch:nat) :=

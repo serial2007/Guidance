@@ -106,7 +106,7 @@ def invocation(b):
         ("source.size",))),("*","shield"),("shield","source"))))
     check, body = b[-3]["inner"]
     expect(check,("<","i",("source.size",)))
-    (span, copy, original, bound, unit, following, lead, destination, code, plain, dollar, display, width, start,
+    (span, copy, original, bound, unit, following, lead, plain, dollar, display, width, start,
      close, _, content, empty, _, stop, issue, _, _) = body["inner"]
     expect(init(span,"span"),("scopes.at","i",("construct","int",("source.size",))))
     expect(copy["inner"][0],"span.opaque")
@@ -118,16 +118,13 @@ def invocation(b):
     expect(init(bound,"text"),((("construct","QStringView","syntax"),"first"),"span.stop"))
     peeks(unit,following)
     expect(init(lead,"lead"),("leading","unit","next",("openMath","unit","next")))
-    expect(destination["inner"][0],("==","lead","DestinationStart"))
-    end,accept=destination["inner"][1]["inner"]
-    expect(init(end,"end"),("close","raw",("+","i","1"),"Target"))
-    expect(accept["inner"][0],(">=","end","0"))
-    emit,skip,resume=accept["inner"][1]["inner"]
-    expect(emit,("operator+=","out",("raw.sliced","i",("-",("+","end","1"),"i"))))
-    expect(skip,("=","i",("+","end","1")))
-    checked(resume["kind"]=="ContinueStmt","target owns its closer")
-    expect(code["inner"][0],("==","lead","CodeStart"))
     expect(plain["inner"][0],("!=","lead","MathStart"))
+    advance,copy,move,skip=plain["inner"][1]["inner"]
+    expect(init(advance,"width"),("if",("&&",("quotesNext","unit","next"),
+           ("<",("+","i","1"),("text.size",))),"2","1"))
+    expect(copy,("operator+=","out",("raw.sliced","i","width")))
+    expect(move,("+=","i","width"))
+    checked(skip["kind"]=="ContinueStmt","only visible escapes may skip another unit")
     expect(init(dollar,"dollar"),("==","unit","36"))
     expect(init(display,"display"),("displayMath","unit","next"))
     expect(init(width,"width"),("construct","int",("mathWidth","dollar","display")))
@@ -312,6 +309,9 @@ def extract_math_scope():
 program = """From Corelib Require Import Lists.ListDef.
 Require Import EditRender MathKernel ScopeProgram.
 Definition peek (s:Text) := match s with []=>0 | x::_=>x end.
+(* Non-formula branch of maskMarkdown, bounded by the current scope. *)
+Definition plainStep (unit next:nat) (more:bool) :=
+  if andb (quotesNext unit next) more then 2 else 1.
 Definition bump (n:nat) (x:option nat) := match x with None=>None|Some k=>Some (n+k) end.
 Fixpoint closeAt (d m:bool) (s:Text) : option nat :=
   match s with

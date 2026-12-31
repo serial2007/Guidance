@@ -84,7 +84,7 @@ class InlineRows final {
     bool fault = false;
     bool ink = false;
     bool opaqueBreak = false;
-    bool soft = false;
+    bool soft = false, lineBreak = false;
     bool glyph = false;
     void literal(QByteArrayView part) {
       if (part.contains('$') || part.contains('`') || part.contains("](") || part.contains("![")) {
@@ -174,7 +174,10 @@ class InlineRows final {
   }
   void text(MD_TEXTTYPE type, const char *p, MD_SIZE count) {
     if (type == MD_TEXT_BR || type == MD_TEXT_SOFTBR) {
-      if (type==MD_TEXT_SOFTBR && previous>=0) rows[previous].soft=true;
+      if (previous>=0) {
+        rows[previous].lineBreak=true;
+        if (type==MD_TEXT_SOFTBR) rows[previous].soft=true;
+      }
       emitted = true;
       opaqueAtBreak = depth>0;
       return;
@@ -204,7 +207,7 @@ class InlineRows final {
       outerList.last=row;
     }
     include({row,row});
-    if ((type != MD_TEXT_CODE || !depth) && !literalBytes.isEmpty()) {
+    if (InlineKernel::claimed(type==MD_TEXT_CODE,depth>0) && !literalBytes.isEmpty()) {
       // Unclaimed source bytes belong to hidden syntax (including
       // escaped or multiline link attributes stored outside this buffer).
       // An escaped marker is delivered without the preceding slash.
@@ -293,11 +296,12 @@ public:
         definition |= lines[i].contains(u"]:");
         ++i;
       }
-      // A reported soft break proves the preceding link already ended.
+      // An explicit hard or soft break cannot be swallowed by a target.
       // A visible object can have no text callback (e.g. empty alt text).
-      const bool target=start>0 && !rows[start-1].soft && (lines[start-1].contains(u"](") || lines[start-1].contains(u"]["));
+      const bool target=start>0 && InlineKernel::targetContinuation(
+          rows[start-1].lineBreak,lines[start-1].contains(u"]("),lines[start-1].contains(u"]["));
       for (auto n=start;n<i;++n)
-        if (InlineKernel::hiddenDefinition(rows[n].ink,lines[n].trimmed().isEmpty(),definition||target))
+        if (rows[n].opaqueBreak || InlineKernel::hiddenDefinition(rows[n].ink,lines[n].trimmed().isEmpty(),definition||target))
           result.setBit(n);
       if (target) result.setBit(start-1);
     }
@@ -319,7 +323,7 @@ public:
     for (qsizetype pos=0;pos<raw.size();++pos) {
       const auto ch=static_cast<unsigned char>(raw[pos]);
       if ((ch&0xc0)==0x80) continue;
-      if ((ch=='<' || ch=='$' || ch=='\\') && scan.literalBytes.testBit(pos))
+      if (InlineKernel::hiddenMarker(ch) && scan.literalBytes.testBit(pos))
         syntax[unit]=u'x';
       unit+=ch>=0xf0 ? 2 : 1;
     }

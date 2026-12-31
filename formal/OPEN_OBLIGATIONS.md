@@ -17,7 +17,7 @@
 4. **输入与粘贴**。[WritingPage](../src/editor/writingpage.h) 的 IME 替换范围、取消、拖放及 HTML 富文本转换要保持意图和载荷。见 [IMEFrame](IMEFrame.v) 与 [PasteInput](PasteInput.v)。
 5. **定位与授权**。[documentCursorMap](../src/editor/editor.h) 的差异对齐及 [gapAt](../src/document/sourceformat.cpp) 的树更新须正确区分重复文字、隐藏标记、对象序号和表格边界。见 [QtOwnership](QtOwnership.v)。
 6. **未改动块与恢复**。[resolve](../src/editor/editedblocks.h)、sameOwner、replaysOwner 要证明现场重导出完整保留本次改动，旧候选和新观察同时错位时仍不会覆盖其他块。见 [RecoveryPublication](RecoveryPublication.v)。
-7. **定界符竞争**。需把 [SourcePriority](SourcePriority.v) 的分派和 [DelimiterTrace](DelimiterTrace.v) 的定位接到实际 MD4C 事件、转义、引用定义、跨行遮蔽和接缝重分词。
+7. **定界符竞争**（1:2027-27 进展）。[fresh_seam](DelimiterCompetition.v) 将编辑后重新取得的 MD4C 文本事件、引用定义候选和同宽遮蔽串接入 [actual_priority](SourcePriority.v) 与 [index_correct](DelimiterTrace.v)。在启用回调遮蔽的路径中，公式开头必须有可见字节事件作证。每个投影词元都能定位到原文切片，切片替换可逆。转义奇偶、跨行遮蔽和引用边界另见同文件的局部定理。[公式扫描](../src/document/formulasource.h) 消费遮蔽结果，不再凭裸标点越过后文。[错误行替换及标签折行](../src/document/markdownreader.cpp) 会重新计算遮蔽。仍需独立验证 MD4C 事件生产、UTF-8 字节和 UTF-16 位置映射、HTML 遮蔽与快速路径。完整词法流属于模型，不能据此断言 MD4C 与模型对任意输入给出相同语义。
 8. **普通段落、标题和列表**。[BlockWriter](../src/document/markdownblocks.h) 与 [ContainerScope](ContainerScope.v) 之间的缩进、行首字面标记、软硬换行、引用和空段组合需要往返证明。
 9. **强调、链接、注音和 CSS**。[编码器](../src/document/markdownwriter.cpp) 的嵌套样式、可读简写、实体及 HTML 需整串反解。见 [AnchorGuard](AnchorGuard.v) 和 [HtmlBoundary](HtmlBoundary.v)。
 10. **代码**。行内代码、代码块及表格内代码仍需对带样式、跨容器和删除接缝证明实际切口与词法边界一致。见 [CodeIndex](CodeIndex.v) 和 [CodeField](CodeField.v)。

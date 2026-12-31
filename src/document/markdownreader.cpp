@@ -1026,17 +1026,17 @@ void SourceLines::protect(QString &source,QString *syntax) {
     while (error<ranges.size() && ranges[error].end<at) ++error;
     if (error<ranges.size() && ranges[error].first<=at) continue;
     source[at]=u' ';
-    if (syntax) (*syntax)[at]=u' ';
   }
-  if (ranges.isEmpty()) return;
+  if (ranges.isEmpty()) {
+    if (syntax && !tagBreaks.isEmpty()) *syntax=InlineRows::shield(source);
+    return;
+  }
   marker = QChar(0xe005);
   while (source.contains(marker)) marker += QChar(0xe006);
-  QString masked, shadow;
+  QString masked;
   int copied = 0;
   for (const auto range : ranges) {
     masked += QStringView(source).sliced(copied,range.first-copied);
-    if (syntax) shadow += QStringView(*syntax).sliced(copied,range.first-copied);
-    const auto point=masked.size();
     // A bare token could become a continuation of the preceding list,
     // a table cell, or the title above a setext marker. Separate parser
     // blocks only; remember the author's single LF on both sides.
@@ -1051,15 +1051,13 @@ void SourceLines::protect(QString &source,QString *syntax) {
       masked += u'|' + marker + QString(range.rowColumns,u'|');
     } else masked += marker;
     if (after) masked += u'\n';
-    if (syntax) shadow+=QStringView(masked).sliced(point);
     rows.append({source.mid(range.first,range.end-range.first), before, after, range.rowColumns});
     copied = range.end;
   }
   masked += QStringView(source).sliced(copied);
-  if (syntax) {
-    shadow+=QStringView(*syntax).sliced(copied);
-    *syntax=std::move(shadow);
-  }
+  // A repaired seam can change a distant reference or a multiline
+  // span. Old byte ownership cannot be spliced onto the new input.
+  if (syntax) *syntax=InlineRows::shield(masked);
   source = std::move(masked);
 }
 

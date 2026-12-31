@@ -44,6 +44,15 @@ constexpr bool unfinishedLabel(Size brackets, bool fault) {
 }
 // Synthetic paragraph breaks must never become bytes of a URL, an
 // image label, a code span or an invisible reference definition.
+constexpr bool claimed(bool code, bool nested) {
+  return !code || !nested;
+}
+constexpr bool targetContinuation(bool lineBreak, bool destination, bool reference) {
+  return !lineBreak && (destination || reference);
+}
+constexpr bool hiddenMarker(Size ch) {
+  return ch==60ULL || ch==96ULL || ch==36ULL || ch==92ULL;
+}
 constexpr bool hiddenDefinition(bool visible, bool blank, bool definition) {
   return !visible && !blank && definition;
 }

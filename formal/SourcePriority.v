@@ -59,3 +59,28 @@ Print Assumptions winning_prefix.
 Print Assumptions code_is_an_island.
 Print Assumptions native_probe_connection.
 Print Assumptions picture_delivery.
+
+(* The caller does not have to supply a successful prefix decomposition.
+   Recover one from the ordered dispatch, including its catch-all. *)
+Definition earliest (c next:nat) (winner:Lead) :=
+ exists before after,priority=before++winner::after /\
+   any (fun h=>admits h c next) before=false /\ admits winner c next=true.
+Lemma choose_witness xs c next :
+ let order:=xs++[PlainUnit] in
+ exists before after,order=before++choose order c next::after /\
+   any (fun h=>admits h c next) before=false /\ admits (choose order c next) c next=true.
+Proof.
+ induction xs as [|x xs IH];cbn zeta.
+ - exists [],[]. repeat split.
+ - cbn [app choose]. destruct (admits x c next) eqn:A.
+   + exists [],(xs++[PlainUnit]). repeat split;assumption.
+   + destruct IH as [l [r [E [F G]]]]. exists (x::l),r.
+     split;[cbn [app];f_equal;exact E|]. cbn [any]. now rewrite A,F.
+Qed.
+Theorem actual_priority c tail : earliest c (peek tail) (lexicalStart c tail).
+Proof.
+ unfold lexicalStart. rewrite first_applicable.
+ exact (choose_witness (LineStart::HtmlStart::CodeStart::ImageStart::LabelStart::
+          DestinationStart::MathStart::EscapeStart::EmphasisStart::FieldEdge::[]) c (peek tail)).
+Qed.
+Print Assumptions actual_priority.
