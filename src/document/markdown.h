@@ -883,13 +883,7 @@ inline Qt::Alignment displayAlignment(const QTextBlockFormat &f) {
     return Qt::AlignHCenter;
   return logical.alignment();
 }
-inline QString formulaText(const QTextCharFormat &format, const QTextBlock &block, bool inCell = false) {
-  const auto source = format.stringProperty(FormulaMeta::Source);
-  if (!format.boolProperty(FormulaMeta::Display))
-    return "$" + source + "$";
-  return inCell || QTextCursor(block).currentTable() || !standaloneFormula(block)
-             ? "$$" + source + "$$" : "$$\n" + source + "\n$$";
-}
+QString formulaText(const QTextCharFormat &format, const QTextBlock &block, bool inCell = false);
 inline bool horizontalRule(const QTextBlock &b) {
   return b.isValid() && b.blockFormat().hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth);
 }
@@ -1498,7 +1492,7 @@ private:
     qsizetype through = 0;
     int columns = 0;
   };
-  static QList<Range> damaged(const QString &source,QString *syntax,QList<int> *tagBreaks);
+  static QList<Range> damaged(const QString &source,QString *syntax,QList<int> *tagBreaks, QList<Range> *formulas);
   static QString shieldBlocks(QString &input, QVector<Unit> &lines);
   static QList<Range> resolve(QVector<Unit> &lines, const QList<InlineSpan> &spans);
 
@@ -1511,7 +1505,11 @@ public:
     return result;
   }
   static QList<Range> damaged(const QString &source, QString *syntax=nullptr) {
-    return damaged(source,syntax,nullptr);
+    return damaged(source,syntax,nullptr,nullptr);
+  }
+  static QList<Range> mapped(const QString &source, QList<Range> &formulas) {
+    formulas.clear();
+    return damaged(source,nullptr,nullptr,&formulas);
   }
   void protect(QString &source, QString *syntax=nullptr);
   void restore(QTextDocument *doc) const;

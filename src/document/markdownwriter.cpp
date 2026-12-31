@@ -1,9 +1,36 @@
 #include "document/markdown.h"
+#include "document/formulasource.h"
 #include "document/markupkernel.h"
 #include "document/markdownblocks.h"
 #include "document/markdowntable.h"
 
 namespace Markdown {
+QString formulaText(const QTextCharFormat &format, const QTextBlock &block, bool inCell) {
+  const auto source=format.stringProperty(FormulaMeta::Source);
+  const bool display=format.boolProperty(FormulaMeta::Display);
+  const bool separate=display && !inCell && !QTextCursor(block).currentTable() && standaloneFormula(block);
+  const auto payload=separate ? u'\n'+source+u'\n' : source;
+  // A payload imported between slash delimiters may contain literal
+  // dollars. Choose a spelling whose FIRST closer is the authored end.
+  const auto fence=display ? QStringLiteral("$$") : QStringLiteral("$");
+  const auto dollars=fence+payload+fence;
+  if ((display || !payload.startsWith(u'$')) &&
+      Formula::MathScope::close(dollars,int(fence.size()),true,display)==fence.size()+payload.size())
+    return dollars;
+  const auto alternate=display ? QStringLiteral("\\[")+payload+QStringLiteral("\\]")
+                               : QStringLiteral("\\(")+payload+QStringLiteral("\\)");
+  if (Formula::MathScope::close(alternate,2,false,display)==2+payload.size()) return alternate;
+  // Padding is trimmed by the reader. A trailing backslash may quote
+  // that space without quoting a unit of the closer.
+  const auto padded=fence+u' '+payload+u' '+fence;
+  if (Formula::MathScope::close(padded,int(fence.size()),true,display)==fence.size()+payload.size()+2)
+    return padded;
+  const auto spaced=display ? QStringLiteral("\\[ ")+payload+QStringLiteral(" \\]")
+                            : QStringLiteral("\\( ")+payload+QStringLiteral(" \\)");
+  if (Formula::MathScope::close(spaced,2,false,display)==4+payload.size()) return spaced;
+  return dollars;
+}
+
 namespace {
 // Only logical markup creates boundaries. In particular, changing the
 // display font within a word cannot restart a paragraph or a link.

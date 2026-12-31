@@ -193,7 +193,7 @@ def check_rows(m):
     expect(forget,("=","through","0"))
     expect(reset,("=","fault",False))
     p=m["protect"]
-    expect(init(p[1],"ranges"),("damaged","source","syntax",("&","tagBreaks")))
+    expect(init(p[1],"ranges"),("damaged","source","syntax",("&","tagBreaks"),"nullptr"))
     expect(init(p[2],"error"),"0")
     loop=p[3]["inner"]
     expect(loop[1]["inner"][0]["inner"][-1],("as_const","tagBreaks"))
@@ -299,7 +299,7 @@ def extract_scopes():
     check_sheet(methods("document/cssbalance.h","Markdown::StyleBoundary",{"close":1}),
                 attached["inner"][-1]["inner"])
     check_rows(methods("document/markdownreader.cpp","Markdown::SourceLines",
-                       {"damaged":3,"resolve":2,"protect":2,"restore":1,"shieldBlocks":2}))
+                       {"damaged":4,"resolve":2,"protect":2,"restore":1,"shieldBlocks":2}))
     check_coordinates({**methods("editor/editor.h","Editor",{"writeCellRange":3}),
                        **methods("editor/bodyowners.h","Logical::BodyOwners",{"cell":4})})
     css=editor_declaration("../document/cssbalance.h","Markdown::closedCss","FunctionDecl","closedCss")
@@ -345,7 +345,9 @@ def check_tags(b):
     entry=expr(children["inner"][-1])
     checked(entry[0]=="units.append" and entry[1][:6]==("fields",("+",("+","row.first","a"),"p"),
             ("+",("+","row.first","a"),"q"),False,False,True),"paragraph extent")
-    math=b[17]["inner"][-1]["inner"]
+    emit,*math=b[17]["inner"][-1]["inner"]
+    expect(emit["inner"][0],"formulas")
+    expect(emit["inner"][1],("formulas.append",("fields","item.start","item.end","fieldDefault","fieldDefault")))
     expect(math[3]["inner"][0],("<","first","rowIndex"))
     expect(math[3]["inner"][1],("spans.append",("fields","first","rowIndex")))
     scan=b[25]["inner"][-1]["inner"]

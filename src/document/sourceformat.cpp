@@ -39,6 +39,7 @@ void References::bind(const QString &source, QStringView body, bool hasRepair, c
   const auto before=std::exchange(joined,{});
   const auto empty=std::exchange(silent,{});
   definitions.clear();
+  displayStops.clear();
   // Continuations and zero-glyph owners occur in every syntax family.
   // Only a literal, unmodified projection can skip the ownership pass.
   if (!hasRepair && QStringView(source)==body) return;
@@ -46,10 +47,23 @@ void References::bind(const QString &source, QStringView body, bool hasRepair, c
   // may read a following declaration as ordinary continuation text.
   // Keep physical positions in the original coordinate space.
   QString input=source;
-  if (hasRepair) {
-    for (const auto range : Markdown::SourceLines::damaged(source)) {
-      if (range.cell) continue;
-      std::fill_n(input.begin()+range.first,range.end-range.first,u' ');
+  if (hasRepair || (source.contains(u'\n') && (source.contains(u"$$") || source.contains(u"\\[")))) {
+    QList<Markdown::SourceLines::Range> formulas;
+    const auto literals=Markdown::SourceLines::mapped(source,formulas);
+    if (hasRepair) {
+      for (const auto range : literals) {
+        if (range.cell) continue;
+        std::fill_n(input.begin()+range.first,range.end-range.first,u' ');
+      }
+    }
+    // A covered LF is owned by the complete display, including any
+    // quoted would-be closer. Never infer a stop from a later row.
+    qsizetype row=0;
+    for (const auto &f : std::as_const(formulas)) {
+      while (row<literals.size() && literals.at(row).end<=f.first) ++row;
+      if (row<literals.size() && literals.at(row).first<f.end) continue;
+      const auto lf=QStringView(source).sliced(f.first,f.end-f.first).indexOf(u'\n');
+      if (lf>=0) displayStops.insert(f.first+int(lf),f.end);
     }
   }
   const auto bytes=input.toUtf8();

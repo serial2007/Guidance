@@ -1,6 +1,7 @@
 #pragma once
 #include "document/fenceboundary.h"
 #include "document/mathkernel.h"
+#include "document/location.h"
 #include "document/inlinescope.h"
 #include "document/scopekernel.h"
 #include "document/sourceformat.h"
@@ -130,15 +131,10 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
     const auto lead=InlineKernel::leading(unit,next,MathKernel::openMath(unit,next));
     // A quoted parenthesis in a URL is not a formula delimiter.
     if (lead==InlineKernel::Lead::DestinationStart) {
-      int j=i+2,depth=1;
-      for (;j<text.size() && depth && text.at(j)!=u'\n';++j) {
-        if (text.at(j)==u'\\' && j+1<text.size() && text.at(j+1)!=u'\n') ++j;
-        else if (text.at(j)==u'(') ++depth;
-        else if (text.at(j)==u')') --depth;
-      }
-      if (!depth) {
-        out+=raw.sliced(i,j-i);
-        i=j;
+      const int end=SourceFormat::Location::close(raw,i+1,SourceFormat::Location::Syntax::Target);
+      if (end>=0) {
+        out+=raw.sliced(i,end+1-i);
+        i=end+1;
         continue;
       }
     }

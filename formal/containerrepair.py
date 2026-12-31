@@ -228,7 +228,7 @@ def extract_container_repair():
            **methods("editor/blocksummary.h","Logical::BlockSummary",{"adjacentLiteral":3})})
     history({**methods("editor/undohistory.h","UndoHistory",{"foldProjection":4,"step":2}),
              **methods("editor/undohistory.h","UndoHistory::State",{"capture":7})})
-    m=methods("document/markdownreader.cpp","Markdown::SourceLines",{"damaged":3})
+    m=methods("document/markdownreader.cpp","Markdown::SourceLines",{"damaged":4})
     extract_matching(m["damaged"])
     return """From Corelib Require Import Lists.ListDef.
 Require Import EditRender Rendering FenceProgram FenceLexer ContainerProgram ScopeNative.

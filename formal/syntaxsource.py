@@ -78,7 +78,7 @@ def vocabulary(nodes):
 def extract_vocabulary():
     from pathlib import Path
     src="document/markdownreader.cpp"
-    m=methods(src,"Markdown::SourceLines",{"damaged":3,"shieldBlocks":2})
+    m=methods(src,"Markdown::SourceLines",{"damaged":4,"shieldBlocks":2})
     m.update(methods(src,"Markdown::(anonymous namespace)::Reader",{"inlineHtml":1,"open":2,"enter":2}))
     node=editor_declaration("../document/sourceformat.cpp","SourceFormat::(anonymous namespace)::separator",
                             "FunctionDecl","separator",definition=True)

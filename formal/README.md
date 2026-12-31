@@ -10,6 +10,21 @@
 python3 -B formal/check.py
 ```
 
+### 定界符如何定位
+
+这里有三个独立的证明义务。扫描器必须从输入判定定界符是否存在和出现在哪个位置。光标映射必须把第几次出现与该次出现的完整原文区间关联起来。写回必须使用这个区间，并且在原文改变后按新上下文重新判定配对。仅凭两次渲染相同或替换未越界，推不出这三条性质。
+
+| 路径 | 已核验的性质 | 边界 |
+| --- | --- | --- |
+| [DelimiterLocation.v](DelimiterLocation.v) | `paired`、`no_invented_pair`、`unique_pair` 对方括号标签、圆括号目标和尖括号标签证明匹配的充要条件、缺失和唯一性。转义、引号和嵌套深度参与决策。 | [location.py](location.py) 从 Clang 提取 [Location::close](../src/document/location.h) 的循环，单步来自 [locationkernel.h](../src/document/locationkernel.h)。外层给出候选位置和可读范围。空白分类按模型的 `white` 解读。 |
+| [FormulaLocation.v](FormulaLocation.v) | `source_exact` 从当前位置的 UTF-16 串判定四类公式的起始符、非空白载荷、首个合法结束符和完整宽度。`source_to_write` 对已识别的原始载荷接到写回、任意后缀和完整区间。`writer_domain` 给出写入器成功选定定界符的充要条件。 | [MathScope.v](MathScope.v) 的搜索以遮蔽后的可读区间为输入。写回定理对候选载荷本身成立，尚未覆盖 Qt 载荷经过裁白、替换及周围语法遮蔽的所有变化。若两族定界符加上可选填充都无法容纳载荷，现有兜底仍可能产生歧义。 |
+| [DelimiterFamilies.v](DelimiterFamilies.v) | `tick_position` 鉴定同宽反引号串和下一个段内配对。`exact_discharge` 证明强调、下划线、删除线连续标记完整出栈的条件。`nested_tags` 对任意深度的同名、异名标签森林证明配对顺序和行号。 | 反引号以已分好的最长串为输入。强调使用 [SourceLayers.v](SourceLayers.v) 的栈，标签森林以已经分类的有序事件为输入。 |
+| [RawLocations.v](RawLocations.v) | `raw_location`、`literal_location`、`sheet_location`、`sheet_spelling` 证明词法模型中的完整结束串、竞争起点和 CSS 状态下的首个有效结束位置。 | 不包含 Qt 正则表达式引擎的实现。 |
+| [DelimiterRows.v](DelimiterRows.v) | `display_binding` 证明公式内第一个换行对应整个公式的结束位置，以及下一次物理断行。`pipe_or_end` 从原始分栏结果反推首个未转义竖线或字段终点。 | 只覆盖原始分栏。表头列数与复杂字段的选择另见 [MathScope.v](MathScope.v)。代码围栏的原始行、首个合法闭合行见 [FenceLexer.v](FenceLexer.v) 和 [SourceRows.v](SourceRows.v)。 |
+| [DelimiterCuts.v](DelimiterCuts.v) 和 [DelimiterTrace.v](DelimiterTrace.v) | `image_edges` 把图片前缀、标签和链接目标合成一个区间。`every_token`、`index_correct` 和 `after_requests` 对每次出现证明切片、替换和逆操作。重复文本、相同的对象占位符不需要唯一。`copy_occurrence` 证明有序区间平移保留原对象。 | 使用原文词法流及保留哪些条目的谓词。`after_requests` 对源码操作序列产生的新字符串重建索引。尚未证明每次实际 Qt 通知、差异对齐和稀疏光标映射都构造了这一索引。 |
+
+源码接线检查只限定提取对象。运行时的 MD4C 事件、字节到 UTF-16 的全部转换、先后遮蔽的等价性、引用式图片、跨行混合标记及编辑后重新分段仍需逐函数精化。原文两翼保持相同也不能推出接缝处的 Markdown 含义不变。
+
 ### 主入口 · 从字符串到所有格式的稳定显示
 
 主定理是 [EditClosure.v](EditClosure.v) 的 `local_equals_reopened`。它对同一个任意字符串同时处理单行和多行格式，包含表格、围栏、公式、CSS、链接、注音、图片和损坏行。不同格式没有分开假设，也不要求调用者事先指出文本中的范围。每一步可改变视图配置。结论包含实际提交的模型文档、重读字符串、结构与整帧相等，以及每个区间的逐位置样式和粗体按钮状态与独立遍历一致。

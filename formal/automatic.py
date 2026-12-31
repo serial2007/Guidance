@@ -12,6 +12,21 @@ else:
 
 
 def escape_pair(m):
+    body=m["buildMarkdownCursorMap"]
+    expect(init(body[4],"literalRows"),("mapped","md","formulas"))
+    expect(init(body[5],"mathIndex"),"0")
+    skip,match=body[-2]["inner"][-1]["inner"][5:7]
+    item=("formulas.at","mathIndex")
+    for node,op in ((skip,"<"),(match,"==")):
+        expect(node["inner"][0],("&&",("<","mathIndex",("formulas.size",)),(op,(item,"first"),"i")))
+    expect(skip["inner"][1],("++","mathIndex"))
+    past,add,advance,jump,resume=match["inner"][1]["inner"]
+    expect(init(past,"past"),(item,"end"))
+    expect(add,("out.appendObject","i","past"))
+    expect(advance,("++","mathIndex"))
+    expect(jump,("=","i","past"))
+    checked(skip["kind"]=="WhileStmt" and match["kind"]=="IfStmt" and
+            resume["kind"]=="ContinueStmt","consume full formula once")
     # The writer's contextual choice is the arbitrary boolean in spell.
     # Read both the protected branch and its unconditional output glyph.
     writer = editor_declaration("../document/markdownwriter.cpp",

@@ -252,16 +252,13 @@ private:
       boundary.consume(delimiter);
       if (previous != delimiter) continue;
       if (!delimiter && !display && silent) continue;
-      if (!delimiter && display) {
-        const auto text = line.trimmed();
-        const auto close = text.startsWith(u"$$") ? QStringView(u"$$") : QStringView(u"\\]");
-        if (text.indexOf(close, 2) < 0) {
-          const int last = int(raw.indexOf(close, x));
-          if (last >= 0) {
-            const auto lf = raw.indexOf(u'\n', last+2);
-            left->last = int(lf < 0 ? raw.size() : lf);
-            x = left->last+1;
-          }
+      if (!delimiter) {
+        while (left->last<raw.size()) {
+          const int past=references.displayEnd(left->last);
+          if (past<=left->last || past>raw.size()) break;
+          const int lf=int(raw.indexOf(u'\n',past));
+          left->last=lf<0 ? int(raw.size()) : lf;
+          x=left->last+1;
         }
       }
       const auto right = next(body, y);

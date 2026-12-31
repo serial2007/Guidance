@@ -31,6 +31,7 @@ if __package__:
     from .fencedinput import extract_fence_writer
     from .syntaxsource import extract_entities, extract_vocabulary
     from .mathscope import extract_math_scope
+    from .location import extract_location, extract_writer
     from .containerscope import extract_container_scope
     from .inlinescope import extract_inline_scope
     from .gridcommand import extract_grid_command
@@ -97,6 +98,7 @@ else:
     from fencedinput import extract_fence_writer
     from syntaxsource import extract_entities, extract_vocabulary
     from mathscope import extract_math_scope
+    from location import extract_location, extract_writer
     from containerscope import extract_container_scope
     from inlinescope import extract_inline_scope
     from gridcommand import extract_grid_command
@@ -347,6 +349,9 @@ def main():
             "BlockExitProgram": extract_exit,
             "ContainerProgram": extract_container_scope,
             "InlineProgram": lambda: extract_inline_scope(translate_header),
+            "LocationProgram": lambda: translate_header(KERNEL.with_name("locationkernel.h"), "LocationKernel"),
+            "LocationLoop": extract_location,
+            "FormulaWriterProgram": extract_writer,
             "MathKernel": lambda: translate_header(KERNEL.with_name("mathkernel.h"), "MathKernel"),
             "MathProgram": extract_math_scope,
             "TypingProgram": lambda: translate_header(KERNEL.with_name("typingkernel.h"), "TypingKernel"),

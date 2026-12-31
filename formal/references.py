@@ -30,7 +30,7 @@ def certifier(body):
 
 
 def index(m):
-    (clear,gaps,before,emptySet,empty,guard,copy,mask,data,seen,rows,continuations,
+    (clear,gaps,before,emptySet,empty,clearStops,guard,copy,scope,data,seen,rows,continuations,
      at,rank,lists,pos,loop,origin,edges,scratch,reset,groups,rebase)=m["bind"]
     expect(clear,("this.past.clear",))
     expect(gaps,("this.gaps.clear",))
@@ -47,9 +47,28 @@ def index(m):
     expect(guard["inner"][0],("&&",("!","hasRepair"),("operator==",("construct","QStringView","source"),"body")))
     returned(guard["inner"][1],None)
     expect(init(copy,"input"),"source")
+    expect(clearStops,("this.displayStops.clear",))
+    returned(unique(m["displayEnd"]),("this.displayStops.value","lf","lf"))
+    condition,collect=scope["inner"]
+    checked(condition["opcode"]=="||","inspect display spans even without a literal row")
+    expect(condition["inner"][0],"hasRepair")
+    _,literals,mask,row_rank,displays=collect["inner"]
+    expect(init(literals,"literals"),("mapped","source","formulas"))
+    expect(init(row_rank,"row"),"0")
+    expect(displays["inner"][1]["inner"][0]["inner"][-1],("as_const","formulas"))
+    skip,overlap,lf,record=displays["inner"][-1]["inner"]
+    valid=("<","row",("literals.size",))
+    expect(skip["inner"][0],("&&",valid,("<=",(("literals.at","row"),"end"),"f.first")))
+    expect(skip["inner"][1],("++","row"))
+    expect(overlap["inner"][0],("&&",valid,("<",(("literals.at","row"),"first"),"f.end")))
+    checked(overlap["inner"][1]["kind"]=="ContinueStmt","literal formula")
+    owned=((("construct","QStringView","source"),"sliced"),"f.first",("-","f.end","f.first"))
+    expect(init(lf,"lf"),((owned,"indexOf"),"10","default","default"))
+    expect(record["inner"][0],(">=","lf","0"))
+    expect(record["inner"][1],("this.displayStops.insert",("+","f.first",("construct","int","lf")),"f.end"))
     expect(mask["inner"][0],"hasRepair")
     scan=unique(mask["inner"][1]["inner"])
-    expect(scan["inner"][1]["inner"][0]["inner"][-1],("damaged","source","default"))
+    expect(scan["inner"][1]["inner"][0]["inner"][-1],"literals")
     cell,fill=scan["inner"][-1]["inner"]
     expect(cell["inner"][0],"range.cell")
     checked(cell["inner"][1]["kind"]=="ContinueStmt","preserve table frame")
@@ -261,6 +280,18 @@ def owner(m):
     checked(rows[9]["inner"][1]["kind"]=="ContinueStmt","invisible markup consumed a body row")
     expect(init(rows[-4],"right"),("operator()","next","body","y","default"))
     expect(rows[-1],pair)
+    gate,carry=rows[10]["inner"]
+    expect(gate,("!","delimiter"))
+    bound,advance=unique(carry["inner"])["inner"]
+    last=arrow("left","last")
+    expect(bound,("<",last,("raw.size",)))
+    past,check,lf,extend,move=advance["inner"]
+    expect(init(past,"past"),("this.references.displayEnd",last))
+    expect(check["inner"][0],("||",("<=","past",last),(">","past",("raw.size",))))
+    checked(check["inner"][1]["kind"]=="BreakStmt","bounded display")
+    expect(init(lf,"lf"),("construct","int",("raw.indexOf","10","past","default")))
+    expect(extend,("=",last,("if",("<","lf","0"),("construct","int",("raw.size",)),"lf")))
+    expect(move,("=","x",("+",last,"1")))
     handle,body=rows[-2]["inner"]
     boundary=arrow("left","last")
     expect(handle,("&&",("&&",("!","delimiter"),("!","display")),
@@ -303,7 +334,7 @@ def extract_references():
                               "FunctionDecl","definitionsOnly",definition=True)
     certifier(reader["inner"][-1]["inner"])
     index(methods("document/sourceformat.cpp","SourceFormat::References",
-                  {"bind":4,"skip":1,"contextual":1,"continuation":1,"hasPayload":1,"adjacent":2}))
+                  {"bind":4,"skip":1,"contextual":1,"continuation":1,"displayEnd":1,"hasPayload":1,"adjacent":2}))
     owner(methods("editor/bodyowners.h","Logical::BodyOwners",
                   {"bindLines":5,"hides":1,"contextual":1,"bind":5,"adjacent":2}))
     closed=editor_declaration("undohistory.h","EditHistory::closedRun","FunctionDecl","closedRun",definition=True)

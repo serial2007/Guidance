@@ -1,5 +1,6 @@
 #pragma once
 #include "document/editkernel.h"
+#include "document/locationkernel.h"
 #include <QHash>
 #include <QSet>
 #include <QStringList>
@@ -28,6 +29,27 @@ struct CursorMap {
   // documents need no extra entry per character.
   struct Token { int anchor, first, last; }; // inclusive raw offsets
   QList<Token> compounds;
+
+  // An object has one cursor column even when both delimiters and
+  // the complete payload occupy many source units.
+  void appendObject(int first, int past) {
+    compounds.append({first,first,int(LocationKernel::lastUnit(past))});
+    plain.append(QChar::ObjectReplacementCharacter);
+    sourceStart.append(first);
+  }
+
+  // Copy a monotone slice of the lexical map. Translate the whole token
+  // along with its anchor, once even for a multi-unit decoded entity.
+  void copyColumns(int target, const CursorMap &from, int column, int count, int base) {
+    if (!count) return;
+    for (int k=0; k<count; ++k)
+      sourceStart[target+k] = base+from.sourceStart.at(column+k);
+    const int low=from.sourceStart.at(column), high=from.sourceStart.at(column+count-1);
+    auto it=std::lower_bound(from.compounds.cbegin(),from.compounds.cend(),low,
+        [](const Token &t, int at) { return t.anchor < at; });
+    for (; it!=from.compounds.cend() && it->anchor<=high; ++it)
+      compounds.append({base+it->anchor,base+it->first,base+it->last});
+  }
 
   [[nodiscard]] Token token(int raw) const {
     const auto it = std::lower_bound(compounds.cbegin(), compounds.cend(), raw,
@@ -286,13 +308,14 @@ bool proseLine(QStringView s);
 // partial reader gets their spelling, never their write coordinates.
 class References final {
   QHash<int,int> past;
-  QHash<int,int> joined;
+  QHash<int,int> joined, displayStops;
   QSet<int> silent;
   QHash<int,int> gaps;
   QString definitions;
 public:
   void bind(const QString &source, QStringView body, bool hasRepair, const OriginRuns *retained);
   int skip(int start) const { return past.value(start,start); }
+  int displayEnd(int lf) const { return displayStops.value(lf,lf); }
   int continuation(int lf) const { return joined.value(lf,lf); }
   bool hasPayload(int first) const { return !silent.contains(first); }
   bool adjacent(int lf,int start) const { return lf+1==start || gaps.value(lf,-1)==start; }

@@ -741,10 +741,12 @@ private:
       // (e.g. a soft line break displayed as a space). In that case use
       // the *inside* edge of the original selection. Never walk outwards
       // across an unmapped character looking for a bigger grant.
-      const int first = recovery && x < before.size() ? locate(x) : -1;
-      const int last = recovery && end > x ? locate(end-1) : -1;
+      int first = recovery && x < before.size() ? locate(x) : -1;
+      int last = recovery && end > x ? locate(end-1) : -1;
       int right = end < before.size() ? locate(end) : int(source.size());
       if (map && right >= 0) right = map->token(right).first;
+      if (map && first >= 0) first = map->token(first).first;
+      if (map && last >= 0) last = map->token(last).last;
       if (recovery) {
         // A rebased raw pane has no authority over extra source-only
         // prefixes or suffixes. Only its actual input is replaceable.

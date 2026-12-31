@@ -119,6 +119,13 @@ def invocation(b):
     peeks(unit,following)
     expect(init(lead,"lead"),("leading","unit","next",("openMath","unit","next")))
     expect(destination["inner"][0],("==","lead","DestinationStart"))
+    end,accept=destination["inner"][1]["inner"]
+    expect(init(end,"end"),("close","raw",("+","i","1"),"Target"))
+    expect(accept["inner"][0],(">=","end","0"))
+    emit,skip,resume=accept["inner"][1]["inner"]
+    expect(emit,("operator+=","out",("raw.sliced","i",("-",("+","end","1"),"i"))))
+    expect(skip,("=","i",("+","end","1")))
+    checked(resume["kind"]=="ContinueStmt","target owns its closer")
     expect(code["inner"][0],("==","lead","CodeStart"))
     expect(plain["inner"][0],("!=","lead","MathStart"))
     expect(init(dollar,"dollar"),("==","unit","36"))
@@ -294,7 +301,7 @@ def extract_math_scope():
     returned(view,("line.sliced","parsed.prefix"))
     field_selection(definition("tableCells"),definition("(anonymous namespace)::fieldsOf"))
     complete_group(definition("(anonymous namespace)::wholeFields"))
-    rows=methods("document/markdownreader.cpp","Markdown::SourceLines",{"damaged":3})
+    rows=methods("document/markdownreader.cpp","Markdown::SourceLines",{"damaged":4})
     inline="document/inlinescope.h"
     rows.update(methods(inline,"Markdown::InlineRows",{"pairedEscape":3,"text":3}))
     rows.update(methods(inline,"Markdown::InlineRows::Row",{"literal":1}))

@@ -2,6 +2,7 @@
 #include "app/desktoplaunch.h"
 #include "document/delimiterkernel.h"
 #include "document/markupkernel.h"
+#include "document/location.h"
 #include "document/typingkernel.h"
 #include "document/repairkernel.h"
 #include "editor/choicebox.h"
@@ -1953,29 +1954,17 @@ private:
       out.sourceStart.append(start);
     };
     const int n = md.size();
-    const auto literalRows = Markdown::SourceLines::damaged(md);
+    QList<Markdown::SourceLines::Range> formulas;
+    const auto literalRows = Markdown::SourceLines::mapped(md,formulas);
+    qsizetype mathIndex=0;
     int literalIndex = 0;
     int i = 0;
     bool lineStart = !inlineCell;
     SourceFormat::InlineContext context;
-    const bool indented = !inlineCell && !forStyles &&
-        (md.startsWith(u' ') || md.startsWith(u'\t') || md.contains("\n ") || md.contains("\n\t"));
-    bool inFence = false;
-    QChar fenceChar;
-    int fenceLen = 0;
-    auto linkEnd = [&](int close) {
-      if (close < 0 || close + 1 >= n || md[close + 1] != '(')
-        return -1;
-      int k = close + 2, depth = 1;
-      while (k < n && depth > 0) {
-        if (md[k] == '(')
-          ++depth;
-        else if (md[k] == ')')
-          --depth;
-        ++k;
-      }
-      return depth == 0 ? k : -1;
-    };
+    using Syntax = SourceFormat::Location::Syntax;
+    QHash<int,int> destinations;
+    SourceFormat::CellCode ticks(QStringView{});
+    int tickStart=0, tickEnd=0;
     auto skipTask = [&](int &pos, int lineEnd) {
       if (pos + 2 < lineEnd && md[pos] == '[' &&
           (md[pos + 1] == ' ' || md[pos + 1] == 'x' || md[pos + 1] == 'X') &&
@@ -1999,75 +1988,26 @@ private:
           lineEnd = n;
         // Consume list and quote prefixes in the same coordinate space
         // as the reader. Any remaining prose indentation is authored text.
-        if (indented) {
-          const auto line = QStringView(md).sliced(i, lineEnd-i);
-          const int column = int(context.scan(line).prefix);
-          if (column && (inFence || column < line.size())) {
-            i += column;
-            if (!inFence) {
-              const auto prefix = line.first(column).trimmed();
-              if (!prefix.isEmpty() && prefix.back() != u'>') skipTask(i, lineEnd);
-              if (i == lineEnd) continue;
+        if (!inlineCell) {
+          const auto line=QStringView(md).sliced(i,lineEnd-i);
+          const auto parsed=context.scan(line);
+          if (parsed.kind!=SourceFormat::InlineContext::Prose) {
+            if (parsed.kind==SourceFormat::InlineContext::Payload) {
+              for (int k=i+int(parsed.prefix); k<lineEnd; ++k) add(md[k],k);
+              if (lineEnd<n) add(u'\n',lineEnd);
             }
+            i=lineEnd+int(lineEnd<n);
+            continue;
+          }
+          if (parsed.prefix && parsed.prefix<line.size()) {
+            i+=int(parsed.prefix);
+            const auto prefix=line.first(parsed.prefix).trimmed();
+            if (!prefix.isEmpty() && prefix.back()!=u'>') skipTask(i,lineEnd);
+            if (i==lineEnd) continue;
           }
         }
-        int p = i;
-        int spaces = 0;
-        while (p < lineEnd && md[p] == ' ' && spaces < 3) {
-          ++p;
-          ++spaces;
-        }
-        if (inFence) {
-          if (p < lineEnd && md[p] == fenceChar) {
-            int cnt = 0, q = p;
-            while (q < lineEnd && md[q] == fenceChar) {
-              ++cnt;
-              ++q;
-            }
-            bool onlySpace = true;
-            for (int k = q; k < lineEnd; ++k)
-              if (md[k] != ' ' && md[k] != '\t' && md[k] != '\r') {
-                onlySpace = false;
-                break;
-              }
-            if (cnt >= fenceLen && onlySpace) {
-              i = lineEnd < n ? lineEnd + 1 : lineEnd;
-              inFence = false;
-              lineStart = true;
-              continue;
-            }
-          }
-          for (int k = i; k < lineEnd; ++k)
-            add(md[k], k);
-          if (lineEnd < n) {
-            add('\n', lineEnd);
-            i = lineEnd + 1;
-          } else {
-            i = lineEnd;
-          }
-          lineStart = true;
-          continue;
-        }
-        if (p + 2 < lineEnd &&
-            ((md[p] == '`' && md[p + 1] == '`' && md[p + 2] == '`') ||
-             (md[p] == '~' && md[p + 1] == '~' && md[p + 2] == '~'))) {
-          fenceChar = md[p];
-          fenceLen = 0;
-          int q = p;
-          while (q < lineEnd && md[q] == fenceChar) {
-            ++fenceLen;
-            ++q;
-          }
-          inFence = true;
-          i = lineEnd < n ? lineEnd + 1 : lineEnd;
-          lineStart = true;
-          continue;
-        }
-        // The three-space limit belongs to fence recognition. Deeper
-        // indentation can precede a structural marker or literal prose.
-        int q = p;
-        if (indented)
-          while (q < lineEnd && (md[q] == u' ' || md[q] == u'\t')) ++q;
+        int q=i;
+        while (q<lineEnd && (md[q]==u' ' || md[q]==u'\t')) ++q;
         const int marker = q;
         while (q < lineEnd && md[q] == '>') {
           ++q;
@@ -2137,15 +2077,17 @@ private:
         lineStart = true;
         continue;
       }
+      // Use the reader's scoped, escaped and shielded TeX intervals.
+      // A larger owner (literal row, code, image) can skip an interval.
+      while (mathIndex<formulas.size() && formulas.at(mathIndex).first<i) ++mathIndex;
+      if (mathIndex<formulas.size() && formulas.at(mathIndex).first==i) {
+        const int past=formulas.at(mathIndex).end;
+        out.appendObject(i,past);
+        ++mathIndex;
+        i=past;
+        continue;
+      }
       if (ch == '<') {
-        if (inlineCell && (QStringView(md).mid(i,5) == u"<br/>" || QStringView(md).mid(i,6) == u"<br />")) {
-          // The single displayed break owns the complete source token.
-          const int width = md.at(i+3) == u' ' ? 6 : 5;
-          out.compounds.append({i,i,i+width-1});
-          add(QChar::LineSeparator, i);
-          i += width;
-          continue;
-        }
         if (search && QStringView(md).mid(i, 4) == u"<!--") {
           const int end = md.indexOf("-->", i + 4);
           i = end < 0 ? n : end + 3;
@@ -2154,23 +2096,19 @@ private:
         int j = i + 1;
         if (j < n && (md[j].isLetter() || md[j] == '/' || md[j] == '!' ||
                       md[j] == '?')) {
-          bool quoted = false;
-          QChar quote;
-          while (j < n && (md[j] != '\n' || search)) {
-            const QChar c = md[j];
-            if (quoted) {
-              if (c == quote)
-                quoted = false;
-            } else if (c == '"' || c == '\'') {
-              quoted = true;
-              quote = c;
-            } else if (c == '>') {
-              ++j;
-              break;
+          const int close=SourceFormat::Location::close(md,i,Syntax::Tag);
+          if (close>=0) {
+            j=close+1;
+            const auto tag=QStringView(md).sliced(i+1,close-i-1);
+            auto named=[&](QStringView name) {
+              return tag.startsWith(name,Qt::CaseInsensitive) &&
+                     (tag.size()==name.size() || tag[name.size()].isSpace() || tag[name.size()]==u'/');
+            };
+            if (named(u"img")) out.appendObject(i,j);
+            if (named(u"br")) {
+              out.compounds.append({i,i,close});
+              add(QChar::LineSeparator,i);
             }
-            ++j;
-          }
-          if (j > i + 1 && md[j - 1] == '>') {
             // Ruby readings don't occupy positions in the editable base text.
             if (j >= i + 4 && (md[i + 3] == '>' || md[i + 3].isSpace()) &&
                 (QStringView(md).mid(i, 3).compare(u"<rt", Qt::CaseInsensitive) == 0 ||
@@ -2212,17 +2150,28 @@ private:
         continue;
       }
       if (ch == '`') {
-        int len = 0;
-        while (i + len < n && md[i + len] == '`')
-          ++len;
-        i += len;
-        if (forStyles || search) {
-          const int end = md.indexOf(QString(len, '`'), i);
-          if (end >= i) {
-            for (; i < end; ++i)
-              add(md[i], i);
-            i += len;
+        // A maximal run closes only a run of the same width. Never
+        // interpret markup, entities or images within the payload.
+        if (i>=tickEnd) {
+          tickStart=i;
+          tickEnd=md.indexOf(u'\n',i);
+          if (tickEnd<0) tickEnd=n;
+          ticks=SourceFormat::CellCode(QStringView(md).sliced(i,tickEnd-i));
+        }
+        const int past=tickStart+ticks.end(i-tickStart);
+        const int start=i;
+        while (i<n && md[i]==u'`') ++i;
+        if (past>i) {
+          int stop=past-(i-start);
+          if (stop-i>=2 && md[i]==u' ' && md[stop-1]==u' ' &&
+              !QStringView(md).sliced(i,stop-i).trimmed().isEmpty()) {
+            ++i;
+            --stop;
           }
+          for (; i<stop; ++i) add(md[i],i);
+          i=past;
+        } else {
+          for (int k=start; k<i; ++k) add(md[k],k);
         }
         continue;
       }
@@ -2236,38 +2185,24 @@ private:
       }
       const bool image = ch == '!' && i + 1 < n && md[i + 1] == '[';
       if (image || ch == '[') {
-        const int end = linkEnd(md.indexOf(']', i + (image ? 2 : 1)));
-        if (end >= 0) {
-          if (image)
-            add(QChar::ObjectReplacementCharacter, i);
-          i = image ? end : i + 1;
-          continue;
-        }
-      }
-      if (ch == ']') {
-        const int end = linkEnd(i);
-        if (end >= 0) {
-          i = end;
-          continue;
-        }
-      }
-      if (ch == '$') {
-        if (i + 1 < n && md[i + 1] == '$') {
-          const int end = md.indexOf("$$", i + 2);
-          if (end > 0) {
-            add(QChar::ObjectReplacementCharacter, i);
-            i = end + 2;
-            continue;
-          }
-        } else {
-          const int end = md.indexOf('$', i + 1);
-          const int newline = md.indexOf('\n', i);
-          if (end > i + 1 && (newline < 0 || newline > end)) {
-            add(QChar::ObjectReplacementCharacter, i);
-            i = end + 1;
+        const int close=SourceFormat::Location::close(md,i+int(image),Syntax::Label);
+        if (close>=0 && close+1<n && md.at(close+1)==u'(') {
+          const int end=SourceFormat::Location::close(md,close+1,Syntax::Target);
+          if (end>=0) {
+            if (image) {
+              out.appendObject(i,end+1);
+              i=end+1;
+            } else {
+              destinations.insert(close,end+1);
+              ++i;
+            }
             continue;
           }
         }
+      }
+      if (ch==u']' && destinations.contains(i)) {
+        i=destinations.take(i);
+        continue;
       }
       add(ch, i);
       ++i;
@@ -2341,8 +2276,8 @@ private:
           continue;
         }
         if (bodyText[pos] != u'\n' || (pos && bodyText[pos-1] != u'\n')) return;
-        const int at = pos ? exact.sourceStart.back()+1 : 0;
-        const auto limit = i < map.sourceStart.size() ? map.sourceStart[i] : sourceText.size();
+        const int at = pos ? exact.token(exact.sourceStart.back()).last+1 : 0;
+        const auto limit = i < map.sourceStart.size() ? map.at(i).first : sourceText.size();
         if (at >= limit || sourceText[at] != u'\n') return;
         exact.plain += u'\n';
         exact.sourceStart.append(at);
@@ -9986,7 +9921,7 @@ private:
         const auto prior = QStringView(markdown).sliced(owner->first, owner->last-owner->first);
         const auto part = SourceEdit::RangeBuilder<>::middle(prior,value);
         if (!part.removed && !part.added) return true;
-        const int lower = map->sourceStart.value(a-1, -1), upper = map->sourceStart.value(end, -1);
+        const int lower = map->at(a-1).last, upper = map->at(end).first;
         const int first = owner->first+part.before;
         if (lower < 0 || lower >= first || upper < first+part.removed) return false;
         // The removed slice is contained in the original int-sized cell.
@@ -10188,10 +10123,9 @@ private:
           pos = end+1;
         }
         if (hit < 0) return {};
-        for (int p = at; p < limit; ++p)
-          map.sourceStart[p] = intervalStart+prose.sourceStart.at(hit+p-at);
-        if (at) map.sourceStart[at-1] = map.sourceStart[at]-1;
-        if (limit < before.size()) map.sourceStart[limit] = map.sourceStart[limit-1]+1;
+        map.copyColumns(at,prose,hit,limit-at,intervalStart);
+        if (at) map.sourceStart[at-1] = map.at(at).first-1;
+        if (limit < before.size()) map.sourceStart[limit] = map.at(limit-1).last+1;
         mappedBlock = block.position();
         mappedUntil = limit;
         continue;
@@ -10229,8 +10163,7 @@ private:
         return {};
       const int start = sourceOffset+left;
       map.sourceStart[at-1] = start-1;
-      for (int p = at; p < limit; ++p)
-        map.sourceStart[p] = start+parsed.sourceStart.at(p-at);
+      map.copyColumns(at,parsed,0,limit-at,start);
       map.sourceStart[limit] = sourceOffset+right;
       owners.append({table, cell.row(), cell.column(), start, sourceOffset+right});
       mappedUntil = limit;
@@ -10462,7 +10395,7 @@ private:
       return {};
     const auto gaps = TextDiff::changes(before, map.plain);
     SourceEdit::SourceOffsets offsets(gaps.cbegin(), gaps.cend());
-    const auto left = map.sourceStart.value(offsets.locate(split-1, true), -1);
+    const auto left = map.at(offsets.locate(split-1, true)).last;
     if (left < 0 || left >= markdown.size() || markdown.at(left) == '\n')
       return {};
     const int lineStart = markdown.lastIndexOf('\n', left)+1;
@@ -10702,7 +10635,7 @@ private:
       const auto map = buildMarkdownCursorMap(markdown,true);
       const int first=range.selectionStart(), last=range.selectionEnd();
       if (map.plain==bodySpelling(&styled) && first>0 && last<map.sourceStart.size()) {
-        const int from=map.sourceStart[first-1]+1, to=map.sourceStart[last];
+        const int from=map.at(first-1).last+1, to=map.at(last).first;
         if (from>0 && from<=to && to<=markdown.size()) {
           if (auto local=inlineReplacement(from,to,first,last,&styled))
             next.markdown=QString(markdown).replace(from,to-from,*local);

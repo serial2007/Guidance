@@ -634,7 +634,8 @@ QString SourceLines::shieldBlocks(QString &input, QVector<Unit> &lines) {
   return InlineRows::shield(input);
 }
 
-QList<SourceLines::Range> SourceLines::damaged(const QString &source,QString *shield,QList<int> *tagBreaks) {
+QList<SourceLines::Range> SourceLines::damaged(const QString &source,QString *shield,QList<int> *tagBreaks,
+                                              QList<Range> *formulas) {
   if (shield) *shield=source;
   static const QRegularExpression syntax(R"([*_$~\x60\\<\[\]|])");
   if (!syntax.match(source).hasMatch()) return {};
@@ -748,6 +749,7 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source,QString *sh
   QList<InlineSpan> spans;
   qsizetype rowIndex=0;
   for (const auto &item : std::as_const(math)) {
+    if (formulas) formulas->append({item.start,item.end});
     while (rowIndex<lines.size() && lines[rowIndex].end<=item.start) ++rowIndex;
     const auto first=rowIndex;
     while (rowIndex+1<lines.size() && lines[rowIndex+1].first<item.end) ++rowIndex;
@@ -920,7 +922,7 @@ QList<SourceLines::Range> SourceLines::resolve(QVector<Unit> &lines,const QList<
 
 void SourceLines::protect(QString &source,QString *syntax) {
   QList<int> tagBreaks;
-  const auto ranges=damaged(source,syntax,&tagBreaks);
+  const auto ranges=damaged(source,syntax,&tagBreaks,nullptr);
   // A physical break inside a confirmed tag is HTML whitespace. MD4C
   // streams it as separate callbacks and the block writer would otherwise
   // see only a partial tag. Fold once, on parser copies only. Do not
