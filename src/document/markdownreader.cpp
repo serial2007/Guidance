@@ -351,7 +351,7 @@ class Reader final {
     }
     case MD_BLOCK_HR: {
       QTextBlockFormat f;
-      f.setProperty(QTextFormat::BlockTrailingHorizontalRulerWidth, 1);
+      setHorizontalRule(f);
       block(f);
       break;
     }

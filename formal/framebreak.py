@@ -9,6 +9,9 @@ else:
 
 def blank_dispatch(page,end):
     s=page["eraseBlankBoundary"]
+    checked(early(s[0],False)==("||",("||",("this.isReadOnly",),("c.hasSelection",)),("c.currentTable",)),"unselected root boundary")
+    checked(early(s[1],True)==("this.eraseAdjacentRule","c","back"),"rule before blank")
+    s=s[:1]+s[2:]
     expect(init(s[1],"block"),("c.block",))
     expect(init(s[2],"previous"),("block.previous",))
     plain=lower(expr(unique(unique(init(s[3],"empty")["inner"][-1]["inner"])["inner"])),

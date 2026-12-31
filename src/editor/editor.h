@@ -6425,8 +6425,7 @@ private:
     const int end = c.position();
     auto rule = Markdown::standardParagraphFormat(page->document());
     const auto body = c.atBlockEnd() ? rule : c.blockFormat();
-    rule.setProperty(QTextFormat::BlockTrailingHorizontalRulerWidth,
-                     QTextLength(QTextLength::PercentageLength, 100));
+    Markdown::setHorizontalRule(rule);
     const auto intent = page->inputRange.bind(Formatting::paragraphRange(c));
     c.beginEditBlock();
     c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);

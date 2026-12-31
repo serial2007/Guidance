@@ -5,6 +5,7 @@
 #include "document/render.h"
 #include "document/edit.h"
 #include "document/typingkernel.h"
+#include "document/rulekernel.h"
 #include "document/markdownblocks.h"
 #include "editor/monopaint.h"
 #include "editor/batchprogress.h"
@@ -5485,11 +5486,44 @@ public:
     if (clearsOwner(c) || (!removeCodeBlock(c) && !removeWholeInline(c)))
       eraseText(c);
   }
+  // A rule has no editable stop. Delete its own separator rather than
+  // merging either neighbour into a block which still carries the rule.
+  bool eraseAdjacentRule(QTextCursor c, bool back) {
+    const auto here=c.block();
+    if (!RuleKernel::reaches(back,c.atBlockStart(),c.atBlockEnd(),
+                             Markdown::horizontalRule(here.previous()),
+                             Markdown::horizontalRule(here.next()))) return false;
+    const auto rule=back ? here.previous() : here.next();
+    const auto following=rule.next();
+    const int at=rule.position();
+    if (!following.isValid() || QTextCursor(rule).currentTable() ||
+        !RuleKernel::owned(at,document()->characterCount()-1,following.position(),
+                           rule.length()==1,document()->characterAt(at)==QChar::ParagraphSeparator))
+      return true;
+    const auto survivor=following.blockFormat();
+    const auto marker=QTextCursor(following).blockCharFormat();
+    const int original=c.position();
+    c.setPosition(at);
+    c.setPosition(following.position(),QTextCursor::KeepAnchor);
+    const auto intent=inputRange.bind(c);
+    c.beginEditBlock();
+    c.removeSelectedText();
+    if (c.blockFormat()!=survivor) c.setBlockFormat(survivor);
+    if (c.blockCharFormat()!=marker) c.setBlockCharFormat(marker);
+    c.endEditBlock();
+    history.setUndoSelection(original,original);
+    if (!back) c.setPosition(original);
+    setTextCursor(surface.insertionStop(c,back));
+    finishLayout();
+    ensureCursorVisible();
+    return true;
+  }
   // An unselected deletion can own a paragraph separator but never a
   // table marker. Keep the following block's class when the left
   // paragraph is empty, even if Qt would otherwise unlist it first.
   bool eraseBlankBoundary(QTextCursor c, bool back) {
     if (isReadOnly() || c.hasSelection() || c.currentTable()) return false;
+    if (eraseAdjacentRule(c,back)) return true;
     const auto block=c.block();
     const auto previous=block.previous();
     const auto empty=[](QTextBlock b) {

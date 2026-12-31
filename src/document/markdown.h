@@ -934,6 +934,10 @@ inline Qt::Alignment displayAlignment(const QTextBlockFormat &f) {
   return logical.alignment();
 }
 QString formulaText(const QTextCharFormat &format, const QTextBlock &block, bool inCell = false);
+inline void setHorizontalRule(QTextBlockFormat &format) {
+  format.setProperty(QTextFormat::BlockTrailingHorizontalRulerWidth,
+                     QTextLength(QTextLength::PercentageLength, 100));
+}
 inline bool horizontalRule(const QTextBlock &b) {
   return b.isValid() && b.blockFormat().hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth);
 }

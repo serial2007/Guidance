@@ -90,6 +90,7 @@ if __package__:
     from .authoring import extract_authoring, extract_readable_label
     from .fragment import extract_fragment
     from .tablehistory import extract_table_history
+    from .horizontal import extract_rule
     from .framebreak import extract_frame_break
 else:
     from publication import extract_publication, extract_clock
@@ -168,6 +169,7 @@ else:
     from authoring import extract_authoring, extract_readable_label
     from fragment import extract_fragment
     from tablehistory import extract_table_history
+    from horizontal import extract_rule
     from framebreak import extract_frame_break
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -353,6 +355,7 @@ def main():
             "FragmentProgram": extract_fragment,
             "TableHistoryProgram": extract_table_history,
             "BreakProgram": extract_frame_break,
+            "RuleProgram": lambda: extract_rule(translate_header,KERNEL.with_name("rulekernel.h")),
             "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
             "MarkupProgram": lambda: translate_header(KERNEL.with_name("markupkernel.h"), "MarkupKernel"),
             "ScopeProgram": lambda: translate_header(KERNEL.with_name("scopekernel.h"), "ScopeKernel"),
