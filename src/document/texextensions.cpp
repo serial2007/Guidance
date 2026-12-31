@@ -168,7 +168,7 @@ Box Parser::enclosure(const QString &cmd, Style style) {
   if (target) body.combine(*target, body.w, body.h, style.scale());
   return body;
 }
-Box Parser::parseText(const QString &valueText, Style style) {
+Box Parser::parseText(const QString &valueText, Style style, int textFace) {
   if (depth >= 80) {
     failed = true;
     return {};
@@ -176,7 +176,9 @@ Box Parser::parseText(const QString &valueText, Style style) {
   QScopedValueRollback<QStringView> source(text, QStringView(valueText));
   QScopedValueRollback<int> position(at, 0), nest(depth, depth + 1);
   Box result;
-  if (style.face < 0) style.face = Normal;
+  // Text commands have their own scoped alphabet. Both math escapes
+  // resume the caller's math face, including the automatic default.
+  if (textFace < 0) textFace = style.resolvedFace(false);
   const double initial = style.size;
   auto append = [&](Box part) {
     part.ink = paint(part.ink, style.color);
@@ -188,7 +190,7 @@ Box Parser::parseText(const QString &valueText, Style style) {
       continue;
     }
     if (peek() == '{') {
-      append(parseText(token(), style));
+      append(parseText(token(), style, textFace));
       continue;
     }
     if (take('~')) {
@@ -204,21 +206,19 @@ Box Parser::parseText(const QString &valueText, Style style) {
         append(subparse(until(u"\\)"), style));
         break;
       case OpCode::Insert:
-        append(literal(value(def), style.face));
+        append(literal(value(def), textFace));
         break;
       case OpCode::SelfQuote:
-        append(literal(cmd, style.face));
+        append(literal(cmd, textFace));
         break;
       case OpCode::SetFont:
-        style.face = faceFor(def.args[0]);
+        textFace = faceFor(def.args[0]);
         break;
       case OpCode::SetSize:
         style.size = value(def).toDouble();
         break;
       case OpCode::Emph: {
-        auto next = style;
-        next.face = style.face == Italic ? Normal : Italic;
-        append(parseText(token(), next));
+        append(parseText(token(), style, textFace == Italic ? Normal : Italic));
         break;
       }
       case OpCode::Accent: {
@@ -226,7 +226,7 @@ Box Parser::parseText(const QString &valueText, Style style) {
                                                    {"^", 0x302}, {"\"", 0x308}, {"~", 0x303}, {"=", 0x304},
                                                    {".", 0x307}, {"u", 0x306},  {"v", 0x30c}};
         append(literal((token() + QChar(combining.value(cmd))).normalized(QString::NormalizationForm_C),
-                       style.face));
+                       textFace));
         break;
       }
       default:
@@ -235,11 +235,9 @@ Box Parser::parseText(const QString &valueText, Style style) {
         else if (cmd == "textcolor") {
           auto next = style;
           next.color = readColor();
-          append(parseText(token(), next));
+          append(parseText(token(), next, textFace));
         } else if (cmd == "Bbb") {
-          auto next = style;
-          next.face = DoubleStruck;
-          append(parseText(token(), next));
+          append(parseText(token(), style, DoubleStruck));
         } else
           append(command(cmd, style, find(commands, cmd)));
         break;
@@ -250,7 +248,7 @@ Box Parser::parseText(const QString &valueText, Style style) {
         ++at;
       auto run = text.mid(first, at - first).toString();
       run.replace("''", QStringLiteral("”")).replace("\x60\x60", QStringLiteral("“"));
-      append(literal(run, style.face));
+      append(literal(run, textFace));
     }
   }
   return result;
@@ -336,8 +334,7 @@ Box Parser::command(const QString &cmd, Style style, const Definition &def) {
     return argument(style);
   case OpCode::HBox:
   case OpCode::Emph:
-    style.face = op == OpCode::Emph ? Italic : faceFor(def.args[1]);
-    return parseText(token(), style);
+    return parseText(token(), style, op == OpCode::Emph ? Italic : faceFor(def.args[1]));
   case OpCode::MathMBox:
     style.level = 0;
     style.display = false;
@@ -835,8 +832,7 @@ Box Parser::command(const QString &cmd, Style style, const Definition &def) {
   }
   if (cmd == "|") return glyph(0x2016);
   if (const auto *symbol = lookup(cmd)) {
-    int face = symbol->variant && style.face < 0 ? Italic : Normal;
-    if (symbol->variant && style.face >= 0) face = style.face;
+    int face = symbol->variant ? style.resolvedFace(true) : Normal;
     if (symbol->type == Op) face = style.display ? LargeOp : SmallOp;
     auto b = glyph(symbol->code, face, symbol->type);
     if (symbol->type == Op) {

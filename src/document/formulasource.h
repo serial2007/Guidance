@@ -2,6 +2,7 @@
 #include "document/fenceboundary.h"
 #include "document/mathkernel.h"
 #include "document/location.h"
+#include "document/linktext.h"
 #include "document/inlinescope.h"
 #include "document/scopekernel.h"
 #include "document/sourceformat.h"
@@ -15,6 +16,29 @@
 // Shared by Markdown import, source highlighting and its window restart
 // index. The ranges below always use the original UTF-16 coordinates.
 namespace Formula {
+// The outer scanner always works on the original source. Only after
+// taking its complete interval may the owner decode a quoted payload.
+// The suffix keeps the last source unit independent of trim().
+struct Payload {
+  static constexpr QStringView prefix=u":guidance-tex-v1:";
+  static QString protect(QStringView source) {
+    return prefix.toString()+Markdown::LinkText::attribute(source,false,false)+u':';
+  }
+  static QString read(QStringView value) {
+    if (value.size()>prefix.size() && value.startsWith(prefix) && value.endsWith(u':'))
+      return SourceFormat::decodeEntities(value.sliced(prefix.size()).chopped(1));
+    return value.toString();
+  }
+  static bool needsProtection(QStringView source, bool cell, bool label) {
+    return source.isEmpty() || source.trimmed()!=source || source.startsWith(prefix) ||
+           source.contains(u'\r') || source.contains(u'\n') || source.contains(u'`') ||
+           source.contains(u"](") || source.contains(u"<!--") ||
+           (cell && source.contains(u'|')) ||
+           (label && (source.contains(u'[') || source.contains(u']') ||
+                      source.contains(u'\\') || source.contains(u'$')));
+  }
+};
+
 struct MarkdownSource {
   QString source;
   bool display = false;
@@ -177,7 +201,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
     }
     const int index = int(items.size());
     const int after = close+width;
-    items.append({payload.toString(),display,i,after});
+    items.append({Payload::read(payload),display,i,after});
     if (display) {
       // Consume adjacent padding only if it is the sole non-math text
       // on those physical lines. A field's edges are not line edges.

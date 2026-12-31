@@ -2,6 +2,7 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <utility>
 
 namespace EditHistory {
 // Qt encodes one paragraph boundary as a single UTF-16 unit. A soft break,
@@ -61,9 +62,11 @@ inline QString captureUnits(const QTextDocument *doc, int at, int count) {
         while (at < stop) value += doc->characterAt(at++);
       }
     }
-    if (at < end) value += textUnit(doc->characterAt(at++));
+    if (at < end) value += doc->characterAt(at++);
   }
-  return value;
+  // Apply the same conversion as a full read, once, after collecting
+  // the raw slice. Native block storage need not be pre-normalized.
+  return textUnits(std::move(value), TextSpace::Content);
 }
 inline QString captureSelection(const QTextCursor &cursor) {
   const int first = cursor.selectionStart();

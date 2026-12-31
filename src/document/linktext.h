@@ -1,4 +1,5 @@
 #pragma once
+#include "document/linkkernel.h"
 #include <QString>
 
 namespace Markdown {
@@ -21,11 +22,36 @@ struct LinkText {
     }
     return true;
   }
+  static QString digits(unsigned value) {
+    QString digits;
+    do {
+      digits.prepend(QChar(char16_t(48 + value % 10)));
+      value /= 10;
+    } while (value);
+    return digits;
+  }
+
+  // Quote each source unit exactly once. Neither the marker for an
+  // entity nor the decoded value re-enters the encoder.
+  static QString attribute(QStringView value, bool title, bool metadata) {
+    QString out;
+    out.reserve(value.size());
+    for (const auto ch : value) {
+      const auto c = ch.unicode();
+      if (LinkKernel::quoteAttribute(c,title,metadata))
+        out += "&#" + digits(c) + ";";
+      else
+        out += ch;
+    }
+    return out;
+  }
+
   static QString encode(QStringView value) {
     QString out;
     out.reserve(value.size());
     for (const QChar ch : value) {
       if (ch==u'&') out+="&#38;";
+      else if (ch==u';') out+="&#59;";
       else if (ch==u'[') out+="&#91;";
       else if (ch==u']') out+="&#93;";
       else if (ch==u'|') out+="&#124;";
@@ -39,6 +65,9 @@ struct LinkText {
       else if (ch==u'`') out+="&#96;";
       else if (ch==u'$') out+="&#36;";
       else if (ch==u'\t') out+="&#9;";
+      else if (ch==u'\n') out+="&#10;";
+      else if (ch==u'\r') out+="&#13;";
+      else if (ch==u'\u2029') out+="&#8233;";
       else if (ch==u'\u2028') out+="&#8232;";
       else out+=ch;
     }

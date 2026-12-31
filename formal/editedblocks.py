@@ -8,7 +8,7 @@ else:
 
 
 def extract_blocks():
-    editor=methods("editor/editor.h","Editor",{"freezeEditedBlocks":0,"saveWrittenBody":0,"writeFrame":2})
+    editor=methods("editor/editor.h","Editor",{"freezeEditedBlocks":0,"freezePlan":4,"saveWrittenBody":0,"writeFrame":2})
     owners=methods("editor/editor.h","Logical::EditedBlocks",{"plan":4})
     return blocks(editor,owners)
 
@@ -27,33 +27,36 @@ def blocks(editor,owners):
     expect(add[8],("plan.ranges.append",("operator*","block")))
     s=editor["freezeEditedBlocks"]
     expect(init(s[4],"plan"),("plan","base","this.bodyOwners","doc",("construct","int",("this.markdown.size",))))
-    expect(init(s[6],"revision"),("doc.revision",))
+    returned(s[6],("this.freezePlan",("operator*","plan"),("defaultValue","const QVector<QString>"),
+                   "doc",("doc.revision",)))
+    s=editor["freezePlan"]
     root=("operator->","snapshot")
     origin=(root,"origins")
-    expect(s[8],("operator=",(origin,"text"),"this.markdown"))
-    checked([(v["name"],expr(v["inner"][-1])) for v in s[11]["inner"]]==[("copied","0"),("emitted","0")],"initial cursors")
-    loop=s[12]["inner"]
-    expect(loop[1]["inner"][0]["inner"][-1],((("operator->","plan"),"blocks"),))
+    expect(s[1],("operator=",(origin,"text"),"this.markdown"))
+    checked([(v["name"],expr(v["inner"][-1])) for v in s[4]["inner"]]==[("copied","0"),("emitted","0")],"initial cursors")
+    loop=s[5]["inner"]
+    expect(loop[1]["inner"][0]["inner"][-1],("plan.blocks",))
     bounds,value,keep,space,save,append,advance,copy=loop[-1]["inner"]
     checked([(v["name"],expr(v["inner"][-1])) for v in bounds["inner"]]==
             [("start","block.raw.first"),("stop","block.raw.last")],"frozen endpoints")
-    expect(init(value,"value"),("this.exportEditedBlock","block"))
+    expect(init(value,"value"),("if",("values.isEmpty",),("this.exportEditedBlock","block"),
+           ("values.at",(((root,"changes"),"size"),))))
     expect(init(keep,"keep"),("-","start","copied"))
     empty=("defaultValue","Frozen")
     checked(early(space,empty)==("!",("room","limit","emitted","keep",("value.size",))),"capacity")
-    for test,name in [(save,"keep"),(s[15],"tail")]:
+    for test,name in [(save,"keep"),(s[8],"tail")]:
         expect(test["inner"][0],name)
         expect(test["inner"][1],("retained.append",("fields","emitted","copied",name)))
     expect(append,(((root,"changes"),"append"),("fields","start",("-","stop","start"),"value")))
     expect(advance,("+=","emitted",("+","keep",("construct","int",("value.size",)))))
     expect(copy,("=","copied","stop"))
-    expect(init(s[13],"tail"),("-",("construct","int",("this.markdown.size",)),"copied"))
-    reject=lower(early(s[14],empty),{("room","limit","emitted","tail","0"):"(room limit emitted tail 0)",
+    expect(init(s[6],"tail"),("-",("construct","int",("this.markdown.size",)),"copied"))
+    reject=lower(early(s[7],empty),{("room","limit","emitted","tail","0"):"(room limit emitted tail 0)",
         ("!=","doc",("this.page.document",)):"newDoc",("!=","revision",("doc.revision",)):"newRevision",
         ("sameSnapshot",(origin,"text"),"this.markdown"):"stable"})
-    expect(s[16],("operator=",(origin,"runs"),("construct","SourceFormat::OriginRuns","retained")))
-    expect(s[17],("=",(root,"size"),("+","emitted","tail")))
-    returned(s[18],"snapshot")
+    expect(s[9],("operator=",(origin,"runs"),("construct","SourceFormat::OriginRuns","retained")))
+    expect(s[10],("=",(root,"size"),("+","emitted","tail")))
+    returned(s[11],"snapshot")
     save=editor["saveWrittenBody"]
     expect(save[4]["inner"][1]["inner"][0],("operator=","snapshot",("this.freezeEditedBlocks",)))
     expect(init(save[7],"published"),("publishFrozen","this.committed","snapshot","companion"))

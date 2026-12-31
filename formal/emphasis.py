@@ -25,12 +25,10 @@ def check(m):
     returned(unique(m["emphasis"]),("|",("|",
              ("if",("&&",("!","this.heading"),(">=",("f.fontWeight",),"Bold")),"Bold","0"),
              ("if",("f.fontItalic",),"Italic","0")),("if",("f.fontStrikeOut",),"Strike","0")))
-    first,loop,pad,result=m["codeSpan"]
-    checked(strings(init(first,"fence"))==['"`"'],"nonempty code boundary")
-    expect(loop["inner"][0],("text.contains","fence","default"))
-    expect(loop["inner"][1],("operator+=","fence","96"))
-    expect(pad["inner"][1],("operator=","text",("operator+",("operator+","32","text"),"32")))
-    returned(result,("operator+",("operator+","fence","text"),"fence"))
+    writer=("write","text","this.cell","this.inLink")
+    expect(m["joinCode"][5]["inner"][1]["inner"][-2],
+           ("this.runs.append",("fields","marks",writer,True)))
+    expect(init(m["joinCode"][6],"marked"),writer)
     inner,skip,start,stars,strike,output,reserve,prefix,suffix,done=m["wrap"]
     view=("construct","QStringView","text")
     expect(init(inner,"inner"),((view,"trimmed"),))
@@ -55,10 +53,9 @@ def check(m):
 def extract_emphasis():
     file="../document/markdownwriter.cpp"
     m=methods("document/markdownwriter.cpp","Markdown::(anonymous namespace)::InlineWriter",
-              {"render":2,"emphasis":1})
+              {"render":2,"emphasis":1,"joinCode":6})
     m["enum"]=editor_declaration("../document/markdown.h","Markdown::EmphasisRun","CXXRecordDecl","EmphasisRun")
-    for f,header,ns,name in [("wrap","../document/markdown.h","Markdown::","wrapEmphasis"),
-                           ("codeSpan",file,"Markdown::(anonymous namespace)::","codeSpan")]:
+    for f,header,ns,name in [("wrap","../document/markdown.h","Markdown::","wrapEmphasis")]:
         m[f]=editor_declaration(header,ns+name,"FunctionDecl",name,definition=True)["inner"][-1]["inner"]
     check(m)
     return program

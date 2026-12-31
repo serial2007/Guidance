@@ -67,7 +67,7 @@ Definition effect kind (faces:list Style) :=
 
 Definition textEffect kind (r:Run) :=
  let active:=effect kind (marks r) in
- let anchored:=any (fun m=>match m with Hyperlink _ _=>true|HtmlFace _ name _ _=>same name "a"|_=>false end) (marks r) in
+ let anchored:=any (fun m=>match m with Hyperlink _ _ _=>true|HtmlFace _ name _ _=>same name "a"|_=>false end) (marks r) in
  match object r with
  | Picture _ _ _=>false
  | Equation display _=>andb active (andb (same kind "u") (negb (orb anchored display)))

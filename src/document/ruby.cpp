@@ -10,7 +10,7 @@ static QString styleOf(const QString &attributes) {
   static const QRegularExpression css(R"rx(\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)'))rx",
                                        QRegularExpression::CaseInsensitiveOption);
   const auto m = css.match(attributes);
-  return m.captured(1) + m.captured(2);
+  return SourceFormat::decodeEntities(m.captured(1) + m.captured(2));
 }
 
 // Protect inline ruby before Qt's HTML reader flattens <rt> into body text.
@@ -23,7 +23,7 @@ QList<Annotation> prepare(QString &source, const QString &marker) {
       R"rx(\\.|`+([^`\n]*)`+|<!--.*?-->|<ruby\b([^>\n]*)>((?:(?!<ruby\b).)+?)</ruby\s*>|<[^<>\n]*>)rx",
       QRegularExpression::CaseInsensitiveOption);
   static const QRegularExpression pair(
-      R"rx((?:<rb\s*>)?((?:[^<]|</?span\b[^>]*>)+?)(?:</rb\s*>)?(?:<rp>[^<]*</rp>)?<rt\b([^>]*)>)rx"
+      R"rx((?:<rb\s*>)?((?:[^<]|</?(?:span|a)\b[^>]*>)+?)(?:</rb\s*>)?(?:<rp>[^<]*</rp>)?<rt\b([^>]*)>)rx"
       R"rx(((?:[^<]|<(?!/?(?:rt|rp|rb|ruby)\b)[^>]*>)*)</rt\s*>(?:<rp>[^<]*</rp>)?)rx",
       QRegularExpression::CaseInsensitiveOption);
   QString output;
@@ -57,7 +57,7 @@ QList<Annotation> prepare(QString &source, const QString &marker) {
         }
         auto base = m.captured(1);
         if (!css.isEmpty())
-          base = "<span style=\"" + css.toHtmlEscaped() + "\">" + base + "</span>";
+          base = "<span style=\"" + Markdown::LinkText::attribute(css,true,false) + "\">" + base + "</span>";
         replacement += key + base + key;
         pos = m.capturedEnd();
       }
@@ -128,10 +128,10 @@ QString markup(QTextBlock::iterator &it, bool heading, bool pure, QStringList *o
     const auto part = next.fragment();
     const auto cf = part.charFormat();
     QStringList css;
-    auto text = Markdown::spanContent(part, heading, {}, cf.fontItalic() || cf.fontStrikeOut() ||
+    auto text = Markdown::spanContent(part, heading, {}, Markdown::linked(cf) || cf.fontItalic() || cf.fontStrikeOut() ||
                                        (!heading && cf.fontWeight() >= QFont::Bold), css, pure);
     if (text.isEmpty())
-      text = part.text().toHtmlEscaped().replace('|', "&#124;");
+      text = Markdown::LinkText::encode(part.text());
     if (uniform && label.isEmpty())
       *outerCss = css;
     uniform = uniform && !css.isEmpty() && css == *outerCss && !cf.isAnchor();
@@ -144,9 +144,9 @@ QString markup(QTextBlock::iterator &it, bool heading, bool pure, QStringList *o
   else if (outerCss)
     outerCss->clear();
   const auto css = format.stringProperty(Style);
-  const auto attr = pure || css.isEmpty() ? QString() : " style=\"" + css.toHtmlEscaped() + "\"";
+  const auto attr = pure || css.isEmpty() ? QString() : " style=\"" + Markdown::LinkText::attribute(css,true,false) + "\"";
   return "<ruby>" + label + "<rt" + attr + ">" +
-         format.stringProperty(Reading).toHtmlEscaped().replace('|', "&#124;") + "</rt></ruby>";
+         Markdown::LinkText::encode(format.stringProperty(Reading)) + "</rt></ruby>";
 }
 
 // Let Qt write the rest of the document, including tables and lists. Only

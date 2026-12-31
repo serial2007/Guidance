@@ -44,7 +44,7 @@ Definition follow (t:Interval) (pos removed added:nat) : option Interval :=
 
 
 def submission(m):
-    c, line, pair, tail, end, i, loop, gate, submit = m["closeDelimiter"]
+    c, line, pair, tail, end, i, loop, gate, depth, quoted, blocks, nested, submit = m["closeDelimiter"]
     expect(init(c, "c"), ("this.inputCursor",))
     expect(init(line, "line"), ((("c.block",), "text"),))
     expect(init(pair, "paired"), ("operator()", "this.display"))
@@ -55,8 +55,28 @@ def submission(m):
     checked(loop["kind"] == "WhileStmt", "slash scan")
     expect(test, ("&&", (">", "i", "0"), ("operator==", ("operator[]", "line", ("-", "i", "1")), "92")))
     expect(step, ("--", "i"))
-    checked(early(gate, False) == ("!", ("closeDraft", ("this.isReadOnly",), ("c.hasSelection",),
+    checked(early(gate, False) == ("!", ("closeDraft", ("operator==","this.typedOpener","paired"), ("this.isReadOnly",), ("c.hasSelection",),
             ("c.atEnd",), "paired", "tail", ("%", ("-", "end", "i"), "2"))), "closing eligibility")
+    expect(init(depth,"depth"),"0")
+    expect(init(quoted,"quoted"),False)
+    start,_,valid,next_,body=blocks["inner"]
+    expect(init(start,"block"),((("this.document",),"begin"),))
+    expect(valid,("block.isValid",))
+    expect(next_,("operator=","block",("block.next",)))
+    units,reset,each=body["inner"]
+    expect(init(units,"units"),("block.text",))
+    expect(reset,("=","quoted",False))
+    expect(each["inner"][1]["inner"][0]["inner"][-1],"units")
+    chain,=each["inner"][-1]["inner"]
+    for cond,action in [("quoted",("=","quoted",False)),(("operator==","ch","92"),("=","quoted",True)),
+                        (("operator==","ch","123"),("++","depth"))]:
+        test,step,chain=chain["inner"]
+        expect(test,cond)
+        expect(step,action)
+    test,step=chain["inner"]
+    expect(test,("&&",("operator==","ch","125"),"depth"))
+    expect(step,("--","depth"))
+    checked(early(nested,False)=="depth","nested dollar is data")
     returned(submit, ("operator()", "this.finish", True, False, "paired"))
 
 
@@ -142,4 +162,19 @@ def extract_draft():
     source = "editor/formulapanel.h"
     submission(methods(source, "FormulaSourceEdit", {"closeDelimiter":0}))
     observe(methods(source, "FormulaPanel", {"observe":4, "target":0, "setLocked":1}))
-    return move(methods("document/draftinterval.h", "DraftKernel::Interval", {"follow":3}))
+    return move(methods("document/draftinterval.h", "DraftKernel::Interval", {"follow":3}))+"""
+From Corelib Require Import Lists.ListDef.
+Require Import EditRender.
+Fixpoint groupDepth (units:Text) (depth:nat) (quoted:bool) :=
+ match units with
+ | []=>depth
+ | c::t=>if quoted then groupDepth t depth false else
+   if Nat.eqb c 92 then groupDepth t depth true else
+   if Nat.eqb c 123 then groupDepth t (S depth) false else
+   if Nat.eqb c 125 then groupDepth t (pred depth) false else groupDepth t depth false end.
+Fixpoint draftDepth rows initial :=
+ match rows with []=>initial | lineUnits::rest=>draftDepth rest (groupDepth lineUnits initial false) end.
+Definition closes rows opener locked selected atEnd paired tail escaped :=
+ andb (closeDraft opener locked selected atEnd paired tail escaped)
+      (Nat.eqb (draftDepth rows 0) 0).
+"""

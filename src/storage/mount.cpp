@@ -1,3 +1,5 @@
+#include "document/linktext.h"
+#include "document/sourceformat.h"
 #include "storage/mdstore.h"
 #include "storage/filelink.h"
 
@@ -173,9 +175,8 @@ void rebaseLinks(QString &text, const QDir &from, const QDir &to, bool html) {
     int group = m.hasCaptured(3) ? 3 : 4;
     if (!m.hasCaptured(group) || (html && group != 4))
       continue;
-    auto href = m.captured(group);
-    if (group == 4)
-      href.replace("&amp;", "&");
+    const auto raw = m.capturedView(group);
+    const auto href = group == 4 ? SourceFormat::decodeEntities(raw) : SourceFormat::decodeDestination(raw);
     if (href.isEmpty() || href.startsWith('#') || !QUrl(href).isRelative() || href.startsWith('/'))
       continue;
     const auto url = documentLink(href, from.absolutePath());
@@ -187,7 +188,7 @@ void rebaseLinks(QString &text, const QDir &from, const QDir &to, bool html) {
     if (url.hasFragment())
       replacement += "#" + url.fragment(QUrl::FullyEncoded);
     result += text.mid(offset, m.capturedStart(group) - offset);
-    result += group == 4 ? replacement.toHtmlEscaped() : replacement;
+    result += group == 4 ? replacement.toHtmlEscaped() : Markdown::LinkText::attribute(replacement,false,false);
     offset = m.capturedEnd(group);
   }
   if (offset)

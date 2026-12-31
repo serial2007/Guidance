@@ -18,10 +18,10 @@ Definition captureCall paragraph
  | Some _,_,_=>Some []
  | None,_,_=>None end.
 Theorem capture_value paragraph docs id bs pos count :
- docs id=Some bs -> validRows paragraph bs -> pos+count<=length (wire bs)-1 ->
+ docs id=Some bs -> pos+count<=length (wire bs)-1 ->
  captureCall paragraph docs (id,(Offset pos,(Offset count,tt)))=
  Some (selected (wholeRead paragraph bs) pos count).
-Proof. intros D V B. unfold captureCall. now rewrite D,bounded_equals_bulk by assumption. Qed.
+Proof. intros D B. unfold captureCall. now rewrite D,bounded_equals_bulk by assumption. Qed.
 
 Definition Grant := option (nat*nat).
 Definition ordinary limit old fresh grant pos n k :=
@@ -104,7 +104,7 @@ Fixpoint truthful paragraph old events :=
  match events with
  | []=>True
  | e::rest=>let fresh:=wholeRead paragraph (blocks e) in
-   validRows paragraph (blocks e) /\ reports old fresh (start e) (removed e) (added e) /\
+   reports old fresh (start e) (removed e) (added e) /\
    truthful paragraph fresh rest end.
 Fixpoint observedEnd paragraph old events :=
  match events with []=>old | e::rest=>observedEnd paragraph (wholeRead paragraph (blocks e)) rest end.
@@ -114,7 +114,7 @@ Theorem every_prefix paragraph limit events : forall old result,
 Proof.
  induction events as [|e rest IH];intros old result T H.
  - now injection H.
- - destruct T as [V [F T]]. cbn [run] in H. unfold ordinary in H.
+ - destruct T as [F T]. cbn [run] in H. unfold ordinary in H.
    destruct (nativeExtent _ _ _ _ _) as [[x y]|] eqn:E;[|discriminate].
    destruct (linear _ _ _ _ _ _ _) as [next|] eqn:C;[|discriminate].
    pose proof (actual_bounds old (wholeRead paragraph (blocks e)) (start e) (removed e) (added e) E) as B.

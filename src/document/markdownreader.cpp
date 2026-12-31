@@ -1,6 +1,7 @@
 #include "document/cssbalance.h"
 #include "document/markdownblocks.h"
 #include "document/formulasource.h"
+#include "document/imagelabel.h"
 #include "document/inlinescope.h"
 #include <limits>
 
@@ -26,6 +27,32 @@ QString attribute(const MD_ATTRIBUTE &a) {
   return value;
 }
 
+QTextImageFormat imageAttributes(const MD_SPAN_IMG_DETAIL &img) {
+  QTextImageFormat image;
+  image.setName(attribute(img.src));
+  const auto title=attribute(img.title);
+  image.setProperty(QTextFormat::ImageTitle,title);
+  // Check the source prefix before interpreting the decoded title.
+  if (img.title.size && QByteArrayView(img.title.text,img.title.size).startsWith("guidance:rotate=")) {
+    static const QRegularExpression rotation(
+        R"(^guidance:rotate=(-?[\d.]+)(?:;title=([^;]*))?;original=(assets/[^/\\:"\s]+)\z)");
+    const auto rotated=rotation.match(title);
+    if (rotated.hasMatch()) {
+      const auto angle=rotated.captured(1).toDouble();
+      const auto ref=QUrl::fromPercentEncoding(rotated.captured(3).toUtf8());
+      if (angle && qAbs(angle)<=360 && ref.lastIndexOf('/')==6 &&
+          !ref.contains('\\') && !ref.contains(':') && !ref.contains(QChar::Null)) {
+        image.setProperty(ImageMeta::Rotation,angle);
+        image.setProperty(ImageMeta::Original,ref);
+        if (rotated.hasCaptured(2))
+          image.setProperty(QTextFormat::ImageTitle,QUrl::fromPercentEncoding(rotated.captured(2).toUtf8()));
+        else image.clearProperty(QTextFormat::ImageTitle);
+      }
+    }
+  }
+  return image;
+}
+
 void linkStyle(QTextCharFormat &format, const QString &url, const QString &title) {
   format.setAnchor(true);
   format.setAnchorHref(url);
@@ -48,6 +75,29 @@ QColor cssColor(const QString &value) {
   auto channel = [&](int i) { return qBound(0, m.captured(i).toInt(), 255); };
   QColor result(channel(1), channel(2), channel(3));
   if (m.hasCaptured(4)) result.setAlphaF(qBound(0., m.captured(4).toDouble(), 1.));
+  return result;
+}
+
+// Consume the escapes used by fontFamilyCss exactly once. Leave
+// unfamiliar CSS escapes intact rather than discarding their slash.
+QString unquoteFamily(QStringView text) {
+  QString result;
+  for (qsizetype i=0;i<text.size();++i) {
+    if (text[i]==u'\\' && i+1<text.size()) {
+      const auto c=text[i+1];
+      if (c==u'\\' || c==u'"' || c==u'\'') {
+        result+=c;
+        ++i;
+        continue;
+      }
+      if ((c==u'a' || c==u'd') && i+2<text.size() && text[i+2]==u' ') {
+        result+=c==u'a' ? u'\n' : u'\r';
+        i+=2;
+        continue;
+      }
+    }
+    result+=text[i];
+  }
   return result;
 }
 
@@ -80,11 +130,10 @@ void inlineStyle(QTextCharFormat &format, const QString &css) {
     if (key != "font-family") value = value.toLower();
     if (key == "font-family") {
       QStringList names;
-      for (auto family : value.split(',', Qt::SkipEmptyParts)) {
-        family = family.trimmed();
+      for (auto family : cssFields(value,u',')) {
         if (family.size() >= 2 && family.front() == family.back() &&
             (family.front() == QChar(39) || family.front() == '"'))
-          family = family.mid(1, family.size()-2);
+          family = unquoteFamily(QStringView(family).sliced(1,family.size()-2));
         if (!family.isEmpty()) names << family;
       }
       if (!names.isEmpty()) format.setFontFamilies(names);
@@ -152,7 +201,11 @@ class Reader final {
   QList<Tag> tags;
   QTextImageFormat image;
   int imageDepth = 0;
-  QString alt, html;
+  ImageLabel alt;
+  // MD4C may split the contents into several events. Decode a protected
+  // span only after its closing event, never inside a code block.
+  std::optional<QString> inlineCode;
+  QString html;
   bool htmlBlock = false, literalCode = false, codeBreak = false;
   bool inlineClosed = false;
 
@@ -401,7 +454,10 @@ class Reader final {
     case MD_SPAN_STRONG: face.setFontWeight(QFont::Bold); break;
     case MD_SPAN_U: face.setFontUnderline(true); break;
     case MD_SPAN_DEL: face.setFontStrikeOut(true); break;
-    case MD_SPAN_CODE: codeFace(face); break;
+    case MD_SPAN_CODE:
+      codeFace(face);
+      if (!imageDepth) inlineCode.emplace();
+      break;
     case MD_SPAN_A: {
       const auto &a = *static_cast<MD_SPAN_A_DETAIL *>(detail);
       linkStyle(face, attribute(a.href), attribute(a.title));
@@ -410,28 +466,31 @@ class Reader final {
     case MD_SPAN_IMG: {
       if (imageDepth++) break;
       const auto &img = *static_cast<MD_SPAN_IMG_DETAIL *>(detail);
-      image = QTextImageFormat();
-      image.setName(attribute(img.src));
-      image.setProperty(QTextFormat::ImageTitle, attribute(img.title));
+      image = imageAttributes(img);
       break;
     }
     default: break;
     }
   }
   void close(MD_SPANTYPE type) {
+    if (type==MD_SPAN_CODE && inlineCode) {
+      cursor.insertText(InlineCode::read(*inlineCode),face);
+      inlineCode.reset();
+    }
     face = spans.takeLast();
     if (type == MD_SPAN_IMG && !--imageDepth) {
       // Emit exactly once, even for an empty alt or multiple inline runs.
-      image.setProperty(QTextFormat::ImageAltText, alt);
+      alt.finish(image);
       insertImage(image);
-      alt.clear();
     }
   }
   void text(MD_TEXTTYPE type, QString value) {
     ensureInlineOwner();
     if (type == MD_TEXT_ENTITY) value = SourceFormat::decodeEntities(value);
     if (imageDepth) {
-      alt += value;
+      alt.append(value,type==MD_TEXT_NORMAL);
+    } else if (inlineCode) {
+      *inlineCode+=value;
     } else if (literalCode) {
       // MD4C terminates every line with LF. Only the next payload proves
       // that a pending LF belongs between two real code lines.
@@ -498,6 +557,41 @@ BlockKind endOwner(QTextDocument *doc) {
   return blockKind(last);
 }
 } // namespace
+
+// Follow the same span events and attribute decoder as the body reader.
+// In particular, title quotes and named references are not path bytes.
+QSet<QString> localImageReferences(const QString &source) {
+  struct Scan {
+    QSet<QString> paths;
+    int depth=0;
+  } scan;
+  if (!source.contains("![")) return {};
+  MD_PARSER parser{};
+  parser.flags=readerFlags;
+  parser.enter_block=parser.leave_block=[](MD_BLOCKTYPE,void*,void*) { return 0; };
+  parser.enter_span=[](MD_SPANTYPE type,void *detail,void *context) {
+    auto &s=*static_cast<Scan *>(context);
+    if (type!=MD_SPAN_IMG || s.depth++) return 0;
+    const auto img=imageAttributes(*static_cast<MD_SPAN_IMG_DETAIL *>(detail));
+    if (img.name().startsWith("assets/")) s.paths.insert(img.name());
+    const auto original=img.stringProperty(ImageMeta::Original);
+    if (!original.isEmpty())
+      s.paths.insert(QString::fromLatin1(QUrl::toPercentEncoding(original,"/")));
+    return 0;
+  };
+  parser.leave_span=[](MD_SPANTYPE type,void*,void *context) {
+    if (type==MD_SPAN_IMG) --static_cast<Scan *>(context)->depth;
+    return 0;
+  };
+  parser.text=[](MD_TEXTTYPE,const MD_CHAR*,MD_SIZE,void*) { return 0; };
+  QString masked;
+  QList<Formula::MarkdownSource> formulas;
+  const auto bytes=(Formula::mayHaveFormula(source) && Formula::maskMarkdown(source,formulas,masked)
+                    ? masked : source).toUtf8();
+  if (bytes.size()<=std::numeric_limits<MD_SIZE>::max())
+    md_parse(bytes.constData(),MD_SIZE(bytes.size()),&parser,&scan);
+  return scan.paths;
+}
 
 // Legacy HTML can still describe an old heading after its Markdown prefix
 // was removed. Check structure at import, without building a second document.
@@ -835,7 +929,7 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source,QString *sh
           break;
         }
         for (const auto &attribute : style.globalMatchView(m.capturedView()))
-          if (!closedCss(attribute.capturedView(attribute.lastCapturedIndex()))) r.broken = true;
+          if (!closedCss(SourceFormat::decodeEntities(attribute.capturedView(attribute.lastCapturedIndex())))) r.broken = true;
         if (m.capturedView().endsWith(u"/>")) continue;
         if (m.capturedView(2).isEmpty()) {
           if (!r.broken) stack.append({tag,i});
@@ -1245,45 +1339,7 @@ void read(QTextDocument *doc, QString source,
       cursor.setBlockFormat(format);
     }
   }
-  static const QRegularExpression dimensions(R"((?:\||;size=)(\d{1,5})(?:x(\d{1,5}))?$)");
-  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-    if (progress && !(b.blockNumber() % 4096)) progress(34);
-    auto text = b.text();
-    for (int i = 0; i < text.size(); ++i) {
-      if (text.at(i) != QChar::ObjectReplacementCharacter)
-        continue;
-      QTextCursor c(b);
-      c.setPosition(b.position() + i);
-      c.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-      auto f = c.charFormat().toImageFormat();
-      if (!f.isValid())
-        continue;
-      QString alt = f.stringProperty(QTextFormat::ImageAltText);
-      static const QRegularExpression rotation(
-          R"(^guidance:rotate=(-?[\d.]+);original=(assets/[^/\\:"\s]+)$)");
-      const auto rotated = rotation.match(f.stringProperty(QTextFormat::ImageTitle));
-      if (rotated.hasMatch()) {
-        const auto angle = rotated.captured(1).toDouble();
-        const auto ref = QUrl::fromPercentEncoding(rotated.captured(2).toUtf8());
-        if (angle && qAbs(angle) <= 360 && ref.lastIndexOf('/') == 6 &&
-            !ref.contains('\\') && !ref.contains(':') && !ref.contains(QChar::Null)) {
-          f.setProperty(ImageMeta::Rotation, angle);
-          f.setProperty(ImageMeta::Original, ref);
-          f.clearProperty(QTextFormat::ImageTitle);
-          c.setCharFormat(f);
-        }
-      }
-      auto m = dimensions.match(alt);
-      if (!m.hasMatch())
-        continue;
-      f.setWidth(qBound(1, m.captured(1).toInt(), 8192));
-      f.setProperty(ImageMeta::ExplicitSize, m.captured(2).isEmpty() ? 1 : 2);
-      if (!m.captured(2).isEmpty())
-        f.setHeight(qBound(1, m.captured(2).toInt(), 8192));
-      f.setProperty(QTextFormat::ImageAltText, alt.left(m.capturedStart()));
-      c.setCharFormat(f);
-    }
-  }
+  if (progress) progress(34);
   protectedLines->restore(doc);
   const auto owner = endOwner(doc);
   const auto boundary = BlockBoundary::end(owner);

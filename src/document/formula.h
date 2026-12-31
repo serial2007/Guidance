@@ -31,7 +31,7 @@ struct RenderResult {
 // from its metadata on a different machine with an empty cache.
 inline QString formulaId(const QString &source, bool display) {
   const auto hash = QCryptographicHash::hash(
-      QByteArray("native-tex-3\n") + (display ? "D" : "I") + '\n' + source.trimmed().toUtf8(),
+      QByteArray("native-tex-4\n") + (display ? "D" : "I") + '\n' + source.trimmed().toUtf8(),
       QCryptographicHash::Sha1);
   return QString::fromLatin1(hash.toHex());
 }

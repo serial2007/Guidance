@@ -8,11 +8,13 @@ namespace Markdown {
 QString formulaText(const QTextCharFormat &format, const QTextBlock &block, bool inCell) {
   const auto source=format.stringProperty(FormulaMeta::Source);
   const bool display=format.boolProperty(FormulaMeta::Display);
-  const bool separate=display && !inCell && !QTextCursor(block).currentTable() && standaloneFormula(block);
+  const bool separate=display && !linked(format) && !inCell && !QTextCursor(block).currentTable() && standaloneFormula(block);
   const auto payload=separate ? u'\n'+source+u'\n' : source;
   // A payload imported between slash delimiters may contain literal
   // dollars. Choose a spelling whose FIRST closer is the authored end.
   const auto fence=display ? QStringLiteral("$$") : QStringLiteral("$");
+  if (Formula::Payload::needsProtection(source,inCell || QTextCursor(block).currentTable(),linked(format)))
+    return fence+Formula::Payload::protect(source)+fence;
   const auto dollars=fence+payload+fence;
   if ((display || !payload.startsWith(u'$')) &&
       Formula::MathScope::close(dollars,int(fence.size()),true,display)==fence.size()+payload.size())
@@ -28,60 +30,42 @@ QString formulaText(const QTextCharFormat &format, const QTextBlock &block, bool
   const auto spaced=display ? QStringLiteral("\\[ ")+payload+QStringLiteral(" \\]")
                             : QStringLiteral("\\( ")+payload+QStringLiteral(" \\)");
   if (Formula::MathScope::close(spaced,2,false,display)==4+payload.size()) return spaced;
-  return dollars;
+  // No native spelling owns the entire payload. Escape its data
+  // exactly once before adding the outer pair.
+  return fence+Formula::Payload::protect(source)+fence;
 }
 
 namespace {
 // Only logical markup creates boundaries. In particular, changing the
 // display font within a word cannot restart a paragraph or a link.
-QString linkTarget(QString path, QString title, bool cell) {
-  // MD4C decodes both attributes. Quote authored syntax before
-  // appending the optional title or introducing table references.
-  path.replace('&', "&amp;").replace('\\', "&#92;");
-  title.replace('&', "&amp;");
-  path.replace(' ', "%20").replace('(', "%28").replace(')', "%29");
+QString linkTarget(QStringView path, QStringView title, bool metadata=false) {
+  // Empty destinations with titles require an explicit empty path. A
+  // percent escape belongs to the URL itself, never to this syntax layer.
+  QString target = path.isEmpty() ? QStringLiteral("<>") : LinkText::attribute(path,false,false);
   if (!title.isEmpty())
-    path += " \"" + title.replace('\\', "\\\\").replace('"', "\\\"") + "\"";
-  // Table fields are separated before link attributes are decoded.
-  // Both the destination and the optional title must remain one field.
-  if (cell) path.replace('|', "&#124;");
-  return path;
+    target += " \"" + LinkText::attribute(title,true,metadata) + "\"";
+  return target;
 }
 
 QString imageMarkup(const QTextCharFormat &f, bool pure, bool cell) {
   const auto img = f.toImageFormat();
-  QString alt = img.stringProperty(QTextFormat::ImageAltText);
-  alt.replace(']', "&#93;").replace('|', "&#124;");
-  const int dimensions = f.intProperty(ImageMeta::ExplicitSize);
-  if (!pure || dimensions) {
-    const double width = f.hasProperty(ImageMeta::WantedWidth)
-        ? f.doubleProperty(ImageMeta::WantedWidth) : ZoomMeta::baseImageWidth(f);
-    const double height = f.hasProperty(ImageMeta::WantedHeight)
-        ? f.doubleProperty(ImageMeta::WantedHeight) : ZoomMeta::baseImageHeight(f);
-    if (width > 0) {
-      alt += cell ? ";size=" : "|";
-      alt += QString::number(qRound(width));
-      if (height > 0 && dimensions != 1)
-        alt += "x" + QString::number(qRound(height));
-    }
+  QString alt = LinkText::encode(img.stringProperty(QTextFormat::ImageAltText));
+  const auto placement=ImageMeta::Placement::read(f,!pure);
+  if (placement.width) {
+    alt += cell ? ";size=" : "|";
+    alt += LinkText::digits(placement.width);
+    if (placement.height)
+      alt += "x" + LinkText::digits(placement.height);
   }
   auto title = img.stringProperty(QTextFormat::ImageTitle);
   const auto original = img.stringProperty(ImageMeta::Original);
-  if (!pure && !original.isEmpty() && img.doubleProperty(ImageMeta::Rotation))
-    title = "guidance:rotate=" + QString::number(img.doubleProperty(ImageMeta::Rotation)) +
-            ";original=" + QString::fromLatin1(QUrl::toPercentEncoding(original, "/"));
-  return "![" + alt + "](" + linkTarget(img.name(), title, cell) + ")";
-}
-
-// Table parsing already respects matching backticks. Backslashes within
-// a code span are literal, so escaping a pipe would add user-visible text.
-QString codeSpan(QString text) {
-  QString fence = "`";
-  while (text.contains(fence)) fence += '`';
-  if (text.startsWith('`') || text.endsWith('`') ||
-      (text.startsWith(' ') && text.endsWith(' ') && text.count(' ') != text.size()))
-    text = ' ' + text + ' ';
-  return fence + text + fence;
+  const bool rotated=!pure && !original.isEmpty() && img.doubleProperty(ImageMeta::Rotation);
+  if (rotated) {
+    auto record="guidance:rotate=" + QString::number(img.doubleProperty(ImageMeta::Rotation));
+    if (!title.isEmpty()) record+=";title="+QString::fromLatin1(QUrl::toPercentEncoding(title));
+    title=record+";original="+QString::fromLatin1(QUrl::toPercentEncoding(original,"/"));
+  }
+  return "![" + alt + "](" + linkTarget(img.name(), title, rotated) + ")";
 }
 
 QString literal(QStringView text, bool cell, bool escaped, bool start, bool label) {
@@ -148,12 +132,13 @@ QString literal(QStringView text, bool cell, bool escaped, bool start, bool labe
 class InlineWriter {
   const bool pure, cell, heading, independent;
   QString result;
+  bool inLink=false;
   QString href, title, label;
   QStringList css;
   QString styled;
   QList<EmphasisRun> runs;
 
-  QString &output() { return href.isEmpty() ? result : label; }
+  QString &output() { return inLink ? label : result; }
   static void appendRun(QString &dest, const QString &text) {
     if (!dest.isEmpty() && !text.isEmpty()) {
       // A delimiter touching punctuation on the inside and a word
@@ -167,7 +152,8 @@ class InlineWriter {
       while (escape && dest[escape-1]==u'\\') --escape;
       const bool escapedStar = i+1==dest.size() && (i-escape)%2;
       const bool escapedPrevious = dest.size()>=2 && dest[dest.size()-2]==u'\\';
-      if ((dest.back()==text.front() && QStringView(u"*`~").contains(text.front())) ||
+      if ((dest.back()==text.front() && QStringView(u"*~").contains(text.front())) ||
+          InlineCode::joins(dest,text) ||
           (i && i<dest.size() && !escapedStar && punct(dest[i-1]) && word(text.front())) ||
           (j && j<text.size() && punct(text[j]) && (word(dest.back()) || escapedPrevious)))
         dest+="<!---->";
@@ -182,37 +168,39 @@ class InlineWriter {
     }
     if (runs.isEmpty()) return;
     if (runs.size() == 1 && !runs.first().style)
-      appendRun(output(),literal(runs.first().text, cell, false, output().isEmpty(), !href.isEmpty()));
+      appendRun(output(),literal(runs.first().text, cell, false, output().isEmpty(), inLink));
     else {
       for (auto &run : runs) {
         if (run.quoted) continue;
-        run.text=literal(run.text, cell, false, false, !href.isEmpty());
+        run.text=literal(run.text, cell, false, false, inLink);
         run.quoted=true;
       }
       appendRun(output(),nestedEmphasis(runs, 0, runs.size()));
     }
     runs.clear();
   }
-  void link(const QString &next = {}, const QString &tooltip = {}) {
-    if (href == next && title == tooltip) return;
+  void link(const QTextCharFormat &face = {}) {
+    const bool active=linked(face);
+    const auto next=face.anchorHref();
+    const auto tooltip=face.toolTip();
+    if (inLink==active && (!active || (href==next && title==tooltip))) return;
     // Decide at the link boundary, never at a font or emphasis boundary.
-    if (!href.isEmpty() && label.isEmpty() && styled.isEmpty() && runs.size()==1 &&
+    if (inLink && label.isEmpty() && styled.isEmpty() && runs.size()==1 &&
         !runs.first().style && !runs.first().quoted && LinkText::plain(runs.first().text, independent)) {
       label = std::move(runs.first().text);
       runs.clear();
     } else {
       flush();
     }
-    if (!href.isEmpty()) {
-      int depth = 0;
-      for (auto c : std::as_const(label)) {
-        if (c == '[') ++depth;
-        else if (c == ']' && --depth < 0) break;
-      }
-      if (depth) label.replace('[', "\\[").replace(']', "\\]");
-      result += "[" + label + "](" + linkTarget(href, title, cell) + ")";
+    if (inLink) {
+      // The label contains independently encoded objects, including
+      // images. Never rewrite a bracket owned by an inner encoder.
+      // A literal exclamation mark cannot claim the next link as an image.
+      if (result.endsWith(u'!')) result+="<!---->";
+      result += "[" + label + "](" + linkTarget(href, title) + ")";
       label.clear();
     }
+    inLink = active;
     href = next;
     title = tooltip;
   }
@@ -247,10 +235,10 @@ class InlineWriter {
     if ((!word(before) || left) && (!word(after) || right)) {
       if (!style.isEmpty() || (!left && !right)) return false;
       if (!styled.isEmpty() || (!runs.isEmpty() && !runs.last().style)) flush();
-      runs.append({marks,codeSpan(text),true});
+      runs.append({marks,InlineCode::write(text,cell,inLink),true});
       return true;
     }
-    auto marked = codeSpan(text);
+    auto marked = InlineCode::write(text,cell,inLink);
     if (marks & EmphasisRun::Bold) marked = "<strong>" + marked + "</strong>";
     if (marks & EmphasisRun::Italic) marked = "<em>" + marked + "</em>";
     if (marks & EmphasisRun::Strike) marked = "<del>" + marked + "</del>";
@@ -280,10 +268,12 @@ public:
       QStringList style;
       if (f.hasProperty(Ruby::Reading)) {
         const auto ruby = Ruby::markup(it, heading, pure, &style);
-        link(f.anchorHref(), f.toolTip());
+        // Ruby may cover several independently linked base fragments.
+        // Those anchors are emitted within the annotation itself.
+        link();
         markup(ruby, style);
       } else if (f.isImageFormat()) {
-        link(f.anchorHref(), f.toolTip());
+        link(f);
         if (FormulaMeta::isFormula(f)) {
           if (!pure) style = inlineCss(f);
           markup(formulaText(f, b, cell).repeated(frag.length()), style);
@@ -291,7 +281,7 @@ public:
           markup(imageMarkup(f, pure, cell).repeated(frag.length()));
         }
       } else if (f.fontFixedPitch()) {
-        link(f.anchorHref(), f.toolTip());
+        link(f);
         if (!pure) style = inlineCss(f);
         const auto marks=emphasis(f);
         auto text = frag.text();
@@ -300,7 +290,8 @@ public:
           const auto part = next.fragment();
           const auto other = part.charFormat();
           if (!other.fontFixedPitch() || other.isImageFormat() || other.hasProperty(Ruby::Reading) ||
-              emphasis(other)!=marks || other.anchorHref() != f.anchorHref() || other.toolTip() != f.toolTip() ||
+              emphasis(other)!=marks || linked(other)!=inLink ||
+              other.anchorHref() != f.anchorHref() || other.toolTip() != f.toolTip() ||
               (!pure && inlineCss(other) != style)) break;
           text += part.text();
           it = next;
@@ -308,7 +299,7 @@ public:
         // Code quotes its payload, not its enclosing emphasis. Coalesce
         // only equal runs so a style transition survives re-import.
         if (!joinCode(frag,text,style,marks,b,next))
-          markup(wrapEmphasis(codeSpan(text),marks & EmphasisRun::Bold,
+          markup(wrapEmphasis(InlineCode::write(text,cell,inLink),marks & EmphasisRun::Bold,
                             marks & EmphasisRun::Italic,marks & EmphasisRun::Strike),style);
       } else if (f.boolProperty(InlineMeta::Escaped) && !special(f)) {
         link();
@@ -319,7 +310,7 @@ public:
           link();
           markup(QString(content).replace(QChar::LineSeparator, QStringLiteral("<br/>")), style);
         } else {
-          link(f.anchorHref(), f.toolTip());
+          link(f);
           prose(frag.text(), f);
         }
       }
@@ -339,7 +330,7 @@ public:
 };
 } // namespace
 
-QString quoteCode(const QString &literal) { return codeSpan(literal); }
+QString quoteCode(const QString &literal) { return InlineCode::write(literal,true,true); }
 
 static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool inCell, bool afterTable,
                              bool complete=true, bool attachStyles=true, bool standalone=false) {
@@ -367,6 +358,22 @@ QString write(QTextDocument *doc, bool pure, bool inCell) {
   // of the file. Only a standalone export has the whole definition scope.
   const bool independent = !inCell && doc->find(QStringLiteral("]:")).isNull();
   return writeSequence(doc->begin(),doc->lastBlock(),pure,inCell,false,true,true,independent);
+}
+// Preserve semantic fragment properties, never Qt's synthesized HTML.
+QString writeInlineSlice(const QTextBlock &block, int start, int stop, bool pure) {
+  if (verbatim(block)) return block.text().mid(start-block.position(),stop-start);
+  QTextDocument slice;
+  slice.setUndoRedoEnabled(false);
+  slice.setLayoutEnabled(false);
+  QTextCursor out(&slice);
+  for (auto it=block.begin(); !it.atEnd(); ++it) {
+    const auto fragment=it.fragment();
+    const int a=qMax(start,fragment.position());
+    const int z=qMin(stop,fragment.position()+fragment.length());
+    if (a<z) out.insertText(fragment.text().mid(a-fragment.position(),z-a),fragment.charFormat());
+  }
+  const auto row=slice.begin();
+  return InlineWriter(row,pure,false).render(row);
 }
 QString writeOwner(QTextBlock first, QTextBlock last, bool pure) {
   return writeSequence(first,last,pure,false,false,false,false);

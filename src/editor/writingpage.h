@@ -722,12 +722,8 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
     auto format = selected.charFormat().toImageFormat();
     // The grip moves in viewport pixels. A projected zoom can differ
     // from the live document's scale until the next native layout.
-    const double documentScale = ZoomMeta::factor(document());
-    const double toDocument = documentScale / surface.displayZoom();
-    ZoomMeta::setDisplayImageSize(format, newW * toDocument, newH * toDocument, documentScale);
-    format.setProperty(ImageMeta::ExplicitSize, 2);
-    format.clearProperty(ImageMeta::WantedWidth);
-    format.clearProperty(ImageMeta::WantedHeight);
+    const double scale = ZoomMeta::usableFactor(surface.displayZoom());
+    ImageMeta::Placement::setSize(format,newW/scale,newH/scale,ZoomMeta::factor(document()));
     selected.setCharFormat(format);
     selectedImage = dragImagePos;
     viewport()->update();
@@ -6475,8 +6471,8 @@ public:
     const bool customCaret = !composing && !caretBounds.isEmpty();
     const auto damage = Rendering::canvasDamage(event->region());
     surface.present(frame, [&] {
-      if (!frame.shades.isEmpty())
-        MonoMetrics::drawUnderlay(viewport(), frame, damage);
+      if (!frame.codeShades.isEmpty())
+        MonoMetrics::drawCodeUnderlay(viewport(), frame, damage);
       // Switching painters for composition also moves existing glyphs on
       // fractional displays. Let the same layout draw the IME's own caret.
       MonoMetrics::drawRichText(this, damage.boundingRect(), frame, composing && caretOn ? preeditCaret : -1);

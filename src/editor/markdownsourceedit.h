@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/writingpage.h"
+#include "document/location.h"
 #include "editor/sourceoutline.h"
 #include "editor/sourcegrid.h"
 
@@ -16,6 +17,8 @@ public:
   struct Link {
     QString href;
     bool image = false;
+    int start=-1, closing=-1, past=-1;
+    QString suffix;
   };
 private:
   Link pressedLink;
@@ -190,6 +193,46 @@ public:
     if (hit.isNull() || codeBlock(hit.block()) ||
         (highlighter() && highlighter()->isPosInACodeSpan(hit.blockNumber(), hit.positionInBlock())))
       return {};
+    const auto raw=hit.block().text();
+    const int pos=hit.positionInBlock();
+    if (raw.contains(u"](")) {
+      // Walk the raw label stack once. A nested image owns only its
+      // own clickable range. Its target is opaque to the outer label.
+      using Location=SourceFormat::Location;
+      QList<int> starts;
+      for (int close=0;close<raw.size();++close) {
+        if (raw[close]==u'\\') { ++close; continue; }
+        if (raw[close]==u'[') { starts.append(close); continue; }
+        if (raw[close]!=u']' || starts.isEmpty()) continue;
+        const int candidate=starts.takeLast();
+        if (close+1>=raw.size() || raw[close+1]!=u'(') continue;
+        const int end=Location::close(raw,close+1,Location::Syntax::Target);
+        if (end<0) continue;
+        if (end<pos || candidate>pos+1) { close=end; continue; }
+        const auto target=QStringView(raw).sliced(close+2,end-close-2).trimmed();
+        const bool angle=target.startsWith(u'<');
+        qsizetype stop=int(angle);
+        while (stop<target.size()) {
+          const auto c=target[stop];
+          if (angle ? c==u'>' : c.isSpace()) break;
+          if (c==u'\\' && stop+1<target.size()) ++stop;
+          ++stop;
+        }
+        if (angle && stop==target.size()) continue;
+        const auto path=target.sliced(int(angle),stop-int(angle));
+        const auto suffix=target.sliced(stop+int(angle));
+        if (!suffix.isEmpty() && !suffix.front().isSpace()) continue;
+        bool image=candidate>0 && raw[candidate-1]==u'!';
+        if (image) {
+          int at=candidate-1;
+          while (at && raw[at-1]==u'\\') --at;
+          image=(candidate-1-at)%2==0;
+        }
+        if (candidate-int(image)>pos) { close=end; continue; }
+        const auto href=SourceFormat::decodeDestination(path);
+        return {href,image,candidate-int(image),close,end+1,suffix.toString()};
+      }
+    }
     if (const auto image = imageAt(hit); !image.isEmpty())
       return {image, true};
     return {getMarkdownUrlAtPosition(hit.block().text(), hit.positionInBlock())};

@@ -19,7 +19,11 @@ def css_program(b):
     size = ("value.size",)
     expect(cond, ("<","i",size))
     expect(step, ("++","i"))
-    char,choice = body["inner"]
+    char,record,choice = body["inner"]
+    condition,emit=record["inner"]
+    expect(condition,("&&",("&&",("&&","cuts",("quote.isNull",)),("expected.isEmpty",)),
+                        ("operator==","c","separator")))
+    expect(emit,("cuts.append","i"))
     expect(init(char,"c"), ("operator[]","value","i"))
     slash, skip, quoted = choice["inner"]
     expect(slash, ("operator==","c","92"))
@@ -91,6 +95,8 @@ Fixpoint cssRun st (input:Text) :=
 Definition closed st :=
   match st with Plain [] 0 | Slash []=>true | _=>false end.
 Definition closedCss text := closed (cssRun (Plain [] 0) text).
+(* A pending slash is ordinary data before either separator. *)
+Definition fieldBoundary st separator c := andb (closed st) (Nat.eqb c separator).
 """
 
 def check_coordinates(m):
@@ -303,7 +309,9 @@ def extract_scopes():
     check_coordinates({**methods("editor/editor.h","Editor",{"writeCellRange":3}),
                        **methods("editor/bodyowners.h","Logical::BodyOwners",{"cell":4})})
     css=editor_declaration("../document/cssbalance.h","Markdown::closedCss","FunctionDecl","closedCss")
-    return css_program(css["inner"][-1]["inner"])+assembly()+tag_program()
+    returned(unique(css["inner"][-1]["inner"]),("scanCss","value",("defaultValue","QChar"),"nullptr"))
+    scan=editor_declaration("../document/cssbalance.h","Markdown::scanCss","FunctionDecl","scanCss")
+    return css_program(scan["inner"][-1]["inner"])+assembly()+tag_program()
 
 
 def assembly():
@@ -401,7 +409,7 @@ def check_tags(b):
     expect(loop[2],("&&",("<","n",("lines.size",)),("<",(nth,"first"),"styleEnd")))
     expect(loop[-1],("=",(nth,"broken"),(">",(nth,"end"),(nth,"first"))))
     test,damage=tag[5]["inner"][-1]["inner"]
-    expect(test,("!",("closedCss",("attribute.capturedView",("attribute.lastCapturedIndex",)))))
+    expect(test,("!",("closedCss",("decodeEntities",("attribute.capturedView",("attribute.lastCapturedIndex",))))))
     expect(damage,("=","r.broken",True))
     open_,push,close=tag[-1]["inner"]
     expect(open_,((("m.capturedView","2"),"isEmpty"),))

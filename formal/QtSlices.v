@@ -40,22 +40,16 @@ Proof. revert n. induction x;intros [|n];cbn;auto. now rewrite IHx. Qed.
 Lemma leftover n k : n-Nat.min k n=n-k.
 Proof. revert n. induction k;intros [|n];cbn;auto. Qed.
 
-(* Block bodies contain no native paragraph separator. Frame markers,
-   hard/soft breaks, NBSP, U+FFFC and arbitrary code units may occur.
-   The correspondence with full capture uses only the delimiter rule. *)
-Fixpoint validRows paragraph (bs:list Row) :=
- match bs with []=>True | (chars,_)::more=>
-   map (unitAt paragraph) chars=chars /\ validRows paragraph more end.
-Theorem scan_exact paragraph bs :
- validRows paragraph bs ->
- forall i n,walkRows paragraph bs i n=selected (map (unitAt paragraph) (wire bs)) i n.
+(* Every code unit contributes exactly once to the raw slice.
+   A paragraph marker inside a block follows the same rule as an edge. *)
+Theorem scan_exact bs :
+ forall i n,walkRows bs i n=selected (wire bs) i n.
 Proof.
- intro V. induction bs as [|[s e] rest IH];intros i n.
+ induction bs as [|[s e] rest IH];intros i n.
  - unfold selected. now destruct i,n.
- - destruct V as [M V]. specialize (IH V). cbn [walkRows wire].
-   rewrite mapped_join,M. cbn [map]. unfold selected.
+ - cbn [walkRows wire]. unfold selected.
    destruct (Nat.ltb (length s) i) eqn:B.
-   + apply le_bool in B. change (s ++ unitAt paragraph e :: map (unitAt paragraph) (wire rest)) with (s ++ [unitAt paragraph e] ++ map (unitAt paragraph) (wire rest)). rewrite (app_assoc s [unitAt paragraph e]).
+   + apply le_bool in B. change (s ++ e :: wire rest) with (s ++ [e] ++ wire rest). rewrite (app_assoc s [e]).
      rewrite drop_later;rewrite length_app;cbn [length];rewrite (comm (length s));[apply IH|exact B].
    + apply less_true in B. apply le_bool in B. rewrite drop_inside by exact B.
      rewrite any_chunk,take_join,leftover,<-tail_len.
@@ -76,12 +70,13 @@ Proof.
  - destruct s;[reflexivity|apply IH,le_S_n,L].
 Qed.
 Theorem bounded_equals_bulk paragraph bs i n :
- validRows paragraph bs -> i+n<=length (wire bs)-1 ->
+ i+n<=length (wire bs)-1 ->
  boundedRead paragraph bs i n=selected (wholeRead paragraph bs) i n.
 Proof.
- intros V B. unfold boundedRead,badSlice,wholeRead. rewrite mapped_take,truncate by exact B.
+ intro B. unfold boundedRead,badSlice,wholeRead. rewrite mapped_take,truncate by exact B.
  apply le_bool,less_false in B. rewrite B. cbn [negb orb].
- destruct n;[reflexivity|apply scan_exact,V].
+ destruct n;[reflexivity|]. rewrite scan_exact. unfold selected.
+ now rewrite mapped_take,mapped_drop.
 Qed.
 Theorem no_terminal paragraph bs i n :
  length (wire bs)-1<i+n -> boundedRead paragraph bs i n=[].

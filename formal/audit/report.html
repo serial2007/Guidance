@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Guidance · 定理与证明依赖</title>
+<style>
+*{box-sizing:border-box}body{background:#f6f6f1;color:#182f33;font:15px/1.6 system-ui,sans-serif;margin:0}
+header,main{max-width:1500px;margin:auto;padding:20px 3vw}header{padding-bottom:4px}
+.dim,small{color:#516566}h1,h2,h3{margin:6px 0 12px;line-height:1.36}h1{font-size:26px}h2{font:600 20px/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
+h3{font-size:15px;margin-top:21px}button,input,select{font:inherit;color:inherit;padding:7px 10px;border-radius:6px;background:white;border:1px solid #c9d5d0}
+button{cursor:pointer}button:hover,a:hover{background:#e0f4ef}button[aria-pressed=true]{background:#125e58;color:white}
+main{display:grid;grid-template-columns:minmax(290px,29%) minmax(0,1fr);gap:22px}
+aside,article{background:white;border:1px solid #d5dcd7;border-radius:12px;padding:20px}
+aside{position:sticky;top:12px;align-self:start}aside input,aside select{width:100%;margin-bottom:8px}
+nav,.links{display:flex;flex-wrap:wrap;gap:7px}nav{padding:8px 0}a{color:#065c5d;text-decoration:none;overflow-wrap:anywhere}
+.links a{font:13px/1.5 ui-monospace,monospace;border:1px solid #cbe0da;border-radius:5px;padding:4px 8px}
+#list{max-height:58vh;overflow:auto;margin-top:10px}#list a{display:block;border-top:1px solid #ebefec;padding:7px 6px;font:13px/1.55 ui-monospace,monospace}
+#list a[aria-current=true]{background:#dff2ee;color:#043f3e}#list a b{display:block;font:12px system-ui;color:#536866}
+code,pre{font:14px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;white-space:pre-wrap}pre{padding:13px;background:#f2f6f5;border-radius:6px;margin:5px 0}
+ol{padding-left:32px}li{padding:4px 6px;border-bottom:1px solid #edf1ef}li::marker{color:#708384}
+#note{border-left:3px solid #be6d2f;padding:8px 15px;margin:12px 0;background:#fff6ec}summary{cursor:pointer}details{margin-top:16px}
+@media(max-width:820px){main{display:block}aside{position:static;margin-bottom:15px}#list{max-height:170px}}
+</style>
+<header>
+<div class="dim">GUIDANCE　/　ROCQ</div>
+<h1>定理的前提、结论与依赖</h1>
+<div id="stats"></div>
+<nav id="roots"></nav>
+<small>选择一条定理，追溯它用到的证明，或查看哪些定理引用它。范围按核验过的证明项计算，包含起点自身。未进入所选链的定理可能服务于其他目标。</small>
+</header>
+<main>
+<aside>
+<input id="search" type="search" aria-label="搜索定理" placeholder="搜索名称、前提或结论">
+<select id="scope" aria-label="范围"><option value="all">所有命名证明</option><option value="root">通知序列的依赖链</option><option value="other">未进入该链</option><option value="closure">当前定理的全部依赖</option><option value="ends">未被其他命名证明引用</option></select>
+<select id="modules" aria-label="模块"><option value="">所有模块</option></select>
+<div class="dim" id="hits"></div><div id="list"></div>
+</aside>
+<article>
+<small id="meta"></small><h2 id="name"></h2><div id="note"></div>
+<details><summary id="paramTitle"></summary><pre id="params"></pre></details>
+<h3 id="assumptions"></h3><ol id="premises"></ol>
+<h3>结论</h3><pre id="conclusion"></pre>
+<details><summary>完整声明与参数</summary><pre id="spec"></pre></details>
+<h3 id="usesTitle"></h3><div class="links" id="uses"></div>
+<h3 id="typeTitle"></h3><div class="links" id="type"></div>
+<h3 id="usersTitle"></h3><div class="links" id="users"></div>
+<details><summary>如何理解这张图</summary>
+<p>Rocq 编译生成的 .glob 提供名称和行号。只读分析器遍历核验后的类型与证明项，沿定义展开引用关系，遇到下一个命名证明即停止。JSON 还保留常量的直接引用。</p>
+<p>全称参数与类型单列输入及函数参数。函数参数本身可能隐藏尚未精化的解析器或写入器。前提栏列出最外层参数中类型属于 Prop 的条件，展开顶层 let 绑定。条件分支、匹配表达式、等价式和嵌套量词仍须阅读完整声明。箭头表示使用过某条证明。它无法判定运行时观察是否可信，也无法自动证明每个 C++ 入口都满足前提。</p>
+</details>
+</article>
+</main>
+<script>
+const data=/*PROOF_DATA*/;
+const byId=id=>document.getElementById(id), proofs=data.proofs, keys=Object.keys(proofs);
+const roots=[
+ ['统一入口',data.root,'核对每次通知和正文索引使用的实际区间及前一版本。进入单对象写回、重开、结构恢复等分支时，仍须满足分支内的条件。'],
+ ['通知序列','SignalHistory.at_every_callback','从每次成功的前缀重建上一版本。顶层要求 Qt 如实报告受影响范围，分支内另有适用条件。该定理不保证每次通知都能产生单对象原文写入。'],
+ ['重开与绘制','MarkerPaint.reopened_presentation','任意模型操作序列稳定后，当前帧的原生调用直接使用与重开一致的内容。需要有效帧和统一的原生布局。'],
+ ['链接反解','AnchorGuard.round_trip','链接的原始完整写出串决定网址、标题、文字和对象序列。'],
+ ['链接唯一性','AnchorStream.unique_link','同一写出串不会产生两组不同的外层属性或内部载荷。'],
+ ['嵌套对象','AnchorObjects.linked_objects','外层标签先取得完整范围，再按各自语法读回内部代码、公式和图片。'],
+ ['链接替换','AnchorSeries.replace_links','对任意相邻完整链接替换、整串重读并撤销。'],
+ ['混排反解','CodeStream.complete_stream','编码器从左追加。解析器从完整字符串独立恢复行内代码、公式和图片的顺序与内容。'],
+ ['混排唯一性','CodeStream.unique_order','相同原文只能还原同一逻辑序列。'],
+ ['代码接缝','CodeIndex.exposed_deletion','删除两段行内代码之间的区间，重建必要的分隔并验证撤销。'],
+ ['行内代码','CodeSpan.code_round_trip','求出行内代码的闭合位置，消除填充后还原原始载荷。后缀条件由混排定理保证。'],
+ ['围栏代码','BlockCodec.reopen_after_edit','从编辑和持久化后的完整块恢复语言、围栏种类和每个代码单元。'],
+ ['代码单元格','CodeField.field_display','从无额外样式的完整表格代码字段取回语言和代码正文。'],
+ ['整串解码','ObjectStream.all_payloads','仅从完整字串按顺序恢复任意相邻的公式和图片，不接收对象边界。'],
+ ['顺序唯一','ObjectStream.unambiguous','任意两组公式和图片若写出同一串，规范化载荷序列必相同。'],
+ ['恢复与撤销','RecoveryStream.recover_in_stream','从选区裁剪单个公式，替换旧对象区间并重读整个序列，逆操作恢复旧原文。'],
+ ['公式反解','FormulaCodec.full_round_trip','所有普通候选都失败时也能解码原 TeX，未假设围栏可用。'],
+ ['图片反解','TargetCodec.image_round_trip','从完整图片标记重读路径、标题、说明和尺寸。'],
+ ['属性反解','AttributeCodec.attribute_round_trip','先分离目标再解码实体，已还原的数据不参与第二轮解析。'],
+ ['正文背景','MarkerPaint.reopened_background','正文视图的底色与原生绘制。此结论不对 Qt 实际像素作断言。'],
+ ['高亮写入','InkRange.dispatched_ranges','批量格式调用不会超出获准片段和已投影选区的交集。'],
+ ['选区与写回','InkRange.identical_slice','按片段求交后拼接，等于在带对象属性的整段上截取选区。'],
+ ['图片定界','ImageSpelling.encoded_occurrence','由说明文字和观测尺寸确定标签结束位置、对象范围、重放与撤销。链接目标需满足目标语法。'],
+ ['路径与标题','TargetCodec.decoded_anchor','分别恢复超链接的路径与标题。'],
+ ['图片尺寸','ImageNumber.encoded_label','任意输入尺寸经规范化、十进制编码和独立重读，恢复对应的说明与尺寸。'],
+ ['正文绘制','MarkerPaint.completed_frame','每次正文绘制只把完整文档布局送画一次。列表标记没有独立的裁剪或平移。'],
+ ['分块绘制','MarkerPaint.projected_frame','已发布的布局和流均有效时，恰好按顺序访问每个可见叶一次。'],
+ ['原生调用','SignalHistory.typed_history','将调用实参、读取句柄和同一次历史前缀关联。旧镜像与读句柄仍属运行环境契约。'],
+ ['通知分流','SignalRecovery.signal_to_reopen','原生归一化与收窄后，额外回执禁止复用预写载荷。仅满足对象和容量条件的单列分支进入下游重开定理。'],
+ ['两翼归属','NativeEnvelope.actual_envelope','实际两翼宽度由收窄规则推出。独立变化分别回放，不能并入中央修改。'],
+ ['单对象恢复','RecoveryEnd.notification_whole','按原始光标位置查找对象，覆盖已匹配提议与当前片段回退两条路径。仅对满足写入契约的操作推导提交结果。'],
+ ['结构性恢复','StructuralRoute.structural_or_general','结构分支须重新读出与当前文档相同的文字、表格和块属性，否则继续处理当前内容。'],
+ ['授权范围','WholeGap.total_delivery','两种候选结果都在同一授权范围内。回退写入时，选中范围外的标记也得到保留。'],
+ ['数学字体','TexFace.nested_math','数学字体与文字框的字体状态分别传递。该结论覆盖文字嵌套和显式字体指令，止于字形选择之前。'],
+ ['单对象删除','OccurrenceClosure.erase_occurrence','这里从原文推导两端。仍需提供 Qt 的列数映射、同一修订的通知契约和合法 UTF-16 边界。'],
+ ['通知与重开','UnifiedClosure.notification_to_reopen','写回字符串是独立参数。这里还要求找到切口并具备原文写入权限。'],
+ ['多处写入','FrozenPairing.commit_and_repair','同一有序批次的局部拼接和提交结果相等。实际块归属列表如何生成仍需证明。'],
+ ['重开总定理','EditClosure.local_equals_reopened','作用于字符串请求模型，未直接接收原始 Qt 信号。'],
+ ['载荷缺口','UnifiedClosure.two_consistent_writes','等长但不同的写回内容可以分别满足重开一致性。必须单独连接输入意图和实际载荷。'],
+ ['归属缺口','OccurrenceClosure.equal_totals_different_owner','相邻对象交换可见性后，总列数可以不变，两个合法切口仍会不同。'],
+ ['冲突恢复','RecoveryTotal.never_reuse_rejected','判定发生冲突的块必须从当前内容重新导出，旧候选不能参与最终选择。'],
+ ['对象归属','ObjectBinding.object_at_iff','核对顺序、对象种类、载荷和显示模式，缺失的对象无法借用相邻锚点。'],
+ ['窄选区','RecoveryBridge.projected_recovery','候选全部被排除时，按照原始对象区间拼入选中 Qt 片段的导出内容。'],
+ ['提交与重读','RecoveryPublication.recovered_publication','已取得完整计划的恢复提交。只允许覆盖已分配的原文区间。'],
+ ['编码器边界','RecoveryPublication.residual','重读一致还需要证明现场导出器能正确表达被修改的内容。']
+];
+let current='',reach;
+function closure(k){let s=new Set, todo=[k];while(todo.length){const t=todo.pop();if(!s.has(t)){s.add(t);todo.push(...proofs[t].needs)}}return s}
+function addLink(container,key,short=false){
+ const a=document.createElement('a');a.href='#'+encodeURIComponent(key);a.setAttribute('aria-current',String(current===key));
+ if(short){const b=document.createElement('b');b.textContent=proofs[key].module;a.append(b,key.slice(proofs[key].module.length+1))}
+ else a.textContent=key;container.append(a)
+}
+function listed(){
+ const query=byId('search').value.trim().toLowerCase(), mode=byId('scope').value, m=byId('modules').value;
+ const list=byId('list');list.replaceChildren();let n=0;
+ for(const key of keys){
+  const r=proofs[key];if(m&&r.module!==m)continue;
+  if(mode==='root'&&!r.inRoot||mode==='other'&&r.inRoot||mode==='closure'&&!reach.has(key)||mode==='ends'&&r.users.length)continue;
+  if(query&&!(key+' '+r.statement+' '+r.conclusion).toLowerCase().includes(query))continue;
+  n++;addLink(list,key,true)
+ }
+ byId('hits').textContent=n+' 条命名证明';
+}
+function show(){
+ const k=decodeURIComponent(location.hash.slice(1));current=Object.hasOwn(proofs,k)?k:data.root;reach=closure(current);
+ const r=proofs[current], path=roots.find(t=>t[1]===current);
+ byId('name').textContent=current;
+ byId('meta').textContent=r.module+'.v · 第 '+r.line+' 行　/　依赖链共 '+r.closure+' 条　/　'+(r.inRoot?'在通知序列链内':'在通知序列链外');
+ byId('note').hidden=!path;byId('note').textContent=path?path[2]:'';
+ byId('spec').textContent=r.statement;byId('conclusion').textContent=r.conclusion;
+ byId('paramTitle').textContent='全称参数与类型 · '+r.parameters.length;
+ byId('params').textContent=r.parameters.join('\n');
+ byId('assumptions').textContent='显式前提 · '+r.premises.length;
+ const ol=byId('premises');ol.replaceChildren();
+ for(const s of r.premises){const li=document.createElement('li'),c=document.createElement('code');c.textContent=s;li.append(c);ol.append(li)}
+ for(const [id,title,refs] of [['uses','证明项使用',r.inBody],['type','类型引用',r.inType],['users','被以下证明使用',r.users]]){
+  byId(id+'Title').textContent=title+' · '+refs.length;
+  const block=byId(id);block.replaceChildren();for(const n of refs)addLink(block,n)
+ }
+ for(const b of byId('roots').children)b.setAttribute('aria-pressed',String(b.dataset.key===current));
+ listed()
+}
+byId('stats').textContent=data.modules.length+' 个模块　·　'+keys.length+' 条命名证明　·　普通通知序列依赖链共 '+data.reachable+' 条';
+for(const [label,key] of roots){const b=document.createElement('button');b.textContent=label;b.dataset.key=key;b.onclick=()=>{location.hash=key};byId('roots').append(b)}
+for(const mod of [...new Set(keys.map(k=>proofs[k].module))])byId('modules').add(new Option(mod,mod));
+for(const id of ['search','scope','modules'])byId(id).addEventListener('input',listed);
+window.addEventListener('hashchange',show);show();
+</script>
+</html>

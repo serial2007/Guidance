@@ -35,13 +35,12 @@ inline void alignGrid(const QTextBlock &block) {
   }
 }
 
-// Measure the actual paint block. A projected leaf can have a different
-// font and ascent from the live editing document. Only a text label
-// requires a separate baseline correction.
+// Hit geometry only. The document layout paints all list styles in
+// its own coordinate system. No marker carries a paint translation.
 struct ListGutter {
   QRect native;
-  int shift = 0;
-  QRect aligned() const { return native.translated(0, shift); }
+  static constexpr int shift = 0;
+  QRect aligned() const { return native; }
 
   static ListGutter measure(const QTextBlock &block, QPointF origin) {
     auto *list = block.textList();
@@ -50,7 +49,7 @@ struct ListGutter {
     const auto text = line.naturalTextRect();
     const auto top = origin.toPoint() + text.topLeft().toPoint();
     const QFontMetrics font(block.charFormat().font(), block.document()->documentLayout()->paintDevice());
-    const int dy = qRound(line.y() + line.ascent()) - font.ascent() - qRound(text.top());
+    const int dy = qRound(line.ascent()) - font.ascent();
     const bool rtl = block.textDirection() == Qt::RightToLeft;
     const int gap = font.horizontalAdvance(u' ');
     const bool task = block.blockFormat().marker() != QTextBlockFormat::MarkerType::NoMarker;
@@ -60,12 +59,9 @@ struct ListGutter {
     QRect area(x, top.y(), width, font.height());
     if (task) area.adjust(-2 * (font.lineSpacing()/6), 0, 0, 0);
     area.adjust(-1, -1, 1, 1);
-    // Qt already draws geometric markers relative to the line ascent.
-    // Their hit rectangle follows that baseline, but their ink must stay
-    // in the original paint pass. Clipping at the old line top and moving
-    // it again splits the marker when an object raises the ascent.
-    if (!label) return {area.translated(0,dy), 0};
-    return {area, dy};
+    // The first line and the marker font have independent ascents.
+    // This is the native baseline displacement, already applied to ink.
+    return {area.translated(0,dy)};
   }
 };
 

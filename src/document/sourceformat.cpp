@@ -271,6 +271,18 @@ QString decodeEntities(QStringView text) {
   return result;
 }
 
+QString decodeDestination(QStringView text) {
+  QString result;
+  qsizetype start=0;
+  for (qsizetype i=0; i+1<text.size(); ++i) {
+    if (text[i]!=u'\\' || !MarkupKernel::punctuation(text[i+1].unicode())) continue;
+    result+=decodeEntities(text.sliced(start,i-start));
+    result+=text[++i];
+    start=i+1;
+  }
+  return result+decodeEntities(text.sliced(start));
+}
+
 void Origins::reset(const QString &source, const QString &html) {
   *this = {};
   if (html.isEmpty() && !source.contains("<!--guidance-"))
@@ -733,7 +745,8 @@ std::optional<OriginRuns::Gap> OriginRuns::gapAt(int at, int originalLength) con
   const int end = b ? b->start : covered();
   const int left = a ? a->original+a->length : 0;
   const int right = b ? b->original : originalLength;
-  if (start > at || end < at || left > right || right > originalLength) return {};
+  if (originalLength<0 || start<0 || end<0 || left<0 || right<0 ||
+      !OwnerKernel::bounds(start,end,at,left,right,originalLength)) return {};
   return Gap{root.node, left, right-left, start, end-start};
 }
 
@@ -1598,31 +1611,7 @@ QList<int> tableStarts(const QString &text) {
 
 // CSS strings and functions can contain literal semicolons.
 QStringList declarations(QString css) {
-  QStringList rules;
-  int start = 0, depth = 0;
-  QChar quote;
-  css += ';';
-  for (int i = 0; i < css.size(); ++i) {
-    const auto ch = css.at(i);
-    if (ch == '\\')
-      ++i;
-    else if (!quote.isNull()) {
-      if (ch == quote)
-        quote = {};
-    } else if (ch == '"' || ch == '\'')
-      quote = ch;
-    else if (ch == '(')
-      ++depth;
-    else if (ch == ')' && depth)
-      --depth;
-    else if (ch == ';' && !depth) {
-      const QString rule = css.mid(start, i - start).trimmed();
-      if (!rule.isEmpty())
-        rules << rule;
-      start = i + 1;
-    }
-  }
-  return rules;
+  return Markdown::cssFields(css,u';');
 }
 
 QString withoutProperty(const QString &css, const QString &property) {

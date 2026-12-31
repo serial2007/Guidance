@@ -3,6 +3,7 @@
 From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations SourceLex NativeSyntax NativeEntities ScopeNative ScopeProgram
   MathKernel MathProgram InlineProgram ContainerProgram MarkupProgram ScopeBoundaries.
+Require ImageLabelProgram LocationLoop PayloadProgram CodeSpanProgram.
 Open Scope md_scope.
 
 Definition Attributes := list (Text*Text).
@@ -98,10 +99,8 @@ Fixpoint declarations st acc (s:Text) :=
  match s with
  | []=>putProperty acc []
  | c::tail=>
-   match st,c with
-   | Plain [] 0,59=>putProperty acc (declarations (Plain [] 0) [] tail)
-   | _,_=>declarations (cssNext st c) (c::acc) tail
-   end
+   if fieldBoundary st 59 c then putProperty acc (declarations (Plain [] 0) [] tail)
+   else declarations (cssNext st c) (c::acc) tail
  end.
 Definition cssRules := declarations (Plain [] 0) [].
 Definition authorStyles attrs :=
@@ -115,7 +114,7 @@ Definition rawFace name :=
 Inductive Style :=
  | MarkdownMark (marker width:nat)
  | HtmlFace (name face:Text) (attrs:Attributes) (css:list (bool*(Text*Text)))
- | Hyperlink (image:bool) (target:Text).
+ | Hyperlink (image:bool) (target title:Text).
 Inductive Operation :=
  | TextRun (text:Text)
  | CodeRun (literal:Text)
@@ -124,7 +123,7 @@ Inductive Operation :=
  | StopStyle (name:Text)
  | Toggle (c width:nat) (canStart canEnd:bool)
  | Picture (target alt:Text) (attrs:Attributes)
- | LinkText (label url:Text)
+ | LinkText (label url title:Text)
  | SheetText (attrs:Attributes) (css:Text)
  | OpaqueHtml (tag text:Text)
  | SoftBreak | HardBreak | Bad.
@@ -217,7 +216,7 @@ Definition asHtml tail :=
      | Some n=>let url:=firstn n tail in
        if andb (negb (any white url)) (orb (starts "https://" url)
              (orb (starts "http://" url) (starts "mailto:" url)))
-       then take (2+n) (LinkText url url) else text1 60
+       then take (2+n) (LinkText url url []) else text1 60
      | None=>text1 60 end
    end
  end.
@@ -253,8 +252,10 @@ Definition linkParts (target:Text) :=
  end.
 Definition linkTail (refs:Attributes) label s : option (nat*Text) :=
  match s with
- | 40::rest=>match balanced 40 41 0 rest with
-   | None=>None | Some n=>if linkParts (firstn n rest) then Some (n+2,entities (trim (firstn n rest))) else None end
+ | 40::rest=>match LocationLoop.close LocationLoop.Target 0 s with
+   | None=>None | Some stop=>
+     let inside:=firstn (stop-1) rest in
+     if linkParts inside then Some (S stop,trim inside) else None end
  | 91::rest=>match balanced 91 93 0 rest with
    | None=>None
    | Some n=>let key:=normalizeLabel (if Nat.eqb n 0 then label else firstn n rest) in
@@ -282,6 +283,45 @@ Fixpoint nestedAnchor fuel refs s :=
      | None=>nestedAnchor n refs rest end
    else nestedAnchor n refs (skipn (escapedWidth s) s)
  end.
+(* Keep the syntactic origin of the decoded character. A quoted
+   semicolon or pipe is never a candidate dimension marker. *)
+Definition imageUnit c tail :=
+ if Nat.eqb c 38 then
+  match entity tail with
+  | Some (n,v)=>(map ImageLabelProgram.quoted v,skipn (n-1) tail)
+  | None=>([ImageLabelProgram.plain c],tail) end
+ else ([ImageLabelProgram.plain c],tail).
+Fixpoint imageEvents fuel s : list ImageLabelProgram.Event :=
+ match fuel,s with
+ | S k,c::tail=>let '(events,more):=imageUnit c tail in events++imageEvents k more
+ | _,_=>[] end.
+Definition imageParts s := ImageLabelProgram.finish (imageEvents (length s) s).
+Definition sizeAttributes (sizes:option (Text*Text)) : Attributes :=
+ match sizes with
+ | None=>[]
+ | Some (w,h)=>(rawASCII "width",w)::[(rawASCII "height",h)] end.
+(* Split before decoding. A space or quote supplied as data must
+   never become a separator in the target grammar. *)
+Definition splitTarget (target:Text) : Text*Text :=
+ match target with
+ | 60::more=>match findText ">" more with
+   | Some k=>(firstn k more,trim (skipn (S k) more))
+   | None=>(target,[]) end
+ | _=>let after:=dropWhile (fun c=>negb (white c)) target in
+      (firstn (length target-length after) target,trim after)
+ end.
+Definition readTitle (title:Text) :=
+ match title with []=>[] | _::rest=>entities (firstn (length rest-1) rest) end.
+Definition imageToken target label :=
+ let '(alt,sizes):=imageParts label in
+ let '(path,title):=splitTarget target in
+ let attrs:=match title with
+   | []=>sizeAttributes sizes
+   | _=>(rawASCII "title",readTitle title)::sizeAttributes sizes end in
+ Picture (entities path) alt attrs.
+Definition anchorToken target label :=
+ let '(path,title):=splitTarget target in
+ LinkText label (entities path) (readTitle title).
 Definition readLink refs image tail :=
  let begin:=if image:bool then 2 else 1 in
  match balanced 91 93 0 tail with
@@ -291,23 +331,35 @@ Definition readLink refs image tail :=
    match linkTail refs label more with
    | Some (m,t)=>if andb (negb image) (nestedAnchor (length label) refs label)
                  then errorAt (begin+n+1+m)
-                 else take (begin+n+1+m) (if image then Picture t label [] else LinkText label t)
+                 else take (begin+n+1+m) (if image then imageToken t label else anchorToken t label)
    | None=>if orb image (headIs (Nat.eqb 40) more) then errorAt begin
            else text1 91
    end
  end.
+(* Dispatch on the raw source first. No decoded entity is resubmitted
+   to the lexical classifier or to the formula fence scanner. *)
+Definition decodePayload s :=
+ match stripStart PayloadProgram.prefix s with
+ | None=>s
+ | Some data=>if headIs (Nat.eqb 58) (reverseText data)
+   then entities (firstn (length data-1) data) else s end.
 Definition readEquation a rest :=
  let s:=a::rest in let d:=Nat.eqb a 36 in
  let m:=displayMath a (peek rest) in let n:=mathWidth d m in
  match mathWidthAt s with
  | None=>if mathFault d m (skipn n s) then errorAt n else take n (TextRun [peek rest])
- | Some w=>take w (Equation m (trim (firstn (w-n-n) (skipn n s))))
+ | Some w=>take w (Equation m (decodePayload (trim (firstn (w-n-n) (skipn n s)))))
  end.
+Definition decodeInline s :=
+ match stripStart CodeSpanProgram.codePrefix s with
+ | None=>s
+ | Some data=>if headIs (Nat.eqb 58) (reverseText data)
+   then entities (firstn (length data-1) data) else s end.
 Definition codeContent s :=
  let value:=map (fun x=>if Nat.eqb x LF then 32 else x) s in
- if andb (negb (blank value))
-         (andb (headIs (Nat.eqb 32) value) (headIs (Nat.eqb 32) (reverseText value)))
- then firstn (length value-2) (skipn 1 value) else value.
+ let raw:=if CodeSpanProgram.padded value then
+    firstn (length value-2) (skipn 1 value) else value in
+ decodeInline raw.
 Definition lexicalStart c tail := leading c (peek tail) (openMath c (peek tail)).
 Definition wordUnit c := orb (letter c) (orb (digit c) (Nat.leb 128 c)).
 Definition nextToken (refs:Attributes) (prior:option nat) (s:Text) :=

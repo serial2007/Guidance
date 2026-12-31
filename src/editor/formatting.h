@@ -1689,17 +1689,13 @@ public:
       return double(rotated.width()) / qMax(1, rotated.height());
     };
     double aspect = rotatedAspect(angle->value());
-    int initial =
-        format.width() > 0
-            ? qRound(format.width())
-            : qMin(originalImage.width(),
-                   qMax(100, page->viewport()->width() - 12));
-    auto *w = number(1, 8192, initial, " px");
-    auto *h = number(1, 8192,
-                     format.height() > 0
-                         ? qRound(format.height())
-                         : qRound(initial / aspect),
-                     " px");
+    // The spin boxes edit source pixels, independent of zoom and fit.
+    const auto placement = ImageMeta::Placement::read(format,true);
+    const int initial = placement.width ? placement.width :
+        qMin(originalImage.width(),qMax(100,page->viewport()->width()-12));
+    auto *w = number(1,8192,initial," px");
+    auto *h = number(1,8192,placement.height ? placement.height :
+                     ImageMeta::Placement::pixels(initial/aspect)," px");
     const QSize initialSize(w->value(), h->value());
     auto *ratio = new QCheckBox("保持宽高比");
     ratio->setChecked(true);
@@ -1870,13 +1866,15 @@ public:
     }
     format.setProperty(QTextFormat::ImageAltText, alt->text());
     const bool resized = QSize(w->value(), h->value()) != initialSize;
-    if (resized)
-      format.setProperty(ImageMeta::ExplicitSize, 2);
-    if (!editing || resized || name.isEmpty()) {
-      ZoomMeta::setDisplayImageSize(format, w->value(), h->value(),
-                                    ZoomMeta::factor(page->document()));
-      format.clearProperty(ImageMeta::WantedWidth);
-      format.clearProperty(ImageMeta::WantedHeight);
+    if (resized || !editing || name.isEmpty()) {
+      const double zoom=ZoomMeta::factor(page->document());
+      if (resized || format.hasProperty(ImageMeta::ExplicitSize))
+        ImageMeta::Placement::setSize(format,w->value(),h->value(),zoom);
+      else {
+        ZoomMeta::setDisplayImageSize(format,w->value()*zoom,h->value()*zoom,zoom);
+        format.clearProperty(ImageMeta::WantedWidth);
+        format.clearProperty(ImageMeta::WantedHeight);
+      }
     }
     target.insertImage(format);
     Rendering::placeCursor(page, target);

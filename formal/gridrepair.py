@@ -11,7 +11,7 @@ else:
 
 
 def held_binding(steps):
-    guard,work=steps[18]["inner"]
+    guard,work=steps[19]["inner"]
     expect(guard,("==",("this.index.tables.size",),("tables.size",)))
     loop=work["inner"][1]["inner"]
     expect(init(loop[0],"i"),"0")
@@ -39,12 +39,12 @@ def held_binding(steps):
     expect(finish["inner"][1],("=","grid.rows",("t.rows",)))
     expect(binding["inner"][0],("&&",("==",("t.rows",),"grid.rows"),("==",("t.columns",),"grid.columns")))
     expect(binding["inner"][1]["inner"][1],("this.frames.insert",("-",("t.firstPosition",),"1"),"i"))
-    second=steps[19]["inner"][1]["inner"][1]["inner"][-1]["inner"]
+    second=steps[20]["inner"][1]["inner"][1]["inner"][-1]["inner"]
     expect(second[-2],("=","x",("this.index.starts.at",("+",("+","grid.first","grid.rows"),"1"))))
 
 
 def literal_row(m):
-    test,dispatch,_=m["describeBodyInput"][15]["inner"][1]["inner"][2]["inner"]
+    test,dispatch,_=m["describeBodyInput"][16]["inner"][1]["inner"][2]["inner"]
     expect(test,("literalTableRow","first"))
     expect(unique(dispatch["inner"]),("operator=","writing",("this.writeLiteralRow",("operator*","gap"),("*","grid"),"cell")))
     base,row,valid,start,stop,bounds,offset,result=m["writeLiteralRow"]

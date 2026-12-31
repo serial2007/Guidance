@@ -14,7 +14,7 @@ def extract_append():
 
 
 def verify(m):
-    gate,write=m["describeBodyInput"][12]["inner"]
+    gate,write=m["describeBodyInput"][13]["inner"]
     expect(gate,("&&",("!",("writing.operator bool",)),("!",arrow("gap","removed"))))
     expect(write,("operator=","writing",("this.writeTableInput",("operator*","gap"))))
     doc,end,begin,skip,take,guard,first,gate,tail,shared,loop,at,done=m["writeTableInput"]

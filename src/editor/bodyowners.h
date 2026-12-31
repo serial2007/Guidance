@@ -1,5 +1,6 @@
 #pragma once
 #include "document/sourceformat.h"
+#include "document/formulasource.h"
 #include "document/fenceboundary.h"
 #include "document/markupkernel.h"
 #include "document/tablecss.h"
@@ -14,6 +15,32 @@ class BodyOwners final {
   SourceFormat::References references;
   QHash<int, int> frames, items;
   QVector<int> frameEdges;
+  // Object identity belongs to the imported revision. Capturing the
+  // metadata here makes deletion independent of the post-edit Qt view.
+  struct Object {
+    QString payload, alt, title;
+    bool formula=false, display=false;
+    ImageMeta::Placement placement;
+    static Object read(const QTextCharFormat &format) {
+      if (FormulaMeta::isFormula(format))
+        return {format.stringProperty(FormulaMeta::Source),{},{},true,format.boolProperty(FormulaMeta::Display)};
+      return {format.toImageFormat().name(),format.stringProperty(QTextFormat::ImageAltText),
+              format.stringProperty(QTextFormat::ImageTitle),false,false,ImageMeta::Placement::read(format)};
+    }
+  };
+  QHash<int,Object> objects;
+  void bindObjects(QTextDocument *doc, QStringView body) {
+    objects.clear();
+    QTextCursor cursor(doc);
+    for (qsizetype i=body.indexOf(QChar::ObjectReplacementCharacter); i>=0;
+         i=body.indexOf(QChar::ObjectReplacementCharacter,i+1)) {
+      if (i>=doc->characterCount()-1) break;
+      cursor.setPosition(int(i));
+      cursor.setPosition(int(i)+1,QTextCursor::KeepAnchor);
+      const auto format=cursor.charFormat();
+      if (format.isImageFormat()) objects.insert(int(i),Object::read(format));
+    }
+  }
   int terminalPoint = -1;
   // The native reader preserves the character but discards its count.
   // Bind the *paired source* width to the existing code group. A
@@ -277,6 +304,44 @@ private:
     if (next(body, y)) rollback();
   }
 public:
+  // Compare at the original column, never by searching for an equal
+  // glyph. Literal U+FFFC and encoded entities are not inline objects.
+  bool sameObject(int at, QStringView raw) const {
+    const auto expected=objects.constFind(at);
+    const bool dollar=raw.startsWith(u'$');
+    const bool formula=dollar || raw.startsWith(u"\\(") || raw.startsWith(u"\\[");
+    const bool image=raw.startsWith(u"![") || raw.startsWith(u"<img",Qt::CaseInsensitive);
+    if (!formula && !image) return expected==objects.cend();
+    if (expected==objects.cend()) return false;
+    Object actual;
+    if (formula) {
+      const bool display=raw.startsWith(u"$$") || raw.startsWith(u"\\[");
+      const int width=dollar && !display ? 1 : 2;
+      if (raw.size()<=2*width) return false;
+      actual={Formula::Payload::read(raw.sliced(width,raw.size()-2*width).trimmed()),{},{},true,display};
+    } else {
+      QTextDocument parsed;
+      parsed.setUndoRedoEnabled(false);
+      parsed.setLayoutEnabled(false);
+      Markdown::read(&parsed,raw.toString());
+      const auto part=parsed.begin().begin();
+      if (part.atEnd() || !part.fragment().charFormat().isImageFormat()) return false;
+      actual=Object::read(part.fragment().charFormat());
+    }
+    return OwnerKernel::occupied(true,true,actual.formula==expected->formula,
+        actual.payload==expected->payload && actual.alt==expected->alt && actual.title==expected->title &&
+        actual.placement==expected->placement,
+        actual.display==expected->display);
+  }
+  bool objectColumns(const SourceFormat::CursorMap &map, QStringView source, int offset) const {
+    for (qsizetype i=map.plain.indexOf(QChar::ObjectReplacementCharacter); i>=0;
+         i=map.plain.indexOf(QChar::ObjectReplacementCharacter,i+1)) {
+      const auto token=map.at(int(i));
+      if (token.first<0 || token.last<token.first || token.last>=source.size() ||
+          !sameObject(offset+int(i),source.sliced(token.first,token.last-token.first+1))) return false;
+    }
+    return true;
+  }
   QString contextual(const QString &part) const { return references.contextual(part); }
   bool adjacent(int lf,int start) const { return references.adjacent(lf,start); }
   bool hides(const QTextBlock &block) const {
@@ -408,6 +473,7 @@ public:
     pairedMarkers.clear();
     extendedMarkers.clear();
     references.bind(source,body,blocks.any(Summary::SourceLine),retained);
+    bindObjects(doc,body);
     frameEdges.clear();
     items.clear();
     index = {};

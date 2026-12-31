@@ -156,9 +156,9 @@ def pending(m):
     consume, fmt, launch, exit_ = body[32]["inner"][1]["inner"]
     expect(consume, ("operator()","consume"))
     expect(fmt, ("this.page.setCurrentCharFormat","input"))
-    call, cursor, create, display, source, select, end = strip(launch)["inner"]
-    checked(tuple(map(expr, (call,cursor,create,display,select,end)))==
-            ("this.formulaPanel.open","c",True,"dollar",False,True), "formula target")
+    call, cursor, create, display, source, select, end, typed = strip(launch)["inner"]
+    checked(tuple(map(expr, (call,cursor,create,display,select,end,typed)))==
+            ("this.formulaPanel.open","c",True,"dollar",False,True,True), "formula target")
     test, empty, text = strip(source)["inner"]
     expect(test, "dollar")
     expect(text, "text")

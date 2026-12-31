@@ -105,11 +105,12 @@ def writers(m):
     expect(init(code[2],"marks"),("this.emphasis","f"))
     stop=code[-2]["inner"][-1]["inner"][2]["inner"]
     checked(stop[1]["kind"]=="BreakStmt" and
-            expr(stop[0])[1][1][1][2]==("!=",("this.emphasis","other"),"marks"),
+            expr(stop[0])[1][1][1][1][2]==("!=",("this.emphasis","other"),"marks") and
+            expr(stop[0])[1][1][1][2]==("!=",("linked","other"),"this.inLink"),
             "adjacent runs with different emphasis must be separate")
     guard,alone = code[-1]["inner"]
     expect(guard,("!",("this.joinCode","frag","text","style","marks","b","next")))
-    expect(alone,("this.markup",("wrapEmphasis",("codeSpan","text"),("&","marks","Bold"),
+    expect(alone,("this.markup",("wrapEmphasis",("write","text","this.cell","this.inLink"),("&","marks","Bold"),
                     ("&","marks","Italic"),("&","marks","Strike")),"style"))
 
 

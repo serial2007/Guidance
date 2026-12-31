@@ -10,6 +10,9 @@ public:
   std::function<void(int)> zoomStep;
   std::function<bool(bool, bool, bool)> finish;
   std::function<bool()> display;
+  // Only the matching typed opener grants a key the right to close
+  // this draft. Reopening an object or changing mode revokes it.
+  std::optional<bool> typedOpener;
   explicit FormulaSourceEdit(QWidget *parent = nullptr)
       : ViewportControl(parent) {
     setPaperPalette(this);
@@ -23,7 +26,24 @@ public:
     int i = end;
     while (i > 0 && line[i - 1] == '\\')
       --i;
-    if (!DraftKernel::closeDraft(isReadOnly(),c.hasSelection(),c.atEnd(),paired,tail,(end-i)%2))
+    if (!DraftKernel::closeDraft(typedOpener==paired,isReadOnly(),c.hasSelection(),c.atEnd(),
+                                 paired,tail,(end-i)%2))
+      return false;
+    // A delimiter inside a TeX group belongs to the group, including
+    // inline math nested in a text command. Keep draft edits literal.
+    int depth=0;
+    bool quoted=false;
+    for (auto block=document()->begin();block.isValid();block=block.next()) {
+      const auto units=block.text();
+      quoted=false;
+      for (const auto ch:units) {
+        if (quoted) quoted=false;
+        else if (ch==u'\\') quoted=true;
+        else if (ch==u'{') ++depth;
+        else if (ch==u'}' && depth) --depth;
+      }
+    }
+    if (depth)
       return false;
     // A closing token is removed from the submitted copy. A stale or
     // locked target cannot consume text or modify the draft's undo stack.
@@ -309,6 +329,7 @@ public:
       return b;
     };
     input->display = [this] { return mode->currentIndex() == 1; };
+    connect(mode,&QComboBox::currentIndexChanged,this,[this] { input->typedOpener.reset(); });
     input->zoomStep = [this](int step) {
       setPoints(step ? input->font().pointSizeF() + step : BasePoints);
     };
@@ -468,7 +489,7 @@ public:
     setGeometry(placed);
   }
   void open(const QTextCursor &cursor, bool create, bool display, const QString &text,
-            bool select, bool fromRight) {
+            bool select, bool fromRight, bool typed=false) {
     active = std::make_shared<Draft>(cursor,create);
     const auto target = cursor;
     // Re-entering a just-committed formula must leave its original pixels
@@ -493,6 +514,7 @@ public:
       page->setTextCursor(caret);
     }
     mode->setCurrentIndex(int(display));
+    input->typedOpener=typed ? std::optional<bool>(display) : std::nullopt;
     input->setPlainText(text);
     setPoints(preferences().value("formulaEditorFontSize", BasePoints).toDouble());
     if (select)

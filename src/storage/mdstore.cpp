@@ -12,19 +12,7 @@
 namespace MdStore {
 // Only local assets of real Markdown images, including rotated originals.
 QSet<QString> imageAssets(const QString &body) {
-  static const QRegularExpression links(
-      R"rx((?m)^[ \t]*(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:^[ \t]*\1[ \t]*\r?$|\z)|(`+)[^\n]*?\2|(!\[[^\]\n]*\]\(<?)(\.\./)?(assets/(?:[^<>()\r\n]|\([^()\n]*\))+?)(?:>?(?:[ \t]+["'][^"'\r\n]*["'])?\)))rx");
-  static const QRegularExpression original(R"rx("guidance:rotate=-?[\d.]+;original=(assets/[^/\\:"\s]+)"\)$)rx");
-  QSet<QString> assets;
-  for (const auto &match : links.globalMatch(body)) {
-    if (!match.hasCaptured(5) || match.hasCaptured(4))
-      continue;
-    assets.insert(match.captured(5));
-    const auto title = original.match(match.captured());
-    if (title.hasMatch())
-      assets.insert(title.captured(1));
-  }
-  return assets;
+  return Markdown::localImageReferences(body);
 }
 QByteArray hash(const QByteArray &bytes) {
   return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();

@@ -2,6 +2,7 @@
 #include "document/scopekernel.h"
 #include <QRegularExpression>
 #include <QString>
+#include <QStringList>
 
 namespace Markdown {
 // Never search past a second stylesheet opener for a matching end.
@@ -25,11 +26,13 @@ public:
 
 // CSS escapes, strings and comments make their contents opaque to bracket
 // matching. Check the physical spelling only, without resolving properties.
-inline bool closedCss(QStringView value) {
+inline bool scanCss(QStringView value, QChar separator, QList<qsizetype> *cuts) {
   QString expected;
   QChar quote;
   for (qsizetype i = 0; i < value.size(); ++i) {
     const auto c = value[i];
+    if (cuts && quote.isNull() && expected.isEmpty() && c==separator)
+      cuts->append(i);
     if (c == u'\\') {
       if (++i == value.size()) return false;
     } else if (!quote.isNull()) {
@@ -47,5 +50,24 @@ inline bool closedCss(QStringView value) {
     }
   }
   return expected.isEmpty() && quote.isNull();
+}
+inline bool closedCss(QStringView value) {
+  return scanCss(value,{},nullptr);
+}
+
+// Attribute entities have already been decoded at this boundary. A
+// separator inside a CSS string, escape, comment or group is data.
+inline QStringList cssFields(QStringView value, QChar separator) {
+  QList<qsizetype> cuts;
+  scanCss(value,separator,&cuts);
+  cuts.append(value.size());
+  QStringList fields;
+  qsizetype start=0;
+  for (const auto stop:cuts) {
+    const auto field=value.sliced(start,stop-start).trimmed();
+    if (!field.isEmpty()) fields.append(field.toString());
+    start=stop+1;
+  }
+  return fields;
 }
 } // namespace Markdown

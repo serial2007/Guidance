@@ -108,17 +108,16 @@ Qed.
    widened layout notifications and independent terminal markers. *)
 Theorem real_capture paragraph rows old pos reported inserted n k c :
  let fresh:=wholeRead paragraph rows in
- validRows paragraph rows ->
  nativeExtent (Some (length old)) (Some (length fresh)) (Some pos) (Some reported) (Some inserted)=Some (n,k) ->
  outside old fresh pos n k ->
  retained (equalSlice (selected old) (selected fresh)) c pos n k None=true ->
  splice old (position c) (removed c)
    (boundedRead paragraph rows (position c) (added c))=fresh.
 Proof.
- intros fresh V E O H.
+ intros fresh E O H.
  pose proof (actual_bounds old fresh pos reported inserted E) as D.
  destruct (@narrowed old fresh c pos n k None D O H) as [[_ N] F].
- rewrite bounded_equals_bulk;[apply exact_write,F|exact V|].
+ rewrite bounded_equals_bulk;[apply exact_write,F|].
  unfold fresh,wholeRead in N.
  assert (M:forall (s:Text),length (map (unitAt paragraph) s)=length s).
  { induction s;cbn;congruence. }

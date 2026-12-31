@@ -40,20 +40,15 @@ Definition summary es :=
    (any (hasParent (Nat.eqb 0)) es::any (hasParent (Nat.ltb 0)) es::any isTask es::
     map (fun x=>hasKind (rawASCII x) es)
       ("strong"::"em"::"del"::"u"::"code"::"ruby"::"sup"::"sub"::[])).
-Definition targetText (s:Text) :=
- let value:=trim s in
- match value with
- | 60::rest=>prefixWhile (fun c=>negb (Nat.eqb 62 c)) rest
- | _=>prefixWhile (fun c=>negb (white c)) value end.
 Definition linkTarget (f:Style) : list Text :=
  match f with
- | Hyperlink _ url=>[4::targetText url]
+ | Hyperlink _ url _=>[4::url]
  | HtmlFace _ face attrs _=>if same face "a" then [4::getName "href" attrs] else []
  | _=>[] end.
 Definition details r :=
  match object r with
  | Equation mode tex=>[(if mode then 2 else 1)::tex]
- | Picture path _ _=>[3::targetText path]
+ | Picture path _ _=>[3::path]
  | _=>[] end ++ flat_map linkTarget (marks r).
 Definition perUnit (bits:nat) r :=
  flat_map (fun c=>if Nat.eqb c LF then [] else [bits]) (content r).

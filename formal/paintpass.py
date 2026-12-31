@@ -1,0 +1,145 @@
+"""The document is drawn once. Lower the native draw and the projected
+leaf walk. Qt supplies the actual line metrics and rasterization."""
+if __package__:
+    from .frames import methods, expect, init, early, checked, expr, strip
+    from .viewport import editor_declaration, lower, walk
+else:
+    from frames import methods, expect, init, early, checked, expr, strip
+    from viewport import editor_declaration, lower, walk
+
+
+def lower_draw(m):
+    offset,painter,canvas,move,_,caret,palette,clip,selection,layout,draw=m['drawRichText']
+    expect(init(offset,'offset'),'frame.offset')
+    expect(init(painter,'painter'),('view.viewport',))
+    expect(canvas,('alignCanvas','painter','default'))
+    expect(move,('painter.translate',('operator-','offset')))
+    expect(caret,('=','context.cursorPosition','cursor'))
+    expect(palette,('operator=','context.palette',('view.palette',)))
+    expect(clip,('operator=','context.clip',('dirty.translated','offset')))
+    expect(selection['inner'][-1],('context.selections.append',('fields','extra.cursor','extra.format')))
+    expect(init(layout,'layout'),((('view.document',),'documentLayout'),))
+    expect(draw,('layout.draw',('&','painter'),'context'))
+    guard,save,move,clip,draw,restore=m['ViewportLayout']
+    checked(early(guard,None)==('!',('this.current',)),'only current layout')
+    expect(save,('p.save',))
+    expect(move,('p.translate','0','this.offset'))
+    expect(init(clip,'clip'),('if',('context.clip.isValid',),
+           ('context.clip.translated','0',('-','this.offset')),('rect',('rect',),('construct','QSizeF','this.viewport'))))
+    expect(draw,('this.flow.draw','p','context.palette','clip','context.selections','context.cursorPosition','this.screen'))
+    expect(restore,('p.restore',))
+    gate,loop=m['ViewportFlow']
+    checked(early(gate,None)==('!',('this.current',)),'only current flow')
+    start,_,bound,step,draw=loop['inner']
+    expect(init(start,'i'),'this.visible.span.first')
+    expect(bound,('<','i','this.visible.span.end'))
+    expect(step,('++','i'))
+    fn,p,colors,pos,band,selections,cursor,images=strip(draw)['inner']
+    expect(fn,(('operator->',('this.visible.piece','i')),'draw'))
+    checked([expr(x) for x in [p,colors,band,selections,cursor,images]]==
+            ['p','palette','clip','ranges','cursor','images'],'same leaf pass')
+    checked([expr(x) for x in strip(pos)['inner']]==['0',('this.local','i')],'one leaf origin')
+    _,delta,_,_,_,empty,band,_,_,top,bottom,skip,context,save,crop,translate,paint,restore=m['FlowLeaf']
+    expect(init(delta,'offset'),('operator-','at',('rect','0','this.origin')))
+    checked(early(empty,None)==('clip.isEmpty',) and early(skip,None)==('band.isEmpty',),'empty bands')
+    expect(init(band,'band'),'clip')
+    expect(top['inner'][1],('band.setTop',('qMax',('band.top',),('at.y',))))
+    expect(bottom['inner'][1],('band.setBottom',('qMin',('band.bottom',),('+',('at.y',),'this.advance'))))
+    expect(context,('operator=','context.clip',('band.translated',('operator-','offset'))))
+    expect(save,('p.save',))
+    expect(crop,('p.setClipRect','band','IntersectClip'))
+    expect(translate,('p.translate','offset'))
+    call,doc,images,body,base=strip(paint)['inner']
+    expect(call,'paintWith')
+    expect(doc,('&','this.paint'))
+    expect(images,'images')
+    action,=strip(body)['inner'][-1]['inner']
+    expect(action,((('this.paint.documentLayout',),'draw'),'p','context'))
+    expect(base,('-','this.range.first','this.prefix'))
+    expect(restore,('p.restore',))
+    return """From Corelib Require Import Lists.ListDef.
+Require Import EditRender.
+(* Origins, clips, cursor and device bands are opaque identifiers.
+   The trace records invocations, not successful rendering of pixels. *)
+Record Pass := drawAt { origin:nat; clip:nat; caret:nat }.
+Definition bodyPass offset dirty cursor := [drawAt offset dirty cursor].
+Definition leaf (hasClip hasBand:bool) off band cursor :=
+ if hasClip then (if hasBand then [drawAt off band cursor] else []) else [].
+Fixpoint visits pos count :=
+ match count with 0=>[] | S n=>pos::visits (S pos) n end.
+Definition window (layout flow:bool) start stop :=
+ if layout then (if flow then visits start (stop-start) else []) else [].
+"""
+
+
+def extract_paint():
+    parts={'drawRichText':editor_declaration('editor.h','MonoMetrics::drawRichText','FunctionDecl',
+                                              'drawRichText',definition=True)['inner'][-1]['inner']}
+    for name,n in [('ViewportLayout',2),('ViewportFlow',6),('FlowLeaf',7)]:
+        parts[name]=methods('editor/editor.h','Rendering::'+name,{'draw':n})['draw']
+    rows=methods("editor/editor.h","Rendering::Viewpoint",{"collectBodyRows":1})["collectBodyRows"]
+    paint=editor_declaration("editor.h","MonoMetrics::drawCodeUnderlay","FunctionDecl",
+                             "drawCodeUnderlay",definition=True)["inner"][-1]["inner"]
+    return lower_draw(parts)+lower_underlay(rows,paint)
+
+
+def lower_underlay(rows, paint):
+    # Project visible rows after clipping. The rectangles remain opaque;
+    # derive which ones enter the underlay from their enclosing conditions.
+    _,_,_,prior,loop,last=rows
+    expect(init(prior,'previousRow'),('-','2'))
+    n,_,_,kind,_,_,_,append,decorations,branch,_=loop['inner'][-1]['inner']
+    expect(init(n,'n'),('b.blockNumber',))
+    expect(append,('frame.rows.append',('fields','n','rect','fieldDefault')))
+    expect(decorations,('this.collectDecorations','frame','b','rect'))
+    expect(init(kind,'mono'),('verbatim','b'))
+    guard,block=branch['inner']
+    brush,painted=block['inner']
+    background=lambda b:((('this.displayBlockFormat',b),'background'),)
+    expect(init(brush,'brush'),background('b'))
+    enabled,actions=painted['inner']
+    _,band,prev,bridge,_,mark=actions['inner']
+    expect(init(prev,'previous'),('b.previous',))
+    expect(mark,('=','previousRow','n'))
+    step,body=band['inner']
+    joins,join=bridge['inner']
+    valid,add=join['inner'][-1]['inner']
+    atEnd,end=last['inner']
+    b,brush,tail=end['inner']
+    expect(init(b,'b'),('doc.findBlockByNumber','previousRow'))
+    expect(init(brush,'brush'),background('b'))
+    follows,extend=tail['inner']
+    good,extra=extend['inner'][-1]['inner']
+    sites=[body['inner'][-1],add,extra]
+    for node,box in zip(sites,['ink','join','tail']):
+        expect(node,('frame.codeShades.append',('fields',box,'brush')))
+    checked([node for root in rows for node in walk(root)
+             if node.get('kind')=='MemberExpr' and node.get('name')=='codeShades']==
+            [next(x for x in walk(site) if x.get('name')=='codeShades') for site in sites],
+            'all code background producers')
+    _,draw=paint
+    expect(init(draw['inner'][1],'__range1'),'frame.codeShades')
+    skip,_,fill=draw['inner'][-1]['inner']
+    expect(fill,('painter.fillRect','shade.bounds','shade.brush'))
+    checked(skip['inner'][1]['kind']=='ContinueStmt','dirty clip')
+    leaves={'mono':'verbatim',('!=',('brush.style',),'NoBrush'):'hasBrush',
+            ('>','pitch','0'):'pitched',('sameVerbatim','previous','b'):'samePrev',
+            ('operator==',background('previous'),'brush'):'prevBrush',('join.isValid',):'nonempty',
+            ('>=','previousRow','0'):'recorded',('frame.rows.isEmpty',):'empty',
+            ('==','previousRow',(('frame.rows.constLast',),'number')):'lastRecorded',
+            ('sameVerbatim','b',('b.next',)):'sameNext',
+            ('operator==',background(('b.next',)),'brush'):'nextBrush',('tail.isValid',):'extends',
+            ('dirty.intersects',((('shade.bounds.translated',('operator-','frame.offset')),'toAlignedRect'),)):'damaged'}
+    return """
+(* One observation per visible row. The footer uses the last recorded
+   row number. Each opaque box includes its brush. *)
+Definition eligible (verbatim hasBrush:bool) := andb %s %s.
+Definition bands (verbatim hasBrush pitched samePrev prevBrush nonempty:bool) (ink join:nat) :=
+ if eligible verbatim hasBrush then
+  (if %s then [ink] else []) ++ (if andb %s %s then [join] else [])
+ else [].
+Definition footer (recorded empty lastRecorded sameNext nextBrush extends:bool) (box:nat) :=
+ if andb %s (andb %s %s) then [box] else [].
+Definition fillBand (damaged:bool) (box:nat) := if %s then [] else [box].
+""" % tuple(lower(expr(node),leaves) for node in
+            [guard,enabled,step,joins,valid,atEnd,follows,good,skip['inner'][0]])

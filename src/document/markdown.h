@@ -4,6 +4,8 @@
 #include "document/scopekernel.h"
 #include "document/repairfield.h"
 #include "document/linktext.h"
+#include "document/inlinecode.h"
+#include "document/imagelabelkernel.h"
 #include "editor/monometrics.h"
 #include "editor/layouttrace.h"
 #include "document/rawcode.h"
@@ -485,6 +487,44 @@ inline void setDisplayImageSize(QTextCharFormat &f, double width, double height,
 }
 }
 
+namespace ImageMeta {
+// Equality is in source units. Native fitting and zoom may change the
+// physical dimensions even when the authored placement is identical.
+struct Placement {
+  int width=0, height=0;
+  QString original;
+  double angle=0;
+  // Bound before rounding so an oversized native observation cannot
+  // overflow the integer conversion or become part of the alt text.
+  static int pixels(double value) {
+    if (!std::isfinite(value) || value<=0) return 0;
+    return qRound(qBound(1.0,value,8192.0));
+  }
+  static Placement read(const QTextCharFormat &f, bool keepImplicit=false) {
+    Placement result;
+    const int axes=f.intProperty(ExplicitSize);
+    const auto w=f.hasProperty(WantedWidth) ? f.doubleProperty(WantedWidth) : ZoomMeta::baseImageWidth(f);
+    const auto h=f.hasProperty(WantedHeight) ? f.doubleProperty(WantedHeight) : ZoomMeta::baseImageHeight(f);
+    result.width=int(ImageLabelKernel::widthFor(keepImplicit,axes,pixels(w)));
+    result.height=int(ImageLabelKernel::heightFor(axes,result.width,pixels(h)));
+    result.original=f.stringProperty(Original);
+    result.angle=f.doubleProperty(Rotation);
+    return result;
+  }
+  static void setSize(QTextImageFormat &image, double width, double height, double zoom) {
+    const int w=qMax(1,pixels(width)), h=qMax(1,pixels(height));
+    zoom=ZoomMeta::usableFactor(zoom);
+    ZoomMeta::setDisplayImageSize(image,w*zoom,h*zoom,zoom);
+    image.setProperty(ExplicitSize,2);
+    image.clearProperty(WantedWidth);
+    image.clearProperty(WantedHeight);
+  }
+  bool operator==(const Placement &other) const {
+    return width==other.width && height==other.height && original==other.original && angle==other.angle;
+  }
+};
+}
+
 namespace FormulaMeta {
 inline bool isFormula(const QTextCharFormat &f) {
   return f.isImageFormat() && f.hasProperty(Source);
@@ -587,15 +627,25 @@ inline void appendColors(QStringList &css, const QTextCharFormat &f, bool foregr
   if (foreground && f.foreground().style() != Qt::NoBrush)
     css << "color:" + f.foreground().color().name();
 }
+// Declarations remain CSS until the complete attribute is emitted.
+// Encoding a partial declaration would expose entity semicolons to CSS.
+inline QString styleAttribute(const QStringList &css) {
+  return LinkText::attribute(css.join(';'),true,false);
+}
 inline QString styleSpan(const QStringList &css, const QString &content) {
-  return css.isEmpty() ? content : "<span style=\"" + css.join(';') + "\">" + content + "</span>";
+  return css.isEmpty() ? content : "<span style=\"" + styleAttribute(css) + "\">" + content + "</span>";
 }
 // Code and math keep their own font and geometry. Only copy authored
 // decorations from the wrapper or from the object being edited.
 // A link owns the destination even if its entire label is an inline
 // object. Replacing a parser placeholder must retain that outer owner.
+// An empty href is a real destination. A named anchor without a
+// destination only contributes a position, not a wrapper.
+inline bool linked(const QTextCharFormat &f) {
+  return !f.anchorHref().isEmpty() || (f.isAnchor() && f.hasProperty(QTextFormat::AnchorHref));
+}
 inline void inheritLink(QTextCharFormat &object,const QTextCharFormat &from) {
-  if (!from.isAnchor()) return;
+  if (!linked(from)) return;
   object.setAnchor(true);
   object.setAnchorHref(from.anchorHref());
   object.setToolTip(from.toolTip());
@@ -1516,6 +1566,7 @@ public:
 };
 void read(QTextDocument *doc, QString source, const std::function<void(int)> &progress = {},
           const SourceLines *protectedLines = nullptr);
+QSet<QString> localImageReferences(const QString &source);
 QHash<int, int> companionHeadingChanges(const QTextDocument *doc, const QString &source);
 
 inline QTextCharFormat withoutCss(QTextCharFormat f) {
@@ -1536,6 +1587,13 @@ inline QTextCharFormat withoutCss(QTextCharFormat f) {
 // Keep CSS separate from the content until adjacent document runs have
 // been grouped. Text is escaped here, while math keeps its TeX delimiters.
 inline QString wrapEmphasis(const QString &, bool, bool, bool);
+inline QString fontFamilyCss(QString family) {
+  static const QRegularExpression special("[,;'\"\\\\()\\[\\]{}/\\r\\n]");
+  if (family.trimmed()==family && !family.contains(special))
+    return family;
+  family.replace(u'\\',"\\\\").replace(u'"',"\\\"").replace(u'\n',"\\a ").replace(u'\r',"\\d ");
+  return u'"'+family+u'"';
+}
 inline QString spanContent(const QTextFragment &frag, bool inHeading,
                            const QString &combined, bool explicitStyle, QStringList &css, bool pure = false) {
   auto f = pure ? withoutCss(frag.charFormat()) : frag.charFormat();
@@ -1543,7 +1601,7 @@ inline QString spanContent(const QTextFragment &frag, bool inHeading,
     return {};
   FontMeta::restoreFamilies(f);
   if (f.hasProperty(InlineMeta::ExtraCss))
-    css << f.stringProperty(InlineMeta::ExtraCss).toHtmlEscaped();
+    css << f.stringProperty(InlineMeta::ExtraCss);
   if (f.hasProperty(FontMeta::Queue)) {
     QStringList names;
     for (const auto &name : f.property(FontMeta::Queue).toStringList())
@@ -1555,7 +1613,7 @@ inline QString spanContent(const QTextFragment &frag, bool inHeading,
   if (!FontMeta::usesFallback(f) && !FontMeta::hasQueue(f)) {
     const QString family = f.fontFamilies().toStringList().value(0);
     if (!family.isEmpty())
-      css << "font-family:" + family.toHtmlEscaped();
+      css << "font-family:" + fontFamilyCss(family);
   }
   appendPointSize(css, f);
   if (f.fontUnderline())
@@ -1576,7 +1634,7 @@ inline QString spanContent(const QTextFragment &frag, bool inHeading,
     return {};
   // HTML-only consumers (ruby and styled links) own their own text.
   // Ordinary spans keep Markdown emphasis inside the CSS wrapper.
-  const bool htmlOnly=f.isAnchor();
+  const bool htmlOnly=linked(f);
   const bool bold=!inHeading && f.fontWeight()>=QFont::Bold;
   if (htmlOnly) {
     if (bold) css << "font-weight:700";
@@ -1590,10 +1648,10 @@ inline QString spanContent(const QTextFragment &frag, bool inHeading,
     // Keep a styled link, its title and its text in a single wrapper.
     if (!f.fontUnderline() && !f.fontStrikeOut())
       css << "text-decoration:none";
-    auto tag = "<a href=\"" + f.anchorHref().toHtmlEscaped().replace('|', "&#124;") + "\"";
+    auto tag = "<a href=\"" + LinkText::attribute(f.anchorHref(),false,false) + "\"";
     if (!f.toolTip().isEmpty())
-      tag += " title=\"" + f.toolTip().toHtmlEscaped().replace('|', "&#124;") + "\"";
-    tag += " style=\"" + css.join(';') + "\">" + text + "</a>";
+      tag += " title=\"" + LinkText::attribute(f.toolTip(),true,false) + "\"";
+    tag += " style=\"" + styleAttribute(css) + "\">" + text + "</a>";
     css.clear();
     return tag;
   }
@@ -1658,6 +1716,7 @@ inline QString nestedEmphasis(const QList<EmphasisRun> &runs, int first, int sto
         if (!runs[i].quoted)
           payload.replace('\\', "\\\\").replace('*', "\\*").replace('~', "\\~")
               .replace('_', "\\_").replace('`', "\\`").replace('|', "\\|").replace('$', "\\$");
+        if (InlineCode::joins(part,payload)) part += "<!---->";
         part += payload;
       }
       part = wrapEmphasis(part, style & EmphasisRun::Bold, style & EmphasisRun::Italic, false);
@@ -1665,7 +1724,7 @@ inline QString nestedEmphasis(const QList<EmphasisRun> &runs, int first, int sto
     // Crossing ranges need separate closing and opening markers. A
     // zero-width Markdown comment prevents merging without adding a space.
     if ((result.endsWith('*') && part.startsWith('*')) ||
-        (result.endsWith('~') && part.startsWith('~')))
+        (result.endsWith('~') && part.startsWith('~')) || InlineCode::joins(result,part))
       result += "<!---->";
     result += part;
     first = last;
@@ -1697,6 +1756,7 @@ QString quoteCode(const QString &literal);
 // Serialize logical structure directly. Physical font runs never own
 // indentation, separators or wrapping in the source.
 // A source-bound owner excludes the surrounding physical line feeds.
+QString writeInlineSlice(const QTextBlock &block, int start, int stop, bool pure);
 QString writeOwner(QTextBlock first, QTextBlock last, bool pure);
 // New frames own their style data but not adjacent paragraph separators.
 QString writeInsertedFrames(QTextBlock first, QTextBlock last, bool pure);

@@ -141,7 +141,7 @@ def invocation(b):
     expect(next_,("=","i","from"))
     checked(halt["kind"]=="ContinueStmt","empty or unclosed math cannot emit an object")
     expect(init(stop,"after"),("+","close","width"))
-    expect(issue,("items.append",("fields",("payload.toString",),"display","i","after")))
+    expect(issue,("items.append",("fields",("read","payload"),"display","i","after")))
 
 
 def field_selection(choose, fields):

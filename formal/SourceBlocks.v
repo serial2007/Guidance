@@ -289,7 +289,7 @@ Definition physicalText xs :=
 Definition encapsulated t :=
  match instruction t with
  | Equation _ _ | CodeRun _ | SheetText _ _ | OpaqueHtml _ _
- | LinkText _ _ | Picture _ _ _ | StartStyle _=>true
+ | LinkText _ _ _ | Picture _ _ _ | StartStyle _=>true
  | _=>false end.
 Fixpoint coveredUntil i ts :=
  match ts with

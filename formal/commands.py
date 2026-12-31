@@ -410,8 +410,8 @@ Definition blankCall limit s low available left right frame continuation lang wa
 
 def terminal(m):
     gate, note = m["describeBodyInput"][5]["inner"]
-    expect(gate, ("&&",("gap.operator bool",),("emptyOwner",(">=",("this.bodyOwners.terminal",),"0"),
-           ("base.text.size",),arrow("gap","before"),arrow("gap","start"),arrow("gap","removed"))))
+    expect(gate, ("emptyOwner",(">=",("this.bodyOwners.terminal",),"0"),
+           ("base.text.size",),arrow("gap","before"),arrow("gap","start"),arrow("gap","removed")))
     expect(note, ("base.runs.noteTerminal",("operator*","gap")))
     method = m["publishTerminal"]
     expect(init(method[1],"point"), ("this.bodyOwners.terminal",))
@@ -576,7 +576,7 @@ def fence_scope(m):
     expect(extension[7], ("=","sourceEnd",arrow("edge","sourceEnd")))
     expect(init(m["noteFenceDependency"][0],"first"),
            ("this.blockSummary.affectedOpener","witness","closers"))
-    issue, note = m["describeBodyInput"][9:11]
+    issue, note = m["describeBodyInput"][10:12]
     expect(init(issue,"writing"), ("if", ("&&",("verbatim","first"),("!","grid")),
             ("this.writeVerbatim",("operator*","gap"),"first","closers"),("rect",)))
     expect(note["inner"][1], ("this.noteFenceDependency","first","closers"))

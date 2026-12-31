@@ -1,5 +1,7 @@
 # Guidance 直接编辑与屏幕更新核验
 
+[统一模型的推导和缺口](UNIFIED.md) 逐条列出单列删除的前提、多处写回的适用范围和仍需精化的 C++ 路径。运行 `python3 -B formal/check.py --audit /tmp/guidance-proof-audit` 可以导出全仓库证明依赖图。
+
 [命题](STATEMENT.md) 以一次调用为单位，重开一致性是推论。最外层的源码、输入、剪贴板和历史端点都是有限字符串。每个字符位置对应一个 UTF-16 代码单元，字符串没有隐含的末尾段落标记。允许空串、损坏语法、重复字符串和未配对的代理单元。文件系统中的字节编码另有转换边界。
 
 ## 复核
@@ -17,7 +19,11 @@ python3 -B formal/check.py
 | 路径 | 已核验的性质 | 边界 |
 | --- | --- | --- |
 | [DelimiterLocation.v](DelimiterLocation.v) | `paired`、`no_invented_pair`、`unique_pair` 对方括号标签、圆括号目标和尖括号标签证明匹配的充要条件、缺失和唯一性。转义、引号和嵌套深度参与决策。 | [location.py](location.py) 从 Clang 提取 [Location::close](../src/document/location.h) 的循环，单步来自 [locationkernel.h](../src/document/locationkernel.h)。外层给出候选位置和可读范围。空白分类按模型的 `white` 解读。 |
-| [FormulaLocation.v](FormulaLocation.v) | `source_exact` 从当前位置的 UTF-16 串判定四类公式的起始符、非空白载荷、首个合法结束符和完整宽度。`source_to_write` 对已识别的原始载荷接到写回、任意后缀和完整区间。`writer_domain` 给出写入器成功选定定界符的充要条件。 | [MathScope.v](MathScope.v) 的搜索以遮蔽后的可读区间为输入。写回定理对候选载荷本身成立，尚未覆盖 Qt 载荷经过裁白、替换及周围语法遮蔽的所有变化。若两族定界符加上可选填充都无法容纳载荷，现有兜底仍可能产生歧义。 |
+| [FormulaLocation.v](FormulaLocation.v) 和 [FormulaCodec.v](FormulaCodec.v) | `source_exact` 推出原始公式的边界。`writer_domain` 覆盖四种普通候选和受保护形式，`full_round_trip` 从写出串与任意后缀推回相同的 TeX、显示模式和精确宽度。 | 须把公式入口绑定到未被其他作用域占用的原文位置。Qt 读数、第三方解析、实际排版及跨块遮蔽仍有独立义务。 |
+| [AnchorGuard.v](AnchorGuard.v)、[AnchorStream.v](AnchorStream.v) 和 [AnchorSeries.v](AnchorSeries.v) | 从完整 Markdown 链接解出目标、标题和交替出现的文字、公式、代码与图片，验证替换后整串内容和撤销。 | 覆盖逐单元编码的标签。可读简写、额外样式及 Qt 片段归组需要单独接合。 |
+| [CodeStream.v](CodeStream.v) 与 [CodeIndex.v](CodeIndex.v) | 由整串原文恢复相邻代码、公式与图片的内容和顺序，删除中间区间时重建接缝并保持两翼。 | 已归约的对象流不涵盖所有外层样式。C++ 实际观测的代码区间仍须与原文中计算出的区间一致。 |
+| [BlockCodec.v](BlockCodec.v) 与 [CodeField.v](CodeField.v) | 由完整独立围栏块、表格中的代码字段恢复语言和正文。 | 单元格按未附样式的编码器路径建模，跨列和 CSS 另行处理。 |
+| [ObjectStream.v](ObjectStream.v) 和 [RecoveryStream.v](RecoveryStream.v) | 任意公式与图片序列从拼接原文恢复相同的对象键与出现顺序。替换一段对象后，重读和撤销共用同一对切口。 | 图片键以路径、说明、编码前标题字段和规范化尺寸为界。旋转记录的生成、复杂样式、代码与容器的组合不在此结论内。 |
 | [DelimiterFamilies.v](DelimiterFamilies.v) | `tick_position` 鉴定同宽反引号串和下一个段内配对。`exact_discharge` 证明强调、下划线、删除线连续标记完整出栈的条件。`nested_tags` 对任意深度的同名、异名标签森林证明配对顺序和行号。 | 反引号以已分好的最长串为输入。强调使用 [SourceLayers.v](SourceLayers.v) 的栈，标签森林以已经分类的有序事件为输入。 |
 | [RawLocations.v](RawLocations.v) | `raw_location`、`literal_location`、`sheet_location`、`sheet_spelling` 证明词法模型中的完整结束串、竞争起点和 CSS 状态下的首个有效结束位置。 | 不包含 Qt 正则表达式引擎的实现。 |
 | [DelimiterRows.v](DelimiterRows.v) | `display_binding` 证明公式内第一个换行对应整个公式的结束位置，以及下一次物理断行。`pipe_or_end` 从原始分栏结果反推首个未转义竖线或字段终点。 | 只覆盖原始分栏。表头列数与复杂字段的选择另见 [MathScope.v](MathScope.v)。代码围栏的原始行、首个合法闭合行见 [FenceLexer.v](FenceLexer.v) 和 [SourceRows.v](SourceRows.v)。 |

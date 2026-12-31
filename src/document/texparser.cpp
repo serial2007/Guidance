@@ -146,7 +146,7 @@ Box Parser::atom(Style style) {
   if (code == '*') code = 0x2217;
   if (code == ':') return colon(tools.centerColon, false);
   const bool letter = QChar::isLetter(code);
-  const auto face = style.face < 0 ? (letter ? Italic : Normal) : style.face;
+  const auto face = style.resolvedFace(letter);
   return glyph(code, face);
 }
 
@@ -521,7 +521,7 @@ Box Parser::sequence(Style style, End end) {
         while (peek().isDigit())
           ++at;
       }
-      b = literal(text.mid(start, at - start).toString(), style.face < 0 ? Normal : style.face);
+      b = literal(text.mid(start, at - start).toString(), style.resolvedFace(false));
       b.single = (at == start + 1);
     } else if (peek() != '_' && peek() != '^')
       b = atom(style);

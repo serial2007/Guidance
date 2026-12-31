@@ -67,7 +67,7 @@ public:
       // describe the native caret, whose edges have already been rounded.
       QPointF origin = bounds.topLeft();
     };
-    struct Shade { QRectF bounds; QBrush brush; };
+    struct CodeShade { QRectF bounds; QBrush brush; };
     struct Decoration {
       QLineF line;
       qreal weight;
@@ -82,9 +82,8 @@ public:
       BlockRange blocks{};
       Logical::Endpoints selection{};
       QVector<Row> rows;
-      QVector<ListGutter> gutters;
       QVector<Decoration> decorations;
-      QVector<Shade> shades;
+      QVector<CodeShade> codeShades;
     };
     // Only prepare() can issue a snapshot. Copies keep both the immutable
     // boxes and their identity alive, even after another frame is published.
@@ -96,9 +95,8 @@ public:
     const BlockRange &blocks = data->blocks;
     const Logical::Endpoints &selection = data->selection;
     const QVector<Row> &rows = data->rows;
-    const QVector<ListGutter> &gutters = data->gutters;
     const QVector<Decoration> &decorations = data->decorations;
-    const QVector<Shade> &shades = data->shades;
+    const QVector<CodeShade> &codeShades = data->codeShades;
     QRectF clip() const { return viewport.translated(offset); }
     const Row *row(int n) const {
       const auto it = std::lower_bound(rows.cbegin(), rows.cend(), n,
@@ -1444,64 +1442,6 @@ private:
       }
     }
   }
-  // Qt sizes each character background from the faces used on that
-  // visual line. A continuous highlight needs the same space above and
-  // below every baseline, including lines with no Latin glyphs.
-  void collectHighlights(Frame::Data &frame, const QTextBlock &block, const QRectF &box) const {
-    const auto *layout = block.layout();
-    if (layout->lineCount() < 2 || Markdown::verbatim(block)) return;
-    const int preedit = layout->preeditAreaPosition();
-    const int extra = layout->preeditAreaText().size();
-    const auto position = [&](int p) {
-      return p + (preedit >= 0 && p > preedit ? extra : 0);
-    };
-    const auto clip = frame.viewport.translated(frame.offset);
-    for (auto it = block.begin(); !it.atEnd();) {
-      const auto part = it.fragment();
-      ++it;
-      const auto format = part.charFormat();
-      const auto brush = format.background();
-      // Paint under the native fill only when a second coat is identical.
-      if (format.isImageFormat() || brush.style() != Qt::SolidPattern || !brush.isOpaque()) continue;
-      const int from = position(part.position()-block.position());
-      int end = part.position()+part.length();
-      while (!it.atEnd()) {
-        const auto next = it.fragment();
-        const auto f = next.charFormat();
-        if (f.isImageFormat() || f.background() != brush ||
-            Markdown::authoredPointSize(f) != Markdown::authoredPointSize(format)) break;
-        end += next.length();
-        ++it;
-      }
-      const int to = position(end-block.position());
-      const auto first = layout->lineForTextPosition(from);
-      const auto last = layout->lineForTextPosition(to-1);
-      if (!first.isValid() || !last.isValid() || first.lineNumber() == last.lineNumber()) continue;
-      qreal above = 0, below = 0;
-      for (int i = first.lineNumber(); i <= last.lineNumber(); ++i) {
-        const auto line = layout->lineAt(i);
-        above = qMax(above, line.ascent());
-        below = qMax(below, line.height()-line.ascent());
-      }
-      for (int i = first.lineNumber(); i <= last.lineNumber(); ++i) {
-        const auto line = layout->lineAt(i);
-        const auto baseline = box.top()+line.y()+line.ascent();
-        const auto top = qFloor(baseline-above), bottom = qCeil(baseline+below);
-        if (bottom <= clip.top() || top > clip.bottom()) continue;
-        // Leave full-height rows entirely to Qt. Only shorter rows need
-        // extra coverage, and only for the advances actually highlighted.
-        if (line.ascent() == above && line.height()-line.ascent() == below) continue;
-        const int a = qMax(from, line.textStart());
-        const int z = qMin(to, line.textStart()+line.textLength());
-        // A logical range may be disjoint on a bidirectional line.
-        for (const auto &run : line.glyphRuns(a, z-a)) {
-          const auto ink = run.boundingRect().translated(box.topLeft());
-          if (ink.width() > 0)
-            frame.shades.append({QRectF(ink.left(), top, ink.width(), bottom-top), brush});
-        }
-      }
-    }
-  }
   void collectBodyRows(Frame::Data &frame) {
     const QRectF clip = frame.viewport.translated(frame.offset);
     const auto *doc = document();
@@ -1519,12 +1459,6 @@ private:
       if (!Band{rect.top(), rect.bottom()}.intersects({clip.top(), clip.bottom()}))
         continue;
       frame.rows.append({n, rect});
-      if (b.textList()) {
-        const auto gutter = listGutter(b);
-        if (gutter.shift && gutter.aligned().united(gutter.native).intersects(clip.toAlignedRect()))
-          frame.gutters.append(gutter);
-      }
-      collectHighlights(frame, b, rect);
       collectDecorations(frame, b, rect);
       // Code joins are frame data. Only inspect the neighbouring block's
       // semantic identity at an edge, never request its offscreen layout.
@@ -1537,7 +1471,7 @@ private:
           if (pitch > 0) {
             ink.setTop(rect.top());
             ink.setHeight(rect.height());
-            frame.shades.append({ink,brush});
+            frame.codeShades.append({ink,brush});
           }
           const auto previous = b.previous();
           if (Markdown::sameVerbatim(previous, b) && displayBlockFormat(previous).background() == brush) {
@@ -1546,7 +1480,7 @@ private:
             const auto right = adjacent ? qMin(ink.right(), previousInk.right()) : ink.right();
             const auto top = adjacent ? previousInk.center().y() : qMax(clip.top(), rect.top());
             const QRectF join(left, top, right-left, ink.center().y()-top);
-            if (join.isValid()) frame.shades.append({join, brush});
+            if (join.isValid()) frame.codeShades.append({join, brush});
           }
           previousInk = ink;
           previousRow = n;
@@ -1561,7 +1495,7 @@ private:
       if (Markdown::sameVerbatim(b, b.next()) && displayBlockFormat(b.next()).background() == brush) {
         const auto y = previousInk.center().y();
         const QRectF tail(previousInk.left(), y, previousInk.width(), clip.bottom()-y);
-        if (tail.isValid()) frame.shades.append({tail, brush});
+        if (tail.isValid()) frame.codeShades.append({tail, brush});
       }
     }
   }
@@ -1679,7 +1613,7 @@ static_assert(!std::is_default_constructible_v<Viewpoint::Frame> &&
               !std::is_copy_assignable_v<Viewpoint::Frame> &&
               !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().rows[0].number)), int> &&
               !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().blocks.end)), int> &&
-              !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().shades[0].brush)), QBrush> &&
+              !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().codeShades[0].brush)), QBrush> &&
               !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().decorations[0].ink)), QColor> &&
               !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().offset)), QPoint>,
               "Only Viewpoint can publish a frame and its immutable geometry");

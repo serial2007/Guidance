@@ -15,7 +15,7 @@ else:
 
 def check_label_paths(literal,span,link_target):
     checked(early(literal[0],("encode","text"))=="label","quote raw labels before ordinary escapes")
-    expect(init(span[16],"htmlOnly"),("f.isAnchor",))
+    expect(init(span[16],"htmlOnly"),("linked","f"))
     expect(init(span[19],"payload"),("if",("combined.isNull",),("frag.text",),"combined"))
     test,branch=span[20]["inner"]
     expect(test,"htmlOnly")
@@ -25,13 +25,8 @@ def check_label_paths(literal,span,link_target):
     checked([n["referencedDecl"]["name"] for n in walk(body[4])
              if n.get("referencedDecl",{}).get("kind") in ("VarDecl","ParmVarDecl")]==["tag","css","text"],
              "use the encoded text inside the anchor")
-    # Attribute quoting must precede insertion of any generated references.
-    for call,field,tokens in zip(link_target[:2],["path","title"],
-                                 [[38,'"&amp;"',92,'"&#92;"'],[38,'"&amp;"']],strict=True):
-        checked([x["value"] for x in walk(call) if x.get("kind") in ("CharacterLiteral","StringLiteral")]==tokens,
-                "escape literal entities in "+field)
-        checked([x["referencedDecl"]["name"] for x in walk(call)
-                 if x.get("referencedDecl",{}).get("kind")=="ParmVarDecl"]==[field],"attribute destination")
+    # LinkWireProgram lowers both attribute encoders separately.
+    returned(link_target[-1],"target")
 
 
 def label_paths():
@@ -232,9 +227,9 @@ def readable_label(plain,link):
          ((("value.at",("+","i","1")),"isDigit"),):"(decimalAt digit next)"})
     returned(bad,False)
     returned(yes,True)
-    guard,take,other=link[1]["inner"]
+    guard,take,other=link[4]["inner"]
     row=("this.runs.first",)
-    chosen=lower(expr(guard),{("this.href.isEmpty",):"emptyTarget",("this.label.isEmpty",):"emptyLabel",
+    chosen=lower(expr(guard),{"this.inLink":"(negb emptyTarget)",("this.label.isEmpty",):"emptyLabel",
         ("this.styled.isEmpty",):"emptyStyle",("==",("this.runs.size",),"1"):"one",
         (row,"style"):"marks",(row,"quoted"):"quoted",
         ("plain",(row,"text"),"this.independent"):"plain"})
@@ -261,5 +256,5 @@ Definition usePlain (emptyTarget emptyLabel emptyStyle one marks quoted plain:bo
 
 def extract_readable_label():
     plain=methods("document/linktext.h","Markdown::LinkText",{"plain":2})
-    writer=methods("document/markdownwriter.cpp","Markdown::(anonymous namespace)::InlineWriter",{"link":2})
+    writer=methods("document/markdownwriter.cpp","Markdown::(anonymous namespace)::InlineWriter",{"link":1})
     return readable_label(plain["plain"],writer["link"])

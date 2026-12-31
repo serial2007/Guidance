@@ -31,13 +31,22 @@ if __package__:
     from .fencedinput import extract_fence_writer
     from .syntaxsource import extract_entities, extract_vocabulary
     from .mathscope import extract_math_scope
-    from .location import extract_location, extract_writer
+    from .location import extract_payload, extract_location, extract_writer
+    from .ownerpath import extract_owner_path
+    from .recoverypath import extract_recovery_path
+    from .structural import extract_structural
+    from .texface import extract as extract_tex_face
+    from .paintpass import extract_paint
+    from .inkrange import extract_ink
+    from .linkwire import extract_attributes
+    from .imagelabel import extract_labels
     from .containerscope import extract_container_scope
     from .inlinescope import extract_inline_scope
     from .gridcommand import extract_grid_command
     from .fields import extract_field
     from .tableframe import extract_table_frame
     from .cellspelling import extract_cell_spelling
+    from .inlinecode import extract_inline_code
     from .emphasis import extract_emphasis
     from .containerrepair import extract_container_repair
     from .recovery import extract_recovery
@@ -76,6 +85,8 @@ if __package__:
     from .writeexec import extract_write_exec
     from .editedblocks import extract_blocks
     from .receiptplan import extract_receipt_plan
+    from .styledwire import extract_styled_wire
+    from .anchor import extract_anchor, extract_anchor_guard
     from .authoring import extract_authoring, extract_readable_label
     from .fragment import extract_fragment
     from .tablehistory import extract_table_history
@@ -98,13 +109,22 @@ else:
     from fencedinput import extract_fence_writer
     from syntaxsource import extract_entities, extract_vocabulary
     from mathscope import extract_math_scope
-    from location import extract_location, extract_writer
+    from location import extract_payload, extract_location, extract_writer
+    from ownerpath import extract_owner_path
+    from recoverypath import extract_recovery_path
+    from structural import extract_structural
+    from texface import extract as extract_tex_face
+    from paintpass import extract_paint
+    from inkrange import extract_ink
+    from linkwire import extract_attributes
+    from imagelabel import extract_labels
     from containerscope import extract_container_scope
     from inlinescope import extract_inline_scope
     from gridcommand import extract_grid_command
     from fields import extract_field
     from tableframe import extract_table_frame
     from cellspelling import extract_cell_spelling
+    from inlinecode import extract_inline_code
     from emphasis import extract_emphasis
     from containerrepair import extract_container_repair
     from recovery import extract_recovery
@@ -143,6 +163,8 @@ else:
     from writeexec import extract_write_exec
     from editedblocks import extract_blocks
     from receiptplan import extract_receipt_plan
+    from styledwire import extract_styled_wire
+    from anchor import extract_anchor, extract_anchor_guard
     from authoring import extract_authoring, extract_readable_label
     from fragment import extract_fragment
     from tablehistory import extract_table_history
@@ -171,7 +193,8 @@ def translate(node, variables, guards=()):
     if kind == "CXXBoolLiteralExpr":
         return "true" if node["value"] else "false"
     if kind == "IntegerLiteral":
-        require(0 <= int(node["value"]) <= 127 and node["type"]["qualType"] == "unsigned long long", node)
+        # Include bounded document dimensions and the full UTF-16 unit range.
+        require(0 <= int(node["value"]) <= 65535 and node["type"]["qualType"] == "unsigned long long", node)
         return node["value"]
     if kind == "ConditionalOperator":
         test, yes, no = children
@@ -304,6 +327,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compare",action="store_true",
                         help="after checking, compare the extracted parser with GuidanceReader")
+    parser.add_argument("--audit",type=Path,metavar="DIRECTORY",
+                        help="export proof terms and dependency index after Rocq verification")
     options=parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="guidance-rocq-") as folder:
         out = Path(folder)
@@ -322,6 +347,9 @@ def main():
             "ReceiptProgram": extract_receipt_plan,
             "AuthoringProgram": extract_authoring,
             "LabelProgram": extract_readable_label,
+            "StyledWireProgram": extract_styled_wire,
+            "AnchorWireProgram": extract_anchor,
+            "AnchorGuardProgram": extract_anchor_guard,
             "FragmentProgram": extract_fragment,
             "TableHistoryProgram": extract_table_history,
             "BreakProgram": extract_frame_break,
@@ -335,6 +363,7 @@ def main():
             "FieldProgram": lambda: extract_field(translate_header),
             "TableFrameProgram": extract_table_frame,
             "CellSpellingProgram": extract_cell_spelling,
+            "CodeSpanProgram": extract_inline_code,
             "EmphasisProgram": extract_emphasis,
             "ContainerRepairProgram": extract_container_repair,
             "RepairKernel": lambda: translate_header(KERNEL.with_name("repairkernel.h"), "RepairKernel"),
@@ -349,8 +378,18 @@ def main():
             "BlockExitProgram": extract_exit,
             "ContainerProgram": extract_container_scope,
             "InlineProgram": lambda: extract_inline_scope(translate_header),
+            "OwnerKernel": lambda: translate_header(KERNEL.with_name("ownerkernel.h"), "OwnerKernel"),
+            "OwnerPath": extract_owner_path,
+            "RecoveryPath": extract_recovery_path,
+            "StructuralProgram": extract_structural,
+            "TexFaceProgram": lambda: extract_tex_face(translate_header,KERNEL.with_name("texfacekernel.h")),
+            "PaintPassProgram": extract_paint,
+            "InkRangeProgram": extract_ink,
+            "LinkWireProgram": lambda: extract_attributes(translate_header,KERNEL.with_name("linkkernel.h")),
+            "ImageLabelProgram": lambda: extract_labels(translate_header,KERNEL.with_name("imagelabelkernel.h")),
             "LocationProgram": lambda: translate_header(KERNEL.with_name("locationkernel.h"), "LocationKernel"),
             "LocationLoop": extract_location,
+            "PayloadProgram": extract_payload,
             "FormulaWriterProgram": extract_writer,
             "MathKernel": lambda: translate_header(KERNEL.with_name("mathkernel.h"), "MathKernel"),
             "MathProgram": extract_math_scope,
@@ -427,8 +466,15 @@ def main():
         for name in files:
             subprocess.run(["rocq", "compile", "-q", name + ".v"], cwd=out, check=True)
         check_isolation(out)
-        subprocess.run(["rocq", "check", "-silent", *reversed(files)], cwd=out, check=True)
+        context = ["-o"] if options.audit else []
+        subprocess.run(["rocq", "check", "-silent", *context, *reversed(files)], cwd=out, check=True)
         print(f"Verified {len(files)} Rocq modules including {len(results)} generated from C++.",flush=True)
+        if options.audit:
+            if __package__:
+                from .audit.report import generate
+            else:
+                from audit.report import generate
+            generate(out,files,options.audit)
         if options.compare:
             if __package__:
                 from .compare_readers import verify

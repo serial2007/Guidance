@@ -1,5 +1,6 @@
 #pragma once
 #include "document/texcommands.h"
+#include "document/texfacekernel.h"
 #include <QColor>
 #include <QHash>
 #include <QRegularExpression>
@@ -39,6 +40,9 @@ enum Face {
   Variant,
   FaceCount
 };
+static_assert(TexFaceKernel::resolve(false,Normal,true,Normal,Italic)==Italic &&
+              TexFaceKernel::resolve(false,Italic,false,Normal,Italic)==Normal &&
+              TexFaceKernel::resolve(true,Normal,true,Normal,Italic)==Normal);
 struct Character {
   int code, type;
   int faces[FaceCount];
@@ -73,6 +77,9 @@ struct Style {
   int level = 0, face = -1;
   double size = 1;
   QString color;
+  constexpr int resolvedFace(bool variable) const {
+    return int(TexFaceKernel::resolve(face>=0,face<0 ? 0 : face,variable,Normal,Italic));
+  }
   Style script(bool below) const { return {false, prime || below, level + 1, face, size, color}; }
   static constexpr double scriptFactor = .70710678118654752440;
   constexpr double scale() const { return level < 2 ? scriptFactor : 1.; }
@@ -157,7 +164,7 @@ class Parser final {
   Box argument(Style style);
   Box scriptAtom(Style style);
   Box literal(const QString &value, int face = Normal);
-  Box parseText(const QString &value, Style style);
+  Box parseText(const QString &value, Style style, int textFace = -1);
   Box subparse(QStringView value, Style style);
   Box matrix(Style style, const QString &name, const Definition *plain = nullptr);
   Box casesText(Style style);

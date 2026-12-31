@@ -232,11 +232,11 @@ Theorem exact_display text :
 Proof.
   unfold finish,candidate. rewrite length_app,cancel_end,keep_prefix. reflexivity.
 Qed.
-Theorem can_close locked selected atEnd paired tailDollar escaped :
-  closeDraft locked selected atEnd paired tailDollar escaped=true <->
-  locked=false /\ selected=false /\ atEnd=true /\
+Theorem can_close opener locked selected atEnd paired tailDollar escaped :
+  closeDraft opener locked selected atEnd paired tailDollar escaped=true <->
+  opener=true /\ locked=false /\ selected=false /\ atEnd=true /\
   (paired=false \/ tailDollar=true) /\ escaped=false.
-Proof. destruct locked,selected,atEnd,paired,tailDollar,escaped;cbn;intuition discriminate. Qed.
+Proof. destruct opener,locked,selected,atEnd,paired,tailDollar,escaped;cbn;intuition discriminate. Qed.
 Theorem accepts_formula writable body available protected inlineCode complex :
   allowNew writable body available protected inlineCode complex=true <->
    writable=true /\ body=true /\ available=true /\ protected=false /\
@@ -246,3 +246,12 @@ Print Assumptions issue.
 Print Assumptions exact_display.
 Print Assumptions can_close.
 Print Assumptions accepts_formula.
+
+Theorem dollar_is_data rows opener locked selected atEnd paired tail escaped :
+ opener=false \/ draftDepth rows 0<>0 ->
+ closes rows opener locked selected atEnd paired tail escaped=false.
+Proof.
+ intros [->|H];[reflexivity|]. unfold closes.
+ destruct (draftDepth rows 0);[contradiction|]. now destruct (closeDraft _ _ _ _ _ _ _).
+Qed.
+Print Assumptions dollar_is_data.

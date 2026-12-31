@@ -1,4 +1,6 @@
 #pragma once
+#include "document/linktext.h"
+#include "document/sourceformat.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -71,14 +73,12 @@ inline void rewriteFileLinks(QString &text, Map map) {
     const int group = match.lastCapturedIndex();
     if (group < 3)
       continue;
-    auto href = match.captured(group);
-    if (group == 6)
-      href.replace("&amp;", "&");
+    const auto raw = match.capturedView(group);
+    const auto href = group == 6 ? SourceFormat::decodeEntities(raw) : SourceFormat::decodeDestination(raw);
     auto next = map(href, group == 6);
     if (next == href)
       continue;
-    if (group == 6)
-      next = next.toHtmlEscaped();
+    next = group == 6 ? next.toHtmlEscaped() : Markdown::LinkText::attribute(next,false,false);
     result += text.mid(offset, match.capturedStart(group) - offset) + next;
     offset = match.capturedEnd(group);
   }

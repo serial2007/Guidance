@@ -18,8 +18,8 @@ constexpr bool allowNew(bool writable, bool body, bool available, bool protected
                         bool inlineCode, bool complex) {
   return writable && body && available && !protectedBlock && !inlineCode && !complex;
 }
-constexpr bool closeDraft(bool locked, bool selected, bool atEnd, bool paired,
+constexpr bool closeDraft(bool matchingOpener, bool locked, bool selected, bool atEnd, bool paired,
                           bool tailDollar, bool escaped) {
-  return !locked && !selected && atEnd && (!paired || tailDollar) && !escaped;
+  return matchingOpener && !locked && !selected && atEnd && (!paired || tailDollar) && !escaped;
 }
 } // namespace DraftKernel

@@ -1,6 +1,7 @@
 #pragma once
 #include "document/editkernel.h"
 #include "document/locationkernel.h"
+#include "document/ownerkernel.h"
 #include <QHash>
 #include <QSet>
 #include <QStringList>
@@ -20,6 +21,8 @@ inline constexpr int entityLimit = 34;
 QString cursorEntity(QStringView name);
 // One pass over unescaped HTML text or attribute values. Unknown references stay literal.
 QString decodeEntities(QStringView text);
+// Markdown allows escaped punctuation in addition to literal entities.
+QString decodeDestination(QStringView text);
 struct CursorMap {
   QString plain;
   QList<int> sourceStart;
@@ -29,6 +32,10 @@ struct CursorMap {
   // documents need no extra entry per character.
   struct Token { int anchor, first, last; }; // inclusive raw offsets
   QList<Token> compounds;
+  // Pairs observed by the source scanner, in unprojected coordinates.
+  // A literal backtick (including one inside code) is not an endpoint.
+  struct CodeSpan { int first, past; };
+  QList<CodeSpan> codeSpans;
 
   // An object has one cursor column even when both delimiters and
   // the complete payload occupy many source units.
@@ -57,6 +64,27 @@ struct CursorMap {
     return it != compounds.cend() && it->anchor == raw ? *it : Token{raw,raw,raw};
   }
   [[nodiscard]] Token at(int column) const { return token(sourceStart.value(column,-1)); }
+
+  // A whole-token edit is closed on both sides: no retained column
+  // may share either selected token. This also excludes cuts through
+  // entities that decode to several UTF-16 units.
+  struct Cut { int low, first, past, high; };
+  [[nodiscard]] std::optional<Cut> replacement(int pos, int removed, int size) const {
+    if (size<0 || plain.size()!=sourceStart.size() ||
+        !EditKernel::permits(0,plain.size(),pos,removed)) return {};
+    const int end=pos+removed;
+    const auto before=at(pos-1), after=at(end);
+    if ((pos && (before.last<0 || before.last>=size)) ||
+        (end<plain.size() && (after.first<0 || after.first>=size))) return {};
+    const int low=pos ? before.last+1 : 0;
+    const int high=end<plain.size() ? after.first : size;
+    const int first=removed ? at(pos).first : pos ? low : high;
+    const int last=removed ? at(end-1).last : first-1;
+    if (first<0 || last>=size || (removed && last<0)) return {};
+    const int past=last+1;
+    if (!OwnerKernel::completeCut(low,first,past,high,size,removed!=0)) return {};
+    return Cut{low,first,past,high};
+  }
 
   // Literal replacement requires one consecutive source unit per
   // displayed unit. Equal endpoints can conceal a hole and a duplicate.

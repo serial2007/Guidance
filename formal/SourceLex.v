@@ -82,8 +82,8 @@ Fixpoint equalRun c (s:Text) :=
 Fixpoint codeEnd width seen pos (s:Text) :=
  match s with
  | []=>if Nat.eqb seen width then Some (pos-seen) else None
- | 96::tail=>codeEnd width (S seen) (S pos) tail
- | _::tail=>if Nat.eqb seen width then Some (pos-seen) else codeEnd width 0 (S pos) tail
+ | c::tail=>if Nat.eqb c 96 then codeEnd width (S seen) (S pos) tail
+            else if Nat.eqb seen width then Some (pos-seen) else codeEnd width 0 (S pos) tail
  end.
 Definition codeWidth s :=
  let n:=equalRun 96 s in

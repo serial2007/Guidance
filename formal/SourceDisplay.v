@@ -91,7 +91,7 @@ Definition rubySide (f:Style) :=
 Definition content (r:Run) : Text :=
  if SourceLex.any rubySide (marks r) then [] else match object r with
  | TextRun t | CodeRun t=>t
- | LinkText label _=>label
+ | LinkText label _ _=>label
  | Picture _ _ _ | Equation _ _=>[65532]
  | SoftBreak=>[32] | HardBreak=>[LF]
  | _=>[]

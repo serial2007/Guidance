@@ -140,11 +140,11 @@ def writer(body):
         from .viewport import walk
     else:
         from viewport import walk
-    (source,display,separate,payload,fence,dollars,guard,alternate,second,
+    (source,display,separate,payload,fence,protect,dollars,guard,alternate,second,
      padded,third,spaced,fourth,default)=body
     expect(init(source,"source"),("format.stringProperty","Source"))
     expect(init(display,"display"),("format.boolProperty","Display"))
-    expect(init(separate,"separate"),("&&",("&&",("&&","display",("!","inCell")),
+    expect(init(separate,"separate"),("&&",("&&",("&&",("&&","display",("!",("linked","format"))),("!","inCell")),
            ("!",((("construct","QTextCursor","block"),"currentTable"),))),("standaloneFormula","block")))
     expect(init(payload,"payload"),("if","separate",("operator+",("operator+","10","source"),"10"),"source"))
 
@@ -186,12 +186,15 @@ def writer(body):
             early(third,"padded")==scan("padded",offset,True,("+",("+",width,length),"2")) and
             early(fourth,"spaced")==scan("spaced","2",False,("+","4",length)),
             "first closer must be at the expected absolute offset")
-    returned(default,"dollars")
+    safe=("operator+",("operator+","fence",("protect","source")),"fence")
+    checked(early(protect,safe)==("needsProtection","source",("||","inCell",
+            ((("construct","QTextCursor","block"),"currentTable"),)),("linked","format")),"protect before embedding")
+    returned(default,safe)
     # From a known opener, an absolute match at width + length is
     # equivalent to a relative match at length. The scan includes the
     # proposed closer, since a payload may quote or overlap it.
     return """From Corelib Require Import Lists.ListDef.
-Require Import EditRender MathProgram MathScope.
+Require Import EditRender MathProgram MathScope SourceLex PayloadProgram.
 Definition pad (s:Text) := 32::s++[32].
 Definition candidate d m s := beginToken d m++s++endToken d m.
 Definition atEnd d m s :=
@@ -199,14 +202,21 @@ Definition atEnd d m s :=
   | None=>false | Some n=>Nat.eqb n (length s) end.
 Definition usable d m s :=
   andb (orb (negb d) (orb m (negb (Nat.eqb (peek s) 36)))) (atEnd d m s).
-Definition choose m s :=
-  if usable true m s then (true,s)
-  else if atEnd false m s then (false,s)
-  else if atEnd true m (pad s) then (true,pad s)
-  else if atEnd false m (pad s) then (false,pad s)
-  else (true,s).
-Definition formulaText m s :=
-  let '(d,payload):=choose m s in candidate d m payload.
+Definition nativeChoice m s :=
+  if usable true m s then Some (true,s)
+  else if atEnd false m s then Some (false,s)
+  else if atEnd true m (pad s) then Some (true,pad s)
+  else if atEnd false m (pad s) then Some (false,pad s)
+  else None.
+Definition paddedLine (s:Text) := 10::s++[10].
+Definition choice m (separate force:bool) source :=
+ let payload:=if separate then paddedLine source else source in
+ if needsProtection source force then (true,protectedTex source)
+ else match nativeChoice m payload with
+      | Some answer=>answer | None=>(true,protectedTex source) end.
+Definition spell m separate force source :=
+  let '(d,payload):=choice m separate force source in candidate d m payload.
+Definition formulaText m s := spell m false false s.
 """
 
 
@@ -218,3 +228,42 @@ def extract_writer():
     body=editor_declaration("../document/markdownwriter.cpp","Markdown::formulaText",
                             "FunctionDecl","formulaText",definition=True)
     return writer(body["inner"][-1]["inner"])
+
+
+def payload_program(m,marker):
+    returned(m['protect'][0],('operator+',('operator+',('prefix.toString',),
+                               ('attribute','source',False,False)),'58'))
+    guard,ordinary=m['read']
+    checked(early(guard,('decodeEntities',((('value.sliced',('prefix.size',)),'chopped'),'1')))==
+            ('&&',('&&',('>',('value.size',),('prefix.size',)),('value.startsWith','prefix','default')),
+             ('value.endsWith','58')),'one layer of payload quoting')
+    returned(ordinary,('value.toString',))
+    gate=strip(m['needsProtection'][0]['inner'][0])
+    expect(gate['inner'][1],("&&","label",("||",("||",("||",
+        ("source.contains","91","default"),("source.contains","93","default")),
+        ("source.contains","92","default")),("source.contains","36","default"))))
+    for _ in range(7):
+        checked(gate['opcode']=='||','extra reasons for a protected spelling')
+        gate=strip(gate['inner'][0])
+    expect(gate,('||',('||',('source.isEmpty',),('operator!=',('source.trimmed',),'source')),
+                 ('source.startsWith','prefix','default')))
+    import json
+    prefix='::'.join(str(c) for c in json.loads(marker.removeprefix('u')).encode('ascii'))
+    return '''From Corelib Require Import Lists.ListDef.
+Require Import EditRender SourceLex LinkWireProgram.
+Definition prefix:Text := %s::[].
+Definition protectedTex s := prefix++attribute false false s++[58].
+Definition needsProtection s force :=
+ orb (orb (orb (isEmpty s) (negb (same (trim s) s))) (starts prefix s)) force.
+''' % prefix
+
+
+def extract_payload():
+    if __package__:
+        from .viewport import editor_declaration, walk
+    else:
+        from viewport import editor_declaration, walk
+    m=methods("document/formulasource.h","Formula::Payload",{"protect":1,"read":1,"needsProtection":3})
+    declaration=editor_declaration("../document/formulasource.h","Formula::Payload::prefix","VarDecl","prefix")
+    marker,=[x['value'] for x in walk(declaration) if x.get('kind')=='StringLiteral']
+    return payload_program(m,marker)

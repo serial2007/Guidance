@@ -166,7 +166,7 @@ def verify(m):
     expect(checks[19],("old.endEditBlock",))
     expect(checks[20],("doc.setModified","modified"))
     expect(checks[21],("this.mirrorStop","at",False,"terminal"))
-    gate,store=m["describeBodyInput"][13]["inner"]
+    gate,store=m["describeBodyInput"][14]["inner"]
     expect(gate,("&&",("!",("writing.operator bool",)),("!",arrow("gap","removed"))))
     expect(store,("operator=","writing",("this.writeAtStop",("operator*","gap"),"first")))
     guards=m["writeAtStop"]

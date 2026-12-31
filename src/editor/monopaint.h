@@ -10,12 +10,12 @@
 
 namespace MonoMetrics {
 
-// Fill the common highlight bands and the joins between shaded code
-// rows before Qt paints its native backgrounds and glyphs.
-inline void drawUnderlay(QWidget *canvas, const Rendering::Viewpoint::Frame &frame,
+// Only bridge block backgrounds in verbatim text. Qt paints character
+// backgrounds with each visual line's own metrics, including inline objects.
+inline void drawCodeUnderlay(QWidget *canvas, const Rendering::Viewpoint::Frame &frame,
                          const QRegion &dirty) {
   QPainter painter;
-  for (const auto &shade : frame.shades) {
+  for (const auto &shade : frame.codeShades) {
     if (!dirty.intersects(shade.bounds.translated(-frame.offset).toAlignedRect())) continue;
     if (!painter.isActive()) {
       painter.begin(canvas);
@@ -42,32 +42,9 @@ inline void drawRichText(Rendering::BodyEdit *view, const QRect &dirty, const Re
   for (const auto &extra : view->extraSelections())
     context.selections.append({extra.cursor, extra.format});
   auto *layout = view->document()->documentLayout();
-  // Clip in document space. Group equal translations so a long run of
-  // identical markers needs only one gutter pass, independent of its size.
-  QMap<int, QRegion> shifts;
-  QRegion body(context.clip.toAlignedRect());
-  for (const auto &gutter : frame.gutters) {
-    if (!body.intersects(gutter.native.united(gutter.aligned()))) continue;
-    body -= gutter.native;
-    shifts[gutter.shift] += gutter.native;
-  }
-  if (shifts.isEmpty()) {
-    layout->draw(&painter, context);
-    return;
-  }
-  painter.save();
-  painter.setClipRegion(body, Qt::IntersectClip);
+  // A layout owns both the line and its marker. Splitting a gutter
+  // into a separate translated pass can split any tall line's ink.
   layout->draw(&painter, context);
-  painter.restore();
-  context.cursorPosition = -1;
-  for (auto it = shifts.cbegin(); it != shifts.cend(); ++it) {
-    painter.save();
-    painter.translate(0, it.key());
-    painter.setClipRegion(it.value(), Qt::IntersectClip);
-    context.clip = it.value().boundingRect();
-    layout->draw(&painter, context);
-    painter.restore();
-  }
 }
 
 template<class Edit>

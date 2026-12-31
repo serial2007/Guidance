@@ -23,7 +23,7 @@ Definition closeMark symbol width_ (p:Pending) :=
    into bold text. Inline formula ink also admits its underline and CSS. *)
 Definition objectStyle op style :=
  match op,style with
- | _,Hyperlink _ _ | _,HtmlFace _ _ _ _=>true
+ | _,Hyperlink _ _ _ | _,HtmlFace _ _ _ _=>true
  | Picture _ _ _,_=>false
  | Equation false _,MarkdownMark 95 _=>true
  | Equation _ _,_=>false
@@ -45,8 +45,8 @@ Fixpoint expandLabel refs (ts:list Token) :=
  | []=>[]
  | t::tail=>
    match instruction t with
-   | LinkText label url=>
-      tokenAt [] (StartStyle (Hyperlink false url))::
+   | LinkText label url title=>
+      tokenAt [] (StartStyle (Hyperlink false url title))::
       tokens refs label ++ tokenAt (separators (breaks (slice t)-breaks label))
           (StopStyle [])::expandLabel refs tail
    | _=>t::expandLabel refs tail
@@ -56,7 +56,7 @@ Definition closeStyle title held_ :=
  match held_ with
  | []=>false
  | p::_=>match styleAtOpen p with
-   | Hyperlink _ _=>isEmpty title
+   | Hyperlink _ _ _=>isEmpty title
    | _=>closeHTML title p end
  end.
 
@@ -158,7 +158,7 @@ Definition whereAt l :=
  Outer (form l) (prefix (physicalLine l)) (ancestors (physicalLine l)).
 Definition cellFace lang :=
  let cut:=match findText cellStyleMarker lang with Some i=>i | None=>length lang end in
- let name:=firstn cut lang in
+ let name:=entities (firstn cut lang) in
  let css:=skipn (cut+length cellStyleMarker) lang in
  let attrs:=(rawASCII "lang",name)::[(rawASCII "style",css)] in
  HtmlFace "code" "code" attrs (authorStyles attrs).
@@ -237,7 +237,7 @@ Definition continuedEdge st i l tail :=
  end.
 Definition resolveBreak soft r :=
  match object r with
- | SoftBreak=>if orb soft (any (fun f=>match f with Hyperlink _ _=>true | _=>false end) (marks r))
+ | SoftBreak=>if orb soft (any (fun f=>match f with Hyperlink _ _ _=>true | _=>false end) (marks r))
               then r else inkOf (atRow r) (marks r) HardBreak
  | _=>r end.
 Fixpoint projectGroup st base i ls :=

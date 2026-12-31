@@ -56,11 +56,11 @@ def slices(m):
     expect(test,("<","at","stop"))
     expect(append,("operator+=","value",("doc.characterAt",("++","at"))))
     expect(sep["inner"][0],("<","at","end"))
-    expect(sep["inner"][1],("operator+=","value",("textUnit",("doc.characterAt",("++","at")),"default")))
+    expect(sep["inner"][1],("operator+=","value",("doc.characterAt",("++","at"))))
     for read in [append,sep]:
         checked(unique(n for n in walk(read) if n.get("opcode")=="++")["isPostfix"],
                 "read before advancing")
-    returned(answer,"value")
+    returned(answer,("textUnits",("move","value"),"Content"))
     first,whole,part=m["captureSelection1"]
     expect(init(first,"first"),("cursor.selectionStart",))
     all_=lower(early(whole,("captureUnits",("cursor.document",),"default")),{
@@ -81,21 +81,21 @@ Definition chunk (chars:Text) pos n :=
 Definition Row := (Text*nat)%type.
 Fixpoint wire (bs:list Row) : Text :=
  match bs with []=>[] | (chars,edge)::rest=>chars++edge::wire rest end.
-Fixpoint walkRows paragraph (bs:list Row) at_ count : Text :=
+Fixpoint walkRows (bs:list Row) at_ count : Text :=
  match bs with
  | []=>[]
  | (chars,edge)::rest=>
    if Nat.ltb (length chars) at_ then
-     walkRows paragraph rest (at_-S (length chars)) count
+     walkRows rest (at_-S (length chars)) count
    else let n:=Nat.min (length chars-at_) count in
         let front:=chunk chars at_ n in
         match count-n with
         | 0=>front
-        | S k=>front++unitAt paragraph edge::walkRows paragraph rest 0 k end
+        | S k=>front++edge::walkRows rest 0 k end
  end.
 Definition boundedRead paragraph bs pos count :=
  if badSlice true false (length (wire bs)-1) pos count then []
- else walkRows paragraph bs pos count.
+ else map (unitAt paragraph) (walkRows bs pos count).
 Definition wholeRead paragraph bs :=
  map (unitAt paragraph) (firstn (length (wire bs)-1) (wire bs)).
 """

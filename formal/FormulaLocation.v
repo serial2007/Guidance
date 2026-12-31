@@ -45,26 +45,20 @@ Proof.
     rewrite E in A. rewrite A. apply eq_refl_nat.
 Qed.
 
-Definition available m s :=
-  usable true m s=true \/ atEnd false m s=true \/
-  atEnd true m (pad s)=true \/ atEnd false m (pad s)=true.
-
-(* No premise about which spelling the C++ writer chose. If no candidate
-   works, its fallback is explicitly outside the success condition. *)
-Theorem writer_domain m s :
-  let '(d,p):=choose m s in
-  (p=s \/ p=pad s) /\ (usable d m p=true <-> available m s).
+(* A successful ordinary spelling retains all data. Failure is a
+   request for the quoted channel, never permission to emit a bad pair. *)
+Theorem native_choice m s d p : nativeChoice m s=Some (d,p) ->
+ (p=s \/ p=pad s) /\ usable d m p=true.
 Proof.
-  unfold choose,available.
-  destruct (usable true m s) eqn:D;[rewrite D;intuition|].
-  destruct (atEnd false m s) eqn:S;[cbn [usable negb andb orb];intuition congruence|].
-  destruct (atEnd true m (pad s)) eqn:P.
-  - assert (U:usable true m (pad s)=true).
-    { unfold usable. rewrite P. now destruct m. }
-    rewrite U. intuition congruence.
-  - destruct (atEnd false m (pad s)) eqn:F.
-    + cbn [usable negb andb orb]. intuition congruence.
-    + rewrite D. intuition congruence.
+ unfold nativeChoice. destruct (usable true m s) eqn:D.
+ - intro H. injection H as H E. subst. auto.
+ - destruct (atEnd false m s) eqn:A.
+   + intro H. injection H as H E. subst. split;[auto|exact A].
+   + destruct (atEnd true m (pad s)) eqn:B.
+     * intro H. injection H as H E. subst. split;[auto|].
+       unfold usable. rewrite B. now destruct m.
+     * destruct (atEnd false m (pad s)) eqn:C;[|discriminate].
+       intro H. injection H as H E. subst. split;[auto|exact C].
 Qed.
 
 Lemma pad_not_blank s : blank s=false -> blank (pad s)=false.
@@ -95,22 +89,9 @@ Proof.
   rewrite !length_app,<-L,<-R. now destruct d,m.
 Qed.
 
-Theorem writer_occurrence m s tail pre (outer:Text) :
-  blank s=false -> available m s ->
-  let raw:=formulaText m s in
-  mathWidthAt (raw++tail)=Some (length raw) /\
-  complete (shift (length outer) (object (length pre) (length pre+length raw)))
-           ((outer++pre)++raw++tail) (outer++pre) raw tail.
-Proof.
-  intros B A. pose proof (writer_domain m s) as H. unfold formulaText.
-  destruct (choose m s) as [d p]. destruct H as [P [_ U]].
-  split.
-  - apply reparse;[destruct P as [->| ->];auto using pad_not_blank|auto].
-  - apply translate_and_replace. now destruct d,m.
-Qed.
 Print Assumptions exact_end.
-Print Assumptions writer_domain.
-Print Assumptions writer_occurrence.
+Print Assumptions native_choice.
+Print Assumptions reparse.
 
 (* Recover both delimiters directly from the input at a candidate
    position. Neither mode nor opening width is supplied by the caller. *)
@@ -172,23 +153,4 @@ Proof.
     destruct d,m;try reflexivity. now rewrite (lit_false (N eq_refl eq_refl)).
 Qed.
 
-Theorem source_to_write s w tail pre (outer:Text) :
-  mathWidthAt s=Some w ->
-  exists d m p r,
-    recognised s w d m p r /\
-    complete (shift (length outer) (object (length pre) (length pre+w)))
-      ((outer++pre)++s) (outer++pre) (candidate d m p) r /\
-    mathWidthAt (formulaText m p++tail)=Some (length (formulaText m p)).
-Proof.
-  intro H. apply source_exact in H as [d [m [p [r E]]]].
-  exists d,m,p,r. split;[exact E|].
-  destruct E as [-> [B [N [F ->]]]]. split.
-  - apply translate_and_replace. now destruct d,m.
-  - assert (A:available m p).
-    { apply (proj2 (exact_end d m p r)) in F.
-      destruct d;[left|now right;left]. unfold usable. rewrite F.
-      destruct m;[reflexivity|]. now rewrite (lit_false (N eq_refl eq_refl)). }
-    exact (proj1 (@writer_occurrence m p tail pre outer B A)).
-Qed.
 Print Assumptions source_exact.
-Print Assumptions source_to_write.
