@@ -357,6 +357,7 @@ def main():
             "BreakProgram": extract_frame_break,
             "RuleProgram": lambda: extract_rule(translate_header,KERNEL.with_name("rulekernel.h")),
             "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
+            "LiteralProgram": lambda: translate_header(KERNEL.with_name("literalkernel.h"), "LiteralKernel"),
             "MarkupProgram": lambda: translate_header(KERNEL.with_name("markupkernel.h"), "MarkupKernel"),
             "ScopeProgram": lambda: translate_header(KERNEL.with_name("scopekernel.h"), "ScopeKernel"),
             "ScopeNative": extract_scopes,

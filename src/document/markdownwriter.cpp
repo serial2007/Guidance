@@ -1,6 +1,7 @@
 #include "document/markdown.h"
 #include "document/formulasource.h"
 #include "document/markupkernel.h"
+#include "document/literalkernel.h"
 #include "document/markdownblocks.h"
 #include "document/markdowntable.h"
 
@@ -68,19 +69,36 @@ QString imageMarkup(const QTextCharFormat &f, bool pure, bool cell) {
   return "![" + alt + "](" + linkTarget(img.name(), title, rotated) + ")";
 }
 
+// The first literal run can be an empty numbered item or a Setext
+// underline shorter than a thematic break. Inspect only the marker.
+int literalBlockMarker(QStringView text) {
+  int at=0;
+  while (at<3 && at<text.size() && text[at]==u' ') ++at;
+  if (at==text.size()) return -1;
+  const auto head=text[at];
+  if (head==u'>') return at;
+  int stop=at;
+  if (head==u'#') {
+    while (stop<text.size() && stop-at<6 && text[stop]==head) ++stop;
+    return stop==text.size() || text[stop].isSpace() ? at : -1;
+  }
+  if ((head==u'+' || head==u'-') && (at+1==text.size() || text[at+1].isSpace())) return at;
+  if (head==u'-' || head==u'=') {
+    const auto row=text.sliced(at).trimmed();
+    return LiteralKernel::underline(head.unicode(),row.count(head)==row.size()) ? at : -1;
+  }
+  while (stop<text.size() && stop-at<9 && text[stop]>=u'0' && text[stop]<=u'9') ++stop;
+  if (stop==text.size()) return -1;
+  const bool missing=stop+1==text.size();
+  return LiteralKernel::ordinal(stop-at,text[stop].unicode(),missing,
+                                missing ? 0 : text[stop+1].unicode()) ? stop : -1;
+}
+
 QString literal(QStringView text, bool cell, bool escaped, bool start, bool label) {
   if (label) return LinkText::encode(text);
   QString out;
   out.reserve(text.size());
-  static const QRegularExpression prefix(R"(^ {0,3}(?:[#]{1,6}(?=\s|$)|>|[+-](?=\s|$)|[0-9]{1,9}[.)](?=\s)|-(?=--+\s*$)))");
-  int marker = -1;
-  if (start) {
-    const auto match = prefix.matchView(text);
-    if (match.hasMatch()) {
-      marker = match.capturedEnd()-1;
-      while (marker > 0 && text[marker] == '#' && text[marker-1] == '#') --marker;
-    }
-  }
+  const int marker = start ? literalBlockMarker(text) : -1;
   const bool linkSyntax = text.contains(u"](");
   for (int i = 0; i < text.size(); ++i) {
     const QChar ch = text[i];
@@ -317,6 +335,20 @@ public:
     }
     link();
     flush();
+    // At the container edge only the block writer owns structural
+    // punctuation. Check the assembled text across font boundaries.
+    if (result.size()>=3 && result.startsWith(u'[')) {
+      const bool plainItem=b.textList() && b.blockFormat().marker()==QTextBlockFormat::MarkerType::NoMarker;
+      if (LiteralKernel::checkbox(plainItem,result[0].unicode(),result[1].unicode(),result[2].unicode(),
+                                  result.size()==3,result.size()==3 ? 0 : result[3].unicode()))
+        result.replace(0,1,"&#91;"); // A backslash before [ could start display math.
+    }
+    if (heading && result.endsWith(u'#')) {
+      auto first=result.size()-1;
+      while (first && result[first-1]==u'#') --first;
+      if (LiteralKernel::closingHashes(heading,!first,first ? result[first-1].unicode() : 0))
+        result.insert(first,u'\\');
+    }
     // Spaces bordering a structural prefix can be consumed as marker
     // padding, just as final spaces can become a hard break. Encode the
     // content edge before the block writer adds its own separators.
