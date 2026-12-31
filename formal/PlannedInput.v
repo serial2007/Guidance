@@ -168,24 +168,29 @@ Proof.
     cbn [ackCall]. apply ack_exact. exists take,put,stop. auto.
 Qed.
 
+(* This is the candidate and the geometry gate only. A mismatch
+   retires the offer even if a later notification would fit. The live
+   tree is assigned only by DeliveryProgram.acceptDraft after comparison
+   with actual capture. *)
 Inductive Phase :=
+  | Missed (old next:Text)
   | OnRoot (old:Text)
   | OnProjection (old next:Text) (expected:Receipt)
   | Received (old next:Text) (accepted:Receipt).
-Definition lookupSource phase :=
-  match phase with OnRoot s=>s | OnProjection _ s _|Received _ s _=>s end.
+Definition candidateText phase :=
+  match phase with OnRoot s=>s | Missed _ s | OnProjection _ s _|Received _ s _=>s end.
 Definition deliver limit phase args :=
   match phase with
   | OnProjection old next expected=>
     if ackCall limit (Some (length old,expected)) args
-    then Received old next expected else phase
+    then Received old next expected else Missed old next
   | _=>phase
   end.
 Fixpoint drain limit s (events:list (Args F_SourceEdit_PlannedInput_acknowledges)) :=
   match events with []=>s | e::es=>drain limit (deliver limit s e) es end.
 
 Theorem projection_never_authors limit phase events :
-  lookupSource (drain limit phase events)=lookupSource phase.
+  candidateText (drain limit phase events)=candidateText phase.
 Proof.
   revert phase. induction events as [|e es IH];intro phase;[reflexivity|].
   cbn [drain]. rewrite IH. destruct phase;cbn [deliver];try reflexivity.
@@ -195,6 +200,10 @@ Theorem consumed_once limit old next r events :
   drain limit (Received old next r) events=Received old next r.
 Proof. induction events;[reflexivity|exact IHevents]. Qed.
 
+Theorem mismatch_spent limit old next events :
+  drain limit (Missed old next) events=Missed old next.
+Proof. induction events;[reflexivity|exact IHevents]. Qed.
+
 Theorem one_owned_step limit left old right v stale :
   let loc:=length left in
   let len:=length old in
@@ -202,12 +211,12 @@ Theorem one_owned_step limit left old right v stale :
   let command:=receipt loc len (length v) in
   length s<=limit -> length next<=limit ->
   prepare limit s loc (loc+len) v=Some(command,next) /\
-  lookupSource (drain limit (OnProjection s next command) stale)=
+  candidateText (drain limit (OnProjection s next command) stale)=
     left++v++right /\
   splice next loc (length v) old=s /\
   (forall args, deliver limit (OnProjection s next command) args =
     if ackCall limit (Some (length s,command)) args
-    then Received s next command else OnProjection s next command).
+    then Received s next command else Missed s next).
 Proof.
   intros loc len s next command A C.
   unfold s in A. unfold next in C. rewrite !length_app,assoc in A.

@@ -1,4 +1,4 @@
-#include "tests/probe.h"
+#include "tests/formulaactivation.h"
 #include <QtTest/QTest>
 
 namespace table_formula_edit_probe {
@@ -160,7 +160,7 @@ int run(int argc, char **argv) {
       auto cursor = first;
       cursor.setPosition(first.selectionStart());
       editor->setEditingCursor(cursor);
-      QTest::keyClick(page, Qt::Key_Right);
+      passAndOpenFormula(page, Qt::Key_Right);
       check(input->isVisible() && input->toPlainText() == original, "edit from cell");
       input->moveCursor(QTextCursor::End);
       QTest::keyClick(input, Qt::Key_Y);

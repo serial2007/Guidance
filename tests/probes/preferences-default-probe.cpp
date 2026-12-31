@@ -1,4 +1,4 @@
-#include "tests/probe.h"
+#include "tests/formulaactivation.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 
@@ -119,7 +119,7 @@ int run(int argc, char **argv) {
     editor->showSource(false);
     editor->load("$x$", "");
     page->moveCursor(QTextCursor::Start);
-    QTest::keyClick(page, Qt::Key_Right);
+    passAndOpenFormula(page, Qt::Key_Right);
     auto *label = window.findChild<QLineEdit *>("formulaZoomPercent");
     auto *input = window.findChild<QPlainTextEdit *>("formulaSource");
     check(label && label->isVisible() && label->text() == QString::number(formula) + "%" &&

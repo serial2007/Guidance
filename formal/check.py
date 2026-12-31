@@ -24,6 +24,7 @@ if __package__:
     from .delimiter import extract_delimiter
     from .entries import extract_entries
     from .lvs import extract_wiring
+    from .qtnotice import extract_slices, extract_guards
     from .planned import extract_planned
     from .erasure import extract_erasure
     from .scopes import extract_scopes
@@ -89,6 +90,7 @@ else:
     from delimiter import extract_delimiter
     from entries import extract_entries
     from lvs import extract_wiring
+    from qtnotice import extract_slices, extract_guards
     from planned import extract_planned
     from erasure import extract_erasure
     from scopes import extract_scopes
@@ -352,6 +354,8 @@ def main():
             "DraftMove": extract_draft,
             "DelimiterProgram": extract_delimiter,
             "PlanProgram": extract_planned,
+            "QtSliceProgram": extract_slices,
+            "DeliveryProgram": extract_guards,
             "ErasureProgram": extract_erasure,
             "HistoryEntryProgram": extract_history_entry,
             "SourceCallProgram": extract_source_call,

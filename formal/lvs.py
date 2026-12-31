@@ -62,9 +62,9 @@ ARGUMENT = {
      "constautooriginal=basis.mid(input.grant.first,input.grant.last-input.grant.first);"
      "constautobefore=origins.text.mid(change.before,change.removed);"
      "if(constautospelled=SourceEdit::project(original,before,value))return*spelled;}returnvalue;}"):"rebase",
-    ("callback:[&](SourceFormat::OriginRunsprior){if(closers.widest[0]||closers.widest[1])"
-     "noteFenceDependency(row,closers);auto&history=raw?sourceHistory:page->history;"
-     "history.projectInput(base,std::move(prior),*plan,paint);}"):"projectInput",
+    ("callback:[&](SourceFormat::OriginRunscandidate){auto&history=raw?sourceHistory:page->history;"
+     "if(history.projectInput(base,std::move(candidate),*plan,paint)&&(closers.widest[0]||closers.widest[1]))"
+     "noteFenceDependency(row,closers);}"):"projectInput",
 }
 
 

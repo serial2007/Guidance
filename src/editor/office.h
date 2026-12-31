@@ -171,6 +171,7 @@ private:
   QAction *zhIndent = nullptr;
   QAction *markdownModeAction = nullptr;
   QAction *centerObjects = nullptr;
+  QAction *fullHeightInline = nullptr;
   QToolButton *markdownModeButton = nullptr;
   QList<QAction *> pureDisabledActions, viewFormatActions;
   // A repeating tool and the sampled format brush share one selection mode.
@@ -3093,6 +3094,20 @@ public:
           office->centerObjects->setChecked(on);
           office->reflowPage();
         }
+      }
+    });
+    fullHeightInline = view->addAction("以全高显示行内公式");
+    fullHeightInline->setObjectName("fullHeightInlineFormulas");
+    fullHeightInline->setCheckable(true);
+    fullHeightInline->setChecked(preferences().value("fullHeightInlineFormulas", false).toBool());
+    fullHeightInline->setToolTip("按行间公式比例排版，保留行内位置和原始公式标记");
+    connect(fullHeightInline, &QAction::triggered, this, [](bool on) {
+      preferences().setValue("fullHeightInlineFormulas", on);
+      for (auto *widget : QApplication::allWidgets()) {
+        auto *office = dynamic_cast<Office *>(widget);
+        if (!office || !office->fullHeightInline || !office->reflowPage) continue;
+        office->fullHeightInline->setChecked(on);
+        office->reflowPage();
       }
     });
     auto *fitImages = view->addAction("缩小超大图片");

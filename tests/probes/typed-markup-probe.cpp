@@ -1,4 +1,4 @@
-#include "tests/probe.h"
+#include "tests/formulaactivation.h"
 #include <QtTest/QTest>
 #include <iostream>
 
@@ -726,8 +726,9 @@ int run(int argc, char **argv) {
   };
   const auto ink = formulaImage();
   QTest::keyClick(page, Qt::Key_Left);
-  QTest::keyClick(page, Qt::Key_Left);
-  check(input->isVisible() && input->textCursor().atEnd(), "enter math from right");
+  passAndOpenFormula(page, Qt::Key_Left);
+  check(input->isVisible() && input->textCursor().atStart(), "double-click opens formula");
+  input->moveCursor(QTextCursor::End);
   check(formulaImage() == ink, "original inline formula remains visible");
   type("+z");
   check(formulaImage() == ink, "draft leaves formula pixels unchanged");
@@ -746,8 +747,8 @@ int run(int argc, char **argv) {
   QTextCursor c(doc);
   c.setPosition(1);
   page->setTextCursor(c);
-  QTest::keyClick(page, Qt::Key_Right);
-  check(input->isVisible() && input->textCursor().atStart(), "enter math from left");
+  passAndOpenFormula(page, Qt::Key_Right);
+  check(input->isVisible() && input->textCursor().atStart(), "double-click after passing math from the left");
   QTest::keyClick(input, Qt::Key_Left);
   check(!input->isVisible() && page->textCursor().position() == 1, "exit left");
   QTest::keyClick(page, Qt::Key_Right, Qt::ShiftModifier);
@@ -788,7 +789,7 @@ int run(int argc, char **argv) {
   sourceMode->click();
   app.processEvents();
   page->moveCursor(QTextCursor::End);
-  QTest::keyClick(page, Qt::Key_Left);
+  passAndOpenFormula(page, Qt::Key_Left);
   check(input->isVisible(), "reenter after source switch");
   type("+2");
   QTest::keyClick(input, Qt::Key_Escape);
@@ -805,7 +806,7 @@ int run(int argc, char **argv) {
   edge.movePosition(QTextCursor::PreviousCharacter);
   const auto originalSize = page->document()->size();
   const int oldMax = page->horizontalScrollBar()->maximum();
-  QTest::keyClick(page, Qt::Key_Left);
+  passAndOpenFormula(page, Qt::Key_Left);
   auto visibleAtEdge = [&] {
     app.processEvents();
     auto object=edge;
@@ -825,6 +826,7 @@ int run(int argc, char **argv) {
   };
   visibleAtEdge();
   check(page->document()->size()==originalSize,"no layout shift while panning");
+  input->moveCursor(QTextCursor::End);
   type("+delta");
   visibleAtEdge();
   auto command = [&](QString name) {

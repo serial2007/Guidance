@@ -308,11 +308,76 @@ public:
   }
   // Return the exact receipt for undo. It describes only the already
   // recorded operation, including any narrowing of a Qt notification.
-  template<class Capture>
+  // A wider notification can be narrowed only if the discarded units
+  // really survived. The two edges and an IME hole have distinct offsets.
+  template<class Same>
+  static bool retained(const TextDiff::Change &c, int pos, int removed, int added,
+                       const std::optional<InputMethod::Plan> &split, Same same) {
+    const int left = c.before-pos;
+    const int right = removed-left-c.removed;
+    if (left < 0 || right < 0 || added-left-c.added != right ||
+        !same(pos,pos,left) || !same(c.before+c.removed,c.after+c.added,right)) return false;
+    if (!split) return true;
+    const auto &p = *split;
+    const int kept = c.removed-p.deleted()-p.erased();
+    if (kept < 0 || kept > c.added) return false;
+    return p.start() < p.target()
+        ? same(p.start()+p.deleted(),p.start(),kept)
+        : same(p.target()+p.erased(),p.target()+(c.added-kept),kept);
+  }
+  // A separate edit can be delivered inside the same Qt damage range.
+  // Each differing interval gets its own receipt in post-input coordinates.
+  // Never absorb an equal island, even between two equal-looking runs.
+  template<class Issue>
+  static void changedRuns(QStringView prior, QStringView current, int at, Issue issue) {
+    Q_ASSERT(prior.size()==current.size());
+    int i=0;
+    while (i<current.size()) {
+      if (prior.at(i)==current.at(i)) { ++i; continue; }
+      const int first=i++;
+      while (i<current.size() && prior.at(i)!=current.at(i)) ++i;
+      issue(at+first,current.sliced(first,i-first));
+    }
+  }
+  template<class Capture, class Previous>
   std::optional<TextDiff::Change> recordNotification(SourceFormat::Origins &origins, int after,
-                                                     int pos, int removed, int added, Capture capture) {
+                                                     int pos, int removed, int added, Capture capture,
+                                                     Previous previous, QList<TextDiff::Change> &extra) {
     if (!editableExtent(origins.runs.covered(),after,pos,removed,added)) return {};
-    return record(origins,pos,removed,added,capture);
+    auto probe = *this;
+    auto draft = origins;
+    auto receipt = probe.record(draft,pos,removed,added,capture);
+    auto observe = [&](int oldAt,int newAt,int count) {
+      if (!count) return true;
+      const auto prior=previous(oldAt,count);
+      const auto current=capture(newAt,count);
+      if (!prior || prior->size()!=count || current.size()!=count) return false;
+      changedRuns(*prior,current,newAt,[&](int at,QStringView value) {
+        const int n=int(value.size());
+        draft.runs.replace(at,n,value.toString());
+        extra.append({at,n,at,n});
+      });
+      return true;
+    };
+    if (!receipt) {
+      if (removed==added) {
+        // A format-only notification outside the selection owns no text.
+        if (!observe(pos,pos,removed) || extra.isEmpty()) return {};
+        receipt=extra.takeFirst();
+      } else {
+        // An independent insertion or deletion can precede a bound edit.
+        // Capture it separately. The original capability never grows.
+        InputRange independent;
+        receipt=independent.record(draft,pos,removed,added,capture);
+        if (!receipt) return {};
+      }
+    } else if (active && !retained(*receipt,pos,removed,added,active->split,observe)) {
+      extra.clear();
+      return {};
+    }
+    origins.runs = std::move(draft.runs);
+    active = probe.active;
+    return receipt;
   }
   // Explicit edits (including a patch projected between the two views)
   // use only logical units. They never receive a native terminator.
@@ -594,10 +659,9 @@ public:
     std::shared_ptr<const SourceFormat::OriginRuns::Writeback> annotation;
   };
   // EditMethods.applyText and PlannedInput.one_owned_step.
-  // Publish the persistent draft before projecting a known input. The
-  // immutable source is still shared, and contiguous file bytes are only
-  // materialized by an actual reader. Neither a layout nor a Qt text
-  // callback determines the inserted value.
+  // Prepare privately. The callback can be rejected by the widget,
+  // normalized, split, or reentered. Only a matching delivery may install
+  // the pre-encoded draft. A missing notification leaves the root intact.
   template<class Encode, class Project>
   [[nodiscard]] static bool applyText(Host, Document &document, SourceFormat::Origins &base,
                                       const PlannedInput &plan, QString value, Encode encode, Project project) {
@@ -607,8 +671,7 @@ public:
     auto next = base.runs;
     next.replace(delta.before,delta.removed,std::move(value));
     if (!encode(next) || !issued.current(true)) return false;
-    auto prior = std::exchange(base.runs,std::move(next));
-    project(std::move(prior));
+    project(std::move(next));
     return true;
   }
 private:

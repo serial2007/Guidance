@@ -52,7 +52,7 @@ def ingress(m):
             ("&&",("&&",("text.isEmpty",),("!",("this.isReadOnly",))),
              ("||",("clearsOwner","range"),("this.automaticDeletion","range"))),
             "programmatic deletion")
-    test, body = m["inputMethodEvent"][13]["inner"]
+    test, body = m["inputMethodEvent"][14]["inner"]
     expect(test,("&&",("&&",("&&","committing",((("event.commitString",),"isEmpty"),)),
            ((("event.preeditString",),"isEmpty"),)),("!",(arrow("plan","separate"),))))
     c,a,z,act = body["inner"]

@@ -35,11 +35,9 @@ inline void alignGrid(const QTextBlock &block) {
   }
 }
 
-// Qt places the list gutter at the rounded top of the first line. A
-// fallback glyph or preedit can move that top without moving the baseline.
-// Keep Qt's numbering, brushes and checkboxes, but position their ink using
-// the marker font's own ascent. Measure the actual paint block, which may
-// have a different font and ascent from the live editing document.
+// Measure the actual paint block. A projected leaf can have a different
+// font and ascent from the live editing document. Only a text label
+// requires a separate baseline correction.
 struct ListGutter {
   QRect native;
   int shift = 0;
@@ -55,13 +53,19 @@ struct ListGutter {
     const int dy = qRound(line.y() + line.ascent()) - font.ascent() - qRound(text.top());
     const bool rtl = block.textDirection() == Qt::RightToLeft;
     const int gap = font.horizontalAdvance(u' ');
-    const bool numbered = list->format().style() <= QTextListFormat::ListDecimal;
-    const int width = numbered ? font.horizontalAdvance(list->itemText(block)) : font.lineSpacing() / 3;
+    const bool task = block.blockFormat().marker() != QTextBlockFormat::MarkerType::NoMarker;
+    const bool label = !task && list->format().style() <= QTextListFormat::ListDecimal;
+    const int width = label ? font.horizontalAdvance(list->itemText(block)) : font.lineSpacing() / 3;
     const int x = rtl ? qRound(top.x()+text.width())+gap : top.x()-gap-width;
     QRect area(x, top.y(), width, font.height());
-    if (block.blockFormat().marker() != QTextBlockFormat::MarkerType::NoMarker)
-      area.adjust(-2 * (font.lineSpacing()/6), 0, 0, 0);
-    return {area.adjusted(-1, -1, 1, 1), dy};
+    if (task) area.adjust(-2 * (font.lineSpacing()/6), 0, 0, 0);
+    area.adjust(-1, -1, 1, 1);
+    // Qt already draws geometric markers relative to the line ascent.
+    // Their hit rectangle follows that baseline, but their ink must stay
+    // in the original paint pass. Clipping at the old line top and moving
+    // it again splits the marker when an object raises the ascent.
+    if (!label) return {area.translated(0,dy), 0};
+    return {area, dy};
   }
 };
 
@@ -171,7 +175,7 @@ struct FlowStyle {
   int scrollLine = 0;
   double basePoints = 0;
   std::function<quint64()> columnEpoch;
-  bool fitImages = true, fitTables = true;
+  bool fitImages = true, fitTables = true, fullHeightInline = false;
   bool centerObjects = true, pureMarkdown = false;
 };
 
@@ -902,6 +906,7 @@ public:
                next.factor != style.factor || next.side != style.side || next.top != style.top ||
                next.deviceRatio != style.deviceRatio || next.logicalDpi != style.logicalDpi ||
                next.fitImages != style.fitImages || next.fitTables != style.fitTables ||
+               next.fullHeightInline != style.fullHeightInline ||
                next.centerObjects != style.centerObjects || next.pureMarkdown != style.pureMarkdown;
     // Only the final leaf includes the trailing page margin. A height-only
     // resize retains all other wrapped lines and their measured advances.

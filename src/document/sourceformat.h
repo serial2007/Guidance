@@ -184,6 +184,9 @@ public:
     editedEnd = gap.revision.lock()==root.node && gap.start+gap.length==covered();
   }
   bool terminalEdited() const { return editedEnd; }
+  bool sameRoot(const OriginRuns &other) const {
+    return root.node == other.root.node && root.shift == other.root.shift && editedEnd == other.editedEnd;
+  }
   void replace(int pos, int removed, int added);
   void replace(int pos, int removed, QString inserted);
   std::optional<QString> text(int first, int length) const;

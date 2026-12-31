@@ -1,4 +1,4 @@
-#include "tests/probe.h"
+#include "tests/formulaactivation.h"
 #include <QtTest/QTest>
 #include <QThread>
 #include <iostream>
@@ -348,7 +348,7 @@ int run(int argc,char**argv){
   req(!input->isVisible() && rf2.open(QIODevice::ReadOnly) && rf2.readAll().contains("$x^2$"),
       "manual save commits floating input");
   rf2.close();
-  QTest::keyClick(page,Qt::Key_Left);
+  passAndOpenFormula(page,Qt::Key_Left);
   req(input->isVisible(),"edit saved object");
   input->setPlainText("x^3");
   saveAct->trigger();app.processEvents();
@@ -389,7 +389,7 @@ int run(int argc,char**argv){
   req(!formula.isNull(),"formula present after reopening");
   view->insertPlainText("local edit");
   view->setTextCursor(formula);
-  QTest::keyClick(view,Qt::Key_Right);
+  passAndOpenFormula(view,Qt::Key_Right);
   auto *draft=view->findChild<QPlainTextEdit*>("formulaSource");
   req(draft && draft->isVisible(),"edit before save conflict");
   draft->setPlainText("x^4");

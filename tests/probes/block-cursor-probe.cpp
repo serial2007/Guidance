@@ -1,4 +1,4 @@
-#include "tests/probe.h"
+#include "tests/formulaactivation.h"
 #include <QtTest/QTest>
 
 namespace block_cursor_probe {
@@ -779,7 +779,7 @@ int run(int argc, char **argv) {
   QTest::keyClick(body, Qt::Key_P);
   check(body->document()->characterAt(body->textCursor().position()) == QChar::ObjectReplacementCharacter,
         "typing before a formula preserves it");
-  QTest::keyClick(body, Qt::Key_Right);
+  passAndOpenFormula(body, Qt::Key_Right);
   auto *input = window.findChild<QPlainTextEdit *>("formulaSource");
   check(input && input->isVisible(), "open formula");
   verify(input, "x");
@@ -796,8 +796,8 @@ int run(int argc, char **argv) {
   QTest::keyClick(body, Qt::Key_R);
   check(Markdown::write(body->document(), true).contains("p$t+yz$rbc"), "right boundary");
   QTest::keyClick(body, Qt::Key_Left);
-  QTest::keyClick(body, Qt::Key_Left);
-  check(input->isVisible() && input->textCursor().atEnd(), "enter formula from right");
+  passAndOpenFormula(body, Qt::Key_Left);
+  check(input->isVisible() && input->textCursor().atStart(), "double-click opens formula");
   input->moveCursor(QTextCursor::Start);
   QTest::keyClick(input, Qt::Key_Left);
   check(!input->isVisible(), "exit formula at start");

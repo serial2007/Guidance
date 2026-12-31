@@ -4306,6 +4306,7 @@ private:
     SourceFormat::Origins baseline;
     // The first editor document is imported before the window is shown.
     // It needs the same asynchronous layout updates as later navigation.
+    fresh->setProperty(Formula::FullHeightInline, preferences().value("fullHeightInlineFormulas", false).toBool());
     const auto formulasReady = formulaReflow(fresh.get());
     // Keep the native layout dormant through import and style preparation.
     if (page->wantsWindow(snapshot.size()))
@@ -5418,13 +5419,13 @@ private:
     formulaPanel->open(c, true, display, initial.isNull() ? "latex" : initial,
                        initial.isNull(), true);
   }
-  void editFormula(const QTextCursor &target, bool fromRight = false) {
+  void editFormula(const QTextCursor &target) {
     const auto f = target.charFormat();
     if (!target.hasSelection() || !FormulaMeta::isFormula(f) || page->isReadOnly())
       return;
     page->clearImageSelection();
     formulaPanel->open(target, false, f.boolProperty(FormulaMeta::Display),
-                       f.stringProperty(FormulaMeta::Source), false, fromRight);
+                       f.stringProperty(FormulaMeta::Source), false, false);
   }
   void downloadFormula() {
       auto *editor = formulaPanel->input;
@@ -7137,21 +7138,8 @@ private:
       return false;
     auto *key = static_cast<QKeyEvent *>(event);
     const auto mods = key->modifiers() & ~Qt::KeypadModifier;
-    if (mods == Qt::NoModifier && (key->key() == Qt::Key_Left || key->key() == Qt::Key_Right) &&
-        !page->textCursor().hasSelection() && !page->isReadOnly()) {
-      const bool fromRight = key->key() == Qt::Key_Left;
-      auto cursor = page->textCursor();
-      const int pos = cursor.position() - int(fromRight);
-      if (pos >= 0 && page->document()->characterAt(pos) == QChar::ObjectReplacementCharacter) {
-        cursor.setPosition(pos);
-        cursor.setPosition(pos + 1, QTextCursor::KeepAnchor);
-        if (FormulaMeta::isFormula(cursor.charFormat())) {
-          delimiter.reset();
-          editFormula(cursor, fromRight);
-          return true;
-        }
-      }
-    }
+    // A formula occupies one ordinary cursor step. Only explicit
+    // activation (the double-click handler above) opens an existing one.
     if (key->key() != Qt::Key_Shift && key->key() != Qt::Key_CapsLock) {
       if (mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
         delimiter.reset();
@@ -8908,10 +8896,11 @@ private:
       return written && next.describe(*gap,int(base.text.size()),std::move(*written));
     };
     return SourceEdit::Edit::applyText(SourceEdit::Edit::Host{}, committed,base,*plan,std::move(value),encode,
-        [&](SourceFormat::OriginRuns prior) {
-          if (closers.widest[0] || closers.widest[1]) noteFenceDependency(row,closers);
+        [&](SourceFormat::OriginRuns candidate) {
           auto &history = raw ? sourceHistory : page->history;
-          history.projectInput(base,std::move(prior),*plan,paint);
+          if (history.projectInput(base,std::move(candidate),*plan,paint) &&
+              (closers.widest[0] || closers.widest[1]))
+            noteFenceDependency(row,closers);
         });
   }
   // Formatting a fence is an edit of its info field, never a replacement
@@ -11626,7 +11615,7 @@ private:
     const auto scripts = ScriptFonts::defaults(font);
     return {1, QString::fromLatin1(revision), page->viewpoint().displayZoom(), page->viewport()->logicalDpiY(),
             page->viewport()->devicePixelRatioF(), font.toString(), QJsonArray::fromStringList(scripts.primary),
-            scripts.english, codeFont().toString(), page->pureMarkdown,
+            scripts.english, codeFont().toString(), page->pureMarkdown, Formula::fullHeightInline(page->document()),
             preferences().value("fitLargeImages", true).toBool(), preferences().value("fitLargeTables", true).toBool()};
   }
 public:

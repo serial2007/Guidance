@@ -1,4 +1,4 @@
-#include "tests/probe.h"
+#include "tests/formulaactivation.h"
 #include <QtTest/QTest>
 
 namespace formula_color_probe {
@@ -231,7 +231,7 @@ int run(int argc, char **argv) {
   auto cursor = page->textCursor();
   cursor.setPosition(cursor.selectionStart());
   page->setTextCursor(cursor);
-  QTest::keyClick(page, Qt::Key_Right);
+  passAndOpenFormula(page, Qt::Key_Right);
   auto *input = page->findChild<QPlainTextEdit *>("formulaSource");
   check(input && input->isVisible(), "edit formula");
   input->setPlainText("x+1");

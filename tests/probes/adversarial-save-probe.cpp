@@ -57,11 +57,105 @@ static void openFile(const QString &root, const QString &path, bool pure,
   QApplication::processEvents();
 }
 
+static void deliveredInputs(QApplication &app, const QString &root) {
+  const auto original=QStringLiteral("left &#65;\n\n~~~cpp\nabc123xyz\n~~~\n\n__tail__");
+  auto bytes=[](QString text) { return text.replace("\n","\r\n").toUtf8(); };
+  for (bool raw : {false,true}) for (bool reverse : {false,true}) {
+    const auto file=QDir(root).filePath(QString("input-%1-%2.md").arg(raw).arg(reverse));
+    check(MdStore::writeBytes(file,bytes(original)),"notification fixture");
+    std::unique_ptr<NotebookWindow> window;
+    Editor *editor=nullptr;
+    WritingPage *page=nullptr;
+    openFile(root,file,false,window,editor,page);
+    auto *source=dynamic_cast<MarkdownSourceEdit *>(window->findChild<QMarkdownTextEdit *>());
+    check(source,"source input host");
+    auto *doc=raw ? source->document() : page->document();
+    editor->showSource(raw);
+    app.processEvents();
+    auto& range=raw ? source->inputRange : page->inputRange;
+    auto input=[&](auto paint) {
+      auto c=doc->find("123");
+      check(!c.isNull(),"input selection");
+      if (reverse) {
+        const int end=c.selectionEnd();
+        c.setPosition(c.selectionStart());
+        c.setPosition(end,QTextCursor::KeepAnchor);
+      } else {
+        const int first=c.selectionStart();
+        c.setPosition(c.selectionEnd());
+        c.setPosition(first,QTextCursor::KeepAnchor);
+      }
+      editor->setEditingCursor(c);
+      const auto token=range.bind(c);
+      auto project=[&]{paint(c);};
+      if (raw) source->applyText(c,"NEW",project);
+      else page->history.applyText(c,"NEW",project);
+    };
+    auto onDisk=[&](const QString &text) {
+      QFile f(file);
+      return f.open(QFile::ReadOnly) && f.readAll()==bytes(text);
+    };
+    auto save=[&]{
+      editor->fileActions().save->trigger();
+      app.processEvents();
+    };
+    UnexpectedDialog dialog;
+    input([](QTextCursor &){});
+    check(!editor->hasPendingEdits(),"a rejected keystroke left a speculative root");
+    for (const auto &actual : QStringList{"NEW","ACT","a🌱","longer","Z\nW",""}) {
+      input([&](QTextCursor &c){
+        if (actual.isEmpty()) c.removeSelectedText();
+        else c.insertText(actual);
+      });
+      const auto expected=QString(original).replace("123",actual);
+      save();
+      check(!dialog.seen && onDisk(expected),"save used the plan instead of the Qt payload");
+      check(editor->stepHistory(false),"undo observed projection");
+      save();
+      check(onDisk(original),"undo after saving actual input");
+      check(editor->stepHistory(true),"redo observed projection");
+      save();
+      check(onDisk(expected),"redo after saving actual input");
+      check(editor->stepHistory(false),"return to baseline");
+      save();
+      check(!dialog.seen && onDisk(original),"round trip did not recover the original bytes");
+    }
+    input([&](QTextCursor &c){
+      auto outside=doc->find("ab");
+      c.beginEditBlock();
+      c.insertText("NEW");
+      outside.insertText("AL");
+      c.endEditBlock();
+    });
+    const auto combined=QString(original).replace("abc123","ALcNEW");
+    save();
+    check(!dialog.seen && onDisk(combined) && !editor->hasPendingEdits(),
+          "independent changed interval missing after save");
+    check(editor->stepHistory(false),"undo combined delivery");
+    save();
+    check(onDisk(original),"undo of the combined delivery changed the baseline");
+    check(editor->stepHistory(true),"redo combined delivery");
+    save();
+    check(!dialog.seen && onDisk(combined),"redo of the combined delivery lost a changed interval");
+    editor->showSource(!raw);
+    app.processEvents();
+    check(editor->inSource()!=raw && editor->editingCursor().document()->toPlainText().contains("ALcNEW"),
+          "a combined input did not survive the projection");
+    check(window->close(),"close combined input");
+    window.reset();
+    openFile(root,file,false,window,editor,page);
+    check(page->toPlainText().contains("ALcNEW"),"combined input missing after reopen");
+    save();
+    check(!dialog.seen && onDisk(combined) && window->close(),"reopen changed combined input");
+  }
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir root;
   dataDirectory() = root.path();
   initializePreferences(preferences());
+  deliveredInputs(app,root.path());
 
   // A structural table break and an editable blank have different
   // spellings. Reopen the actual saved bytes, without the rich cache.

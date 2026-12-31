@@ -2501,6 +2501,11 @@ public:
     auto *doc = document();
     if (!doc)
       return;
+    const bool full = preferences().value("fullHeightInlineFormulas", false).toBool();
+    if (Formula::fullHeightInline(doc) != full) {
+      doc->setProperty(Formula::FullHeightInline, full);
+      forceFullRelayout = true;
+    }
     if (surface.windowed()) {
       // A request to reflow is not permission to replace the document layout.
       // Recompute the resident metrics and invalidate distant heights by epoch.
@@ -2975,6 +2980,7 @@ public:
     const auto fonts = ScriptFonts::defaults(windowFont);
     style.prepare = [this, side, top, bottom, scaled, base = style.basePoints, fonts, metrics = FontGrid{viewport()}]
         (QTextDocument &copy, Rendering::BlockRange blocks, bool hasCode, bool tabs) mutable {
+      copy.setProperty(Formula::FullHeightInline, Formula::fullHeightInline(document()));
       auto root = copy.rootFrame()->frameFormat();
       root.setTopMargin(top);
       root.setBottomMargin(bottom);
@@ -3076,6 +3082,7 @@ public:
                            codeWrapMode() == CodeWrap::Overflow,
                            preferences().value("codeBlockShading", false).toBool(), outer);
     };
+    style.fullHeightInline = Formula::fullHeightInline(document());
     style.fitImages = preferences().value("fitLargeImages", true).toBool();
     style.fitTables = preferences().value("fitLargeTables", true).toBool();
     style.centerObjects = centerObjects;
@@ -3443,6 +3450,7 @@ public:
     });
   }
   void adoptDocument(QTextDocument *newDocument) {
+    newDocument->setProperty(Formula::FullHeightInline, preferences().value("fullHeightInlineFormulas", false).toBool());
     monoWarmup.reset();
     layoutTimer.stop();
     dirtyFirst = dirtyLast = {};
@@ -5937,8 +5945,8 @@ public:
       if (!surface.prepareMotion(replacement.selectionStart(), 0, false))
         recoverWindow();
     }
-    const bool composing = surface.windowed() && (!event->preeditString().isEmpty() ||
-        !replacement.block().layout()->preeditAreaText().isEmpty());
+    const MonoMetrics::CompositionRows affected(replacement,*event);
+    const bool composing = surface.windowed() && affected.active();
     // Source, body and overlays share the logical selection transition.
     // The body additionally pins its viewport and restores typing style.
     using Step = EditorInput::Composition::Step;
@@ -5955,6 +5963,9 @@ public:
       QScopedValueRollback<bool> clearing(history.automatic, true);
       QScopedValueRollback<bool> moving(changingWindow, true);
       deliverInputMethod(event);
+      if (!surface.windowed()) affected.visit(textCursor().block(),[this](const QTextBlock &b) {
+        applyMonoMetrics(b);
+      });
       const bool refreshed = !surface.windowed() ||
           surface.refreshComposition(document()->findBlock(replacement.selectionStart()).blockNumber());
       setTextCursor(replacement);
@@ -6078,7 +6089,11 @@ public:
       history.setUndoSelection(anchor, position);
     if (!event->commitString().isEmpty() && afterInput)
       afterInput(textCursor().block());
-    applyMonoMetrics(textCursor().block());
+    if (affected.active() && !surface.windowed()) {
+      affected.visit(textCursor().block(),[this](const QTextBlock &b) { applyMonoMetrics(b); });
+    } else {
+      applyMonoMetrics(textCursor().block());
+    }
     const bool refresh = composing && surface.windowed();
     QScopedValueRollback<bool> moving(changingWindow, changingWindow || refresh);
     if (!surface.finishComposition(composing, [this](int first, int last) { alignEditedLines(first, last); }))

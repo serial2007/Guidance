@@ -156,7 +156,7 @@ E 表示保留物理源码供用户修复。正在修改时允许暂时显示已
 
 清空操作的提取器 [erasure.py](erasure.py) 检查段落和插入点在同一个编辑单元中的恢复顺序，并核对 `OriginRuns` 全范围删除时的叶片拼接、外侧裁剪和空根分支。lower_exact 比较实际二分查找与逐片计数，覆盖任意数量、任意正长度的连续片段。页的范围使用已经加上偏移的逻辑位置。稀疏历史映射、冷页解码、任意中间区间的物理重平衡以及 Qt 读回的布局值仍需单独验证。
 
-已知文字输入统一按原始文档、选择范围、载荷和版本生成计划。对已绑定的单个字面行，`Edit::applyText` 先生成并发布持久化草稿，`UndoHistory::projectInput` 保留旧根并启动显示，匹配的回调仅确认原先的修改范围。连续文件字节在读取时生成。检查器同时核对先后顺序和参数。当前尚有富格式、复杂选区及未绑定行使用原生通知记录更改，不能由此宣称所有界面编辑已统一。
+已知文字输入统一按原始文档、选择范围、载荷和版本生成计划。对已绑定的单个字面行，`Edit::applyText` 私下准备候选，`UndoHistory::projectInput` 持有原根并启动显示，回调先取得真实载荷，逐项匹配后才复用候选。连续文件字节在读取时生成。检查器同时核对先后顺序和参数。当前尚有富格式、复杂选区及未绑定行使用原生通知记录更改，不能由此宣称所有界面编辑已统一。
 
 脚本使用 GNU C++17 和发布构建的 NDEBUG、QT_NO_DEBUG 宏，从 Clang 语法树生成临时 Rocq 模块。它收集 formal 目录的全部 .v 文件，用 rocq dep 排序并核对模块集合，再依次编译和运行 rocq check。生成器列在 [check.py](check.py) 的 main 中。Closed under the global context 说明所列定理不依赖额外公理。该结论只适用于输入给内核的命题。Python 提取器、Clang 的语法树和外部库的值语义仍是可信边界。
 
@@ -395,6 +395,21 @@ python3 -B formal/scope.py
 - 事件序列覆盖上述机器的全部转移。还需对各个 Qt 命令证明实际通知生成了正确的编辑范围和完整载荷，包括所有跨视图组合输入、预编辑、选择方向和回调重入。把某种输入写成一个抽象替换本身不能证明它的 C++ 实现正确。
 - 列表格式使用逻辑对象键。Qt 的文档内分配、片段复制、字符属性和对象资源保持性仍是接口契约。分散窗口要求原始段数有效、按序、不交叠，且不能把同一个需重建的列表切成几个借用范围。几何、负段号的整篇和外部重载分别见各自的证明。
 - 保留表的逐点语义与合法运行表的双向回放分别验证。仍需把所有来源树重平衡、Qt 通知合并与运行表枚举统一精化。文件编码、实际外部资源、临时文件映射和并发修改不能仅由逻辑行相等推出。
+
+## Qt 通知、区间与实际载荷
+
+正文和源码在投影前只准备候选。普通输入先根据实际通知生成回执，确认候选与实际回执的前后坐标、原根、作用代次、目的地、长度和 UTF-16 内容一致，且没有附加改动时，才可复用候选中的编码。未发通知时，作用域退出直接丢弃候选。首次通知不匹配也会消耗本次机会。输入法保留区、布局损伤及同一条通知中的其他实际改动分别处理。保存端没有为这种情况增设拒绝分支。
+
+| 生产路径 | 形式化检查 |
+| --- | --- |
+| EditHistory::textUnit、textUnits、captureUnits、captureSelection | [qtnotice.py](qtnotice.py) 读取两个 captureUnits 重载、块内批量和逐字符读取、跨段标记及末尾哨兵边界。[QtSlices.v](QtSlices.v) 的 scan_exact 和 bounded_equals_bulk 将分块循环与整篇规范化后的任意合法切片比较，no_terminal 排除越过文末的请求。 |
+| InputRange::recordNotification、record、retained | [NotificationFrame.v](NotificationFrame.v) 组合 nativeExtent、裁剪后两侧见证和实际读取。在没有额外改动的分支，real_capture 从原通知外部不变和两侧比较导出写入值。无需假定裁掉的区域因为等长而没有变化。 |
+| InputRange::changedRuns、OriginRuns::replace | [QtCollateral.v](QtCollateral.v) 在相同位置比较两侧的原始值和实际值，把连续差异合成区间。exact_segments 验证保留单元的归属，apply_exact 验证按序应用，all_three 同时覆盖左右附加变化和中间变长替换。no_extra 排除了把同长度的不同载荷当成未编辑。 |
+| InputMethod::Plan、bindCommit 及两处分离替换 | [QtComposition.v](QtComposition.v) 的 left_replacement 和 right_replacement 从两种顺序的选区和替换位置推导保留长度。两次真正的切口仍按先删除选区再相对替换执行，中间相同的单元保留来源，额外发生的等长修改按各自位置记录。 |
+| Edit::applyText、UndoHistory::projectInput、recordInput、ProjectionInput::matches | [QtDelivery.v](QtDelivery.v) 的 accepted_exact、arbitrary_signals 和 same_length_is_insufficient 检查候选只可使用一次，且候选不能替换实际载荷。PlannedInput 中的 candidateText 只表示候选文字。仅通过 acknowledges 的形状检查不足以发布该值。 |
+| 有类型的 Qt 调用与序列 | [QtCalls.v](QtCalls.v) 的 capture_value、from_notice、check_from_handles 使用 NativeEntries 的实际签名。every_prefix 对普通文字路径的每个成功有限通知序列证明重建出的当前文本等于所观察的 Qt 文档。每一步的旧根来自上一步的结果。 |
+
+**边界**　Qt 必须如实报告通知区间以外的前后缀，获取的块和原始单元必须来自相应文档，读取时镜像仍对应上一步。有限序列定理处理已进入普通路径的线性通知，分离输入法和候选复用分别有独立命题。当前仍需把程序化编辑、信号重入、受限位置之外的结构变动、富对象属性通知以及文件系统的失败与重试统一到相同的端到端推导中。相同对象占位符不能证明图片或公式的属性相同。完整快照与回放的属性检查见历史章节，实际 Qt 窗口结果是独立的运行证据。
 
 ## 尚未闭合的证明义务
 

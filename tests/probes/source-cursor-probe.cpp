@@ -55,6 +55,71 @@ struct FormulaInput final : FormulaSourceEdit {
   }
 };
 
+// Exercise IME layout damage without testing character advance widths.
+// A stale syntax cache can leave *surrounding* text without its CJK face
+// even when the candidate itself uses the right font.
+template<class Host>
+static void composingText(Host *host, const QString &sample) {
+  auto c=host->document()->find(sample);
+  check(!c.isNull(),"composition fixture");
+  const auto original=host->document()->toRawText();
+  const int first=c.selectionStart();
+  host->setFocus();
+  auto visible=[&] {
+    auto *layout=host->textCursor().block().layout();
+    const int count=int(host->textCursor().block().text().size()+layout->preeditAreaText().size());
+    const auto shaped=layout->glyphRuns(0,count);
+    check(!shaped.isEmpty(),"missing IME layout");
+    for (const auto &run : shaped)
+      check(!run.glyphIndexes().contains(0),"preedit discarded a surrounding script font");
+    check(host->document()->toRawText()==original,"transient IME text entered the document");
+  };
+  for (int at : {first,first+1,first+int(sample.size())}) {
+    c.setPosition(at);
+    host->setTextCursor(c);
+    QApplication::processEvents();
+    host->viewport()->grab();
+    visible();
+    for (const auto &draft : QStringList{"p","pinyin","预输入","a",""}) {
+      QTextCharFormat marker;
+      marker.setUnderlineStyle(QTextCharFormat::SingleUnderline);
+      QInputMethodEvent event(draft,{{QInputMethodEvent::TextFormat,0,int(draft.size()),marker}});
+      QApplication::sendEvent(host,&event);
+      check(c.block().layout()->preeditAreaText()==draft,"preedit contents or cancellation");
+      visible();
+      QApplication::processEvents();
+      host->viewport()->grab();
+      visible();
+    }
+  }
+}
+
+static void monoComposition(Editor *editor, WritingPage *page, MarkdownSourceEdit *source) {
+  const auto sample=QStringLiteral("中文测试");
+  const auto tail=QStringLiteral("unchanged text 中文\n\n").repeated(160);
+  for (const auto &row : QStringList{sample,"~~~cpp\n"+sample+"\n~~~",
+                                     "`"+sample+"`","|A|B|\n|---|---|\n| `"+sample+"` | other |"}) {
+    const auto text="header\n\n"+row+"\n\n"+tail;
+    editor->showSource(false);
+    editor->loadFile(text,{});
+    editor->showSource(row==sample);
+    QApplication::processEvents();
+    if (editor->inSource()) {
+      check(source->syntaxWindow(),"windowed syntax must be exercised");
+      composingText(source,sample);
+    } else composingText(page,sample);
+    check(!editor->hasPendingEdits() && editor->currentMarkdown()==text,"IME cancellation changed Markdown");
+  }
+  FormulaSourceEdit formula;
+  formula.display=[] { return false; };
+  formula.setFont(MarkdownSourceEdit::gridFont());
+  formula.document()->setDefaultFont(formula.font());
+  Formula::Highlighter highlighter(formula.document());
+  formula.setPlainText("x+"+sample);
+  formula.show();
+  composingText(&formula,sample);
+}
+
 static void blankRowSwitches(const QString &root) {
   NotebookWindow window(root);
   check(window.start(), "blank row notebook");
@@ -151,6 +216,7 @@ static void blankRowSwitches(const QString &root) {
     }
     check(!editor->hasPendingEdits() && editor->currentMarkdown()==text,"following focus changed source");
   }
+  monoComposition(editor,page,source);
 }
 
 int run(int argc, char **argv) {

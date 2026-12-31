@@ -1,4 +1,4 @@
-#include "tests/probe.h"
+#include "tests/formulaactivation.h"
 #include <QtTest/QTest>
 #include <iostream>
 
@@ -1226,7 +1226,7 @@ int run(int argc, char **argv) {
   tree->setCurrentItem(objects);
   auto *grid = Markdown::tables(p->document()).first();
   p->setTextCursor(grid->cellAt(1,1).firstCursorPosition());
-  QTest::keyClick(p,Qt::Key_Right);
+  passAndOpenFormula(p,Qt::Key_Right);
   auto *input = p->findChild<QPlainTextEdit *>("formulaSource");
   check(input->isVisible(), "edit formula in cell");
   input->setPlainText("x+1");
@@ -1289,7 +1289,7 @@ int run(int argc, char **argv) {
     auto end = QTextCursor(body->document());
     end.movePosition(QTextCursor::End);
     reopened.setEditingCursor(end);
-    QTest::keyClick(body, Qt::Key_Left);
+    passAndOpenFormula(body, Qt::Key_Left);
     auto *again = body->findChild<QPlainTextEdit *>("formulaSource");
     check(again && again->isVisible() && again->toPlainText() == draft, "re-edit TeX from disk without renderer");
     const auto revised = draft + "+2";

@@ -12,6 +12,7 @@
 #include <QString>
 #include <QTextCharFormat>
 #include <QTextBlock>
+#include <QTextCursor>
 #include <QTextDocument>
 #include <QTextLayout>
 #include <limits>
@@ -483,6 +484,31 @@ void formatRuns(const QString &text, const Metrics &metrics, GetFormat get, SetF
     }
   }
 }
+
+// Native IME delivery can discard the layout's script formats without
+// changing a single document character. Track both ends of a composition
+// across updates, cancellation, and commit followed by a new preedit.
+// Each surface reinstalls display formats through its own layout owner.
+class CompositionRows final {
+  QPointer<const QTextDocument> document;
+  QTextBlock prior;
+public:
+  CompositionRows(const QTextCursor &cursor, const QInputMethodEvent &event)
+      : document(cursor.document()), prior(cursor.block()) {
+    if (!prior.isValid() || (event.preeditString().isEmpty() &&
+        prior.layout()->preeditAreaText().isEmpty()))
+      document.clear();
+  }
+  bool active() const { return !document.isNull(); }
+  template<class Visit>
+  void visit(const QTextBlock &current, Visit apply) const {
+    if (!document || !current.isValid() || current.document()!=document) return;
+    if (prior.isValid() && prior.document()==document && prior!=current)
+      apply(prior);
+    if (document && current.isValid() && current.document()==document)
+      apply(current);
+  }
+};
 
 // Qt overlays preedit on the character to the left. An absent property
 // would therefore borrow that character's style even after a delimiter

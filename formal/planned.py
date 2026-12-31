@@ -57,7 +57,7 @@ Definition acknowledge limit n m r p k j :=
 
 
 def projection(edit, history):
-    issued, delta, bad, root, apply, reject, old, publish, done = edit
+    issued, delta, bad, root, apply, reject, publish, done = edit
     expect(init(issued,"issued"),"document")
     expect(init(delta,"delta"),("plan.change",))
     checked(early(bad,False)==("||",("!=",("plan.before",),("base.runs.covered",)),
@@ -66,28 +66,30 @@ def projection(edit, history):
     expect(apply,("next.replace","delta.before","delta.removed",("move","value")))
     checked(early(reject,False)==("||",("!",("encode","next")),("!",("issued.current",True))),
             "check owner after encoding")
-    expect(init(old,"prior"),("exchange","base.runs",("move","next")))
-    expect(publish,("project",("move","prior")))
+    expect(publish,("project",("move","next")))
     returned(done,True)
-    bind, scope, paint = history["projectInput"]
+    bind, scope, paint, result = history["projectInput"]
     expect(init(bind,"active"),("fields",("&","target"),"plan",("fields","this.inputEpoch",
-           ("move","prior"),("plan.change",),("defaultValue","std::optional<InputBasis>"))))
+           "target.runs",("plan.change",),("defaultValue","std::optional<InputBasis>"),("defaultValue","QList<TextDiff::Change>")),
+           ("move","candidate"),"fieldDefault"))
     slot, reference = init(scope,"dispatch")["inner"]
     expect(slot,"this.issuedInput")
     expect(reference,("&","active"))
     expect(paint,("operator()","paint"))
-    gate, accept = history["recordInput"][0]["inner"]
+    returned(result,"active.accepted")
+    consume,_,_,_,_,_,record,adoption,_,_,_=history["recordInput"]
+    expect(init(consume,"delivery"),("exchange","this.issuedInput","nullptr"))
+    gate, accept = adoption["inner"]
     count = ((("operator->","this.doc"),"characterCount"),)
-    expect(gate,("&&",("&&",("&&","this.issuedInput",("==","this.issuedInput.destination",("&","base"))),
-            ("operator==",("this.issuedInput.prior.epoch.lock",),"this.inputEpoch")),
-            ("this.issuedInput.plan.acknowledges",("-",count,"1"),"pos","removed","added")))
-    consume, restore, send = accept["inner"]
-    op, before, clear = init(consume,"delivery")["inner"]
-    expect(op,"exchange")
-    expect(before,"this.issuedInput")
-    checked(strip(clear)["kind"]=="CXXNullPtrLiteralExpr","consume the receipt exactly once")
+    expect(gate,("&&",("&&",("&&",("&&",("&&",("&&",("&&","delivery",("receipt.operator bool",)),"authored"),("extra.isEmpty",)),
+           ("==","delivery.destination",("&","base"))),("operator==",("delivery.prior.epoch.lock",),"this.inputEpoch")),
+           ("delivery.plan.acknowledges",("-",count,"1"),"pos","removed","added")),
+           ("delivery.matches","runs","base.runs",("operator*","receipt"))))
+    write, restore, flag, send = accept["inner"]
+    expect(write,("operator=","base.runs",("move","delivery.candidate")))
     expect(restore,("operator=","this.beforeInput",("move","delivery.prior")))
-    returned(send,("delivery.plan.change",))
+    expect(flag,("=","delivery.accepted",True))
+    returned(send,("operator*","receipt"))
     dispatch, ordinary = history["applyText"]
     checked(early(dispatch,None)==("&&",("&&",("this.acceptsInput",),("this.authorText.operator bool",)),
             ("operator()","this.authorText","target","value","paint")),"one projection dispatch")
@@ -142,10 +144,12 @@ def editor_gate(body):
     checked(tuple(map(expr,(fn,doc,root,plan_,text,transform)))==
             ("applyText","this.committed","base",("operator*","plan"),("move","value"),"encode"),
             "the same input and plan must reach Edit")
-    notify, destination, paint = strip(callback)["inner"][-1]["inner"]
-    expect(notify["inner"][1],("this.noteFenceDependency","row","closers"))
+    destination, accept = strip(callback)["inner"][-1]["inner"]
     expect(init(destination,"history"),("if","raw","this.sourceHistory","this.page.history"))
-    expect(paint,("history.projectInput","base",("move","prior"),("operator*","plan"),"paint"))
+    gate,notify=accept["inner"]
+    expect(gate,("&&",("history.projectInput","base",("move","candidate"),("operator*","plan"),"paint"),
+                 ("||",("operator[]","closers.widest","0"),("operator[]","closers.widest","1"))))
+    expect(notify,("this.noteFenceDependency","row","closers"))
     return f"""Definition entryGate (raw loading locked gone complex attached basis current
     link projected pending verbatim table within lost valid:bool) (available displayed:nat) :=
   if {locked} then false else if {restricted} then false else negb {ready}.

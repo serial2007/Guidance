@@ -197,7 +197,7 @@ Definition doRestore cap repair r doc v :=
 
 
 def draft(edit):
-    issued,delta,bad,root,apply,reject,old,project,done=statements(edit,"applyText")
+    issued,delta,bad,root,apply,reject,project,done=statements(edit,"applyText")
     expect(init(issued,"issued"),"document")
     expect(init(delta,"delta"),("plan.change",))
     deny=lower(early(bad,False),{
@@ -207,8 +207,9 @@ def draft(edit):
     expect(apply,("next.replace","delta.before","delta.removed",("move","value")))
     guard=lower(early(reject,False),{("encode","next"):"(encode next)",
                 ("issued.current",True):"(isCurrent tx true true live)"})
-    expect(init(old,"prior"),("exchange","base.runs",("move","next")))
-    expect(project,("project",("move","prior")))
+    # The private candidate crosses the projection boundary. The live
+    # root is unchanged until the independently captured receipt agrees.
+    expect(project,("project",("move","next")))
     returned(done,True)
     return f"""Inductive DraftEffect :=
  | RejectInput | RejectEncoding (arg:Text) | Project (encoded prior:Text).

@@ -488,6 +488,7 @@ private:
     SourceFormat::OriginRuns runs;
     std::optional<TextDiff::Change> receipt;
     std::optional<InputBasis> basis;
+    QList<TextDiff::Change> extra;
   };
   // A serialization can fall between an operation and its undo. In that
   // case the old baseline is invalid. Replay only that step's approved
@@ -556,6 +557,18 @@ private:
     const SourceFormat::Origins *destination;
     SourceEdit::PlannedInput plan;
     InputState prior;
+    SourceFormat::OriginRuns candidate;
+    bool accepted = false;
+    bool matches(const SourceFormat::OriginRuns &before, const SourceFormat::OriginRuns &observed,
+                 const TextDiff::Change &actual) const {
+      const auto expected = plan.change();
+      if (!before.sameRoot(prior.runs) || actual.before != expected.before ||
+          actual.removed != expected.removed || actual.after != expected.after ||
+          actual.added != expected.added || observed.covered() != candidate.covered())
+        return false;
+      const auto payload = observed.text(actual.after,actual.added);
+      return payload && candidate.text(actual.after,actual.added) == payload;
+    }
   };
   ProjectionInput *issuedInput = nullptr;
   std::optional<TextDiff::Change> replayRange;
@@ -1098,7 +1111,12 @@ private:
         if (past.size() > undoLimit)
           past.removeFirst();
       }
-      if (!past.isEmpty()) past.last().recorded.record(input.receipt, doc->characterCount()-1);
+      if (!past.isEmpty()) {
+        auto &recorded = past.last().recorded;
+        const int length = doc->characterCount()-1;
+        recorded.record(input.receipt,length);
+        for (const auto &item : input.extra) recorded.record(item,length);
+      }
       serialized.reset();
       future.clear();
     }
@@ -1134,11 +1152,12 @@ public:
     if (acceptsInput() && authorText && authorText(target,value,paint)) return;
     paint();
   }
-  void projectInput(const SourceFormat::Origins &target, SourceFormat::OriginRuns prior,
+  bool projectInput(const SourceFormat::Origins &target, SourceFormat::OriginRuns candidate,
                     SourceEdit::PlannedInput plan, const ProjectText &paint) {
-    ProjectionInput active{&target,plan,{inputEpoch,std::move(prior),plan.change()}};
+    ProjectionInput active{&target,plan,{inputEpoch,target.runs,plan.change()},std::move(candidate)};
     QScopedValueRollback<ProjectionInput *> dispatch(issuedInput,&active);
     paint();
+    return active.accepted;
   }
   std::function<bool(SourceFormat::OriginRuns, int, int)> markersRecorded;
   std::function<bool(SourceFormat::OriginRuns, QTextTable *, int)> gridRecorded;
@@ -1156,15 +1175,15 @@ public:
     }
     return {pos,removed,pos,added};
   }
+  std::optional<QString> previousInput(const SourceFormat::Origins &base, int at, int count) const {
+    if (mirror) return EditHistory::captureUnits(mirror.get(),at,count);
+    return base.runs.materialize(base.text,at,count);
+  }
   TextDiff::Change recordInput(SourceEdit::InputRange &range, SourceFormat::Origins &base,
                                int pos, int removed, int added) {
-    if (issuedInput && issuedInput->destination==&base &&
-        issuedInput->prior.epoch.lock()==inputEpoch &&
-        issuedInput->plan.acknowledges(doc->characterCount()-1,pos,removed,added)) {
-      auto *delivery=std::exchange(issuedInput,nullptr);
-      beforeInput=std::move(delivery->prior);
-      return delivery->plan.change();
-    }
+    // One opportunity per projection. Even a mismatched first signal
+    // retires the candidate before any callback can issue a second one.
+    auto *delivery = std::exchange(issuedInput,nullptr);
     if (restoringRanges && !range.bound()) {
       // A fragment restore can notify all frames. Record its extents only.
       // The immutable endpoint or the approved step supplies actual units.
@@ -1180,17 +1199,34 @@ public:
       beforeInput = {inputEpoch, runs, {}};
       return {pos, 0, pos, 0};
     }
+    QList<TextDiff::Change> extra;
     const auto receipt = range.recordNotification(base,doc->characterCount()-1,pos,removed,added,[this](int at, int count) {
       return EditHistory::captureUnits(doc, at, count);
-    });
+    },[&](int at,int count) {
+      return previousInput(base,at,count);
+    },extra);
+    // The normal receipt is authoritative, including its updated binding
+    // after a split. Reuse a prepared spelling only for the very same cut
+    // and exact UTF-16 payload. Never apply a mismatch on a speculative root.
+    if (delivery && receipt && authored && extra.isEmpty() && delivery->destination == &base &&
+        delivery->prior.epoch.lock() == inputEpoch &&
+        delivery->plan.acknowledges(doc->characterCount()-1,pos,removed,added) &&
+        delivery->matches(runs,base.runs,*receipt)) {
+      base.runs = std::move(delivery->candidate);
+      beforeInput = std::move(delivery->prior);
+      delivery->accepted = true;
+      return *receipt;
+    }
     if (authored) {
-      beforeInput = {inputEpoch, runs, receipt};
+      beforeInput = {inputEpoch, runs, receipt, {}, extra};
       // Qt reports a paragraph format edit as text replacement, sometimes
       // including the next separator. A task command owns only its marker.
       const bool marker = receipt && markerRange.first >= 0 && receipt->removed == receipt->added &&
           markersRecorded && markersRecorded(runs, markerRange.first, markerRange.end);
       if (receipt && !marker && inputRecorded) inputRecorded(*receipt);
+      if (inputRecorded) for (const auto &item : extra) inputRecorded(item);
     }
+    if (!extra.isEmpty()) return draftChange(pos,removed,added);
     return !restoring && receipt ? *receipt : draftChange(pos, removed, added);
   }
   void markSerialized(Endpoint value) {

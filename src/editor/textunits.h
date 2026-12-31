@@ -44,7 +44,9 @@ inline QString captureUnits(const QTextDocument *doc, TextSpace space = TextSpac
 // Never retain the widget or borrow its buffer for later serialization.
 inline QString captureUnits(const QTextDocument *doc, int at, int count) {
   QString value;
-  if (!doc || at < 0 || count <= 0 || count > doc->characterCount()-at) return value;
+  // characterCount includes a non-editable terminal paragraph marker.
+  // Only editableExtent may strip it from a native notification.
+  if (!doc || at < 0 || count <= 0 || count > doc->characterCount()-1-at) return value;
   value.reserve(count);
   const int end = at+count;
   for (auto b = doc->findBlock(at); b.isValid() && at < end; b = b.next()) {

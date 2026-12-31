@@ -128,8 +128,12 @@ def grouping(m,state):
         ("this.past.append",("capture",("this.mirror.get",),"block",("+","pos","removed"),"pos",
                             "oldCount","newCount","closed")))
     expect(attach["inner"][0],("!",("this.past.isEmpty",)))
-    expect(attach["inner"][1],(((("this.past.last",),"recorded"),"record"),"input.receipt",
-                              ("-",(arrow("this.doc","characterCount"),),"1")))
+    observed,size,main,others=attach["inner"][1]["inner"]
+    expect(init(observed,"recorded"),(("this.past.last",),"recorded"))
+    expect(init(size,"length"),("-",(arrow("this.doc","characterCount"),),"1"))
+    expect(main,("recorded.record","input.receipt","length"))
+    expect(others["inner"][1]["inner"][0]["inner"][-1],"input.extra")
+    expect(others["inner"][-1],("recorded.record","item","length"))
     expect(reset,("this.serialized.reset",))
     expect(clear,("this.future.clear",))
     expect(m["record"][22],("=","this.newCommand",("||","this.automatic","this.projecting")))

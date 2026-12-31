@@ -91,7 +91,7 @@ Definition resolve limit size selection delta removed put preedit :=
 
 def receipt():
     source = "document/edit.h"
-    m=methods(source,"SourceEdit::InputRange",{"bindCommit":2,"recordNotification":6,"record":5})
+    m=methods(source,"SourceEdit::InputRange",{"bindCommit":2,"recordNotification":8,"record":5})
     observed = (ROOT/"src"/source).read_bytes()
 
     def invocation(call, name, args):
@@ -114,10 +114,32 @@ def receipt():
     expect(cond, ("plan.separate",))
     expect(apply, ("operator=",arrow("this.active","split"),"plan"))
     none = ("defaultValue","std::optional<TextDiff::Change>")
-    gate, issue = m["recordNotification"]
+    gate,probe,draft,issue,observe,action,publish,advance,done=m["recordNotification"]
     checked(early(gate,none)==("!",("editableExtent",("origins.runs.covered",),"after","pos","removed","added")),
-            "notification before IME projection")
-    invocation(unique(issue["inner"]),"record",("origins","pos","removed","added","capture"))
+            "native marker clipping")
+    expect(init(probe,"probe"),("*","this"))
+    expect(init(draft,"draft"),"origins")
+    invocation(init(issue,"receipt"),"probe.record",("draft","pos","removed","added","capture"))
+    missing,other,retained=action["inner"]
+    expect(missing,("!","receipt"))
+    equal,extras,independent=unique(other["inner"])["inner"]
+    expect(equal,("==","removed","added"))
+    bad,pop=extras["inner"]
+    checked(early(bad,none)==("||",("!",("observe","pos","pos","removed")),("extra.isEmpty",)),
+            "a disjoint display-only notice is not an edit")
+    expect(pop,("=","receipt",("extra.takeFirst",)))
+    fresh,read,reject=independent["inner"]
+    expect(init(fresh,"independent"),("defaultValue","InputRange"))
+    invocation(read["inner"][1],"independent.record",("draft","pos","removed","added","capture"))
+    checked(early(reject,none)==("!","receipt"),"separate transaction")
+    expect(retained["inner"][0],("&&","this.active",("!",("retained",("operator*","receipt"),
+           "pos","removed","added",arrow("this.active","split"),"observe"))))
+    clear,exit_=retained["inner"][1]["inner"]
+    expect(clear,("extra.clear",))
+    returned(exit_,none)
+    expect(publish,("operator=","origins.runs",("move","draft.runs")))
+    expect(advance,("operator=","this.active","probe.active"))
+    returned(done,"receipt")
     old, next_, clip, cap, branch, store, done=m["record"]
     expect(init(old,"before"),("origins.runs.covered",))
     expect(init(next_,"next"),"this.active")
@@ -310,7 +332,13 @@ def delivery():
         return unique(s for s in f["inner"] if s.get("kind")=="CompoundStmt")["inner"]
     returned(unique(method("inputCursor")), ("this.compositionSelection.logical",("this.textCursor",)))
     returned(unique(method("deliveringPreedit")), "this.preeditDelivery")
-    locked, resolve, guard, _, caret, writing, step, activate, transient, send = method("inputMethodEvent")
+    locked, resolve, guard, _, caret, affected,refresh,writing, step, activate, transient, send = method("inputMethodEvent")
+    checked(tuple(map(expr,init(affected,"affected")["inner"]))==("cursor",("*","event")),"preedit display rows")
+    scope,callback=init(refresh,"refresh")["inner"]
+    expect(scope,"qScopeGuard")
+    when,paint=unique(callback["inner"][-1]["inner"])["inner"]
+    expect(when,("affected.active",))
+    expect(paint,("this.refreshCompositionFormats","affected"))
     checked(early(locked,("event.ignore",))==("this.isReadOnly",),"IME enabled")
     expect(init(resolve,"plan"),("inputPlan",("this.inputCursor",),("*","event")))
     checked(early(guard,("event.ignore",))==("!","plan"),"validate before clearing preedit")

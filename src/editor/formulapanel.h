@@ -34,6 +34,18 @@ protected:
   QFont inputMethodFont(const QFont &) const override {
     return MonoMetrics::inputFont(document()->defaultFont());
   }
+  void refreshCompositionFormats(const MonoMetrics::CompositionRows &affected) override {
+    // Qt normally reinstalls the formula highlighter itself. Rebuild a
+    // missing row only, without changing the document's insertion font.
+    auto *syntax = document()->findChild<QSyntaxHighlighter *>();
+    if (!syntax) return;
+    affected.visit(textCursor().block(),[&](const QTextBlock &b) {
+      if (b.length()<=1) return;
+      for (const auto &range : b.layout()->formats())
+        if (!range.format.boolProperty(MonoMetrics::PreeditGrid)) return;
+      syntax->rehighlightBlock(b);
+    });
+  }
   void inputMethodEvent(QInputMethodEvent *event) override {
     if (event->preeditString().isEmpty() || isReadOnly())
       return ViewportControl::inputMethodEvent(event);

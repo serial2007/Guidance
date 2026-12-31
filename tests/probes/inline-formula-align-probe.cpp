@@ -22,6 +22,52 @@ int run(int argc,char**argv){
         at.charFormat().stringProperty(FormulaMeta::Source),"displayed formula matches body");
     return cf.toImageFormat();
   };
+  // The view style must change actual TeX metrics and the painted SVG
+  // together, without changing delimiters, history or display ownership.
+  auto *full=d.findChild<QAction *>("fullHeightInlineFormulas");
+  req(full && full->isCheckable() && !full->isChecked(),"full-height view default");
+  const auto viewFraction=QStringLiteral("\\frac{a+b}{c+d}");
+  const auto compact=Formula::renderAsset(viewFraction,false);
+  const auto tall=Formula::renderAsset(viewFraction,true);
+  req(tall.heightAt10>compact.heightAt10,"viewFraction fixture has distinct styles");
+  for (int padding : {0,100}) {
+    const auto text="left $"+viewFraction+"$ right\n\n$$"+viewFraction+"$$\n\n|A|B|\n|---|---|\n|$"+viewFraction+"$|cell|\n\n"+
+        QStringLiteral("other words\n\n").repeated(padding);
+    ed->loadFile(text,{});
+    page->reflowLayout();
+    app.processEvents();
+    const auto original=page->document()->toRawText();
+    const auto depth=page->history.snapshot().past.size();
+    auto verifyStyle=[&](bool large) {
+      app.processEvents();
+      page->viewport()->grab();
+      int seen=0;
+      for(auto b=page->document()->begin();b.isValid();b=b.next()){
+        for(auto it=b.begin();!it.atEnd();++it){
+          auto part=it.fragment();
+          if(!FormulaMeta::isFormula(part.charFormat()))continue;
+          const auto f=displayed(part.position());
+          const bool block=seen==1;
+          const auto &expected=(large||block)?tall:compact;
+          req(f.boolProperty(FormulaMeta::Display)==block,"changed authored display kind");
+          req(qAbs(f.doubleProperty(FormulaMeta::HeightAt10)-expected.heightAt10)<0.01 &&
+              qAbs(f.doubleProperty(FormulaMeta::WidthAt10)-expected.widthAt10)<0.01,
+              "stale formula metrics after toggle");
+          req(Formula::formulaSvgForVector(page->document(),f)==
+              Formula::flattenExtenders(Formula::documentSvg(viewFraction,large||block)),"stale vector style");
+          ++seen;
+        }
+      }
+      req(seen==3 && page->document()->toRawText()==original && !ed->hasPendingEdits() &&
+          page->history.snapshot().past.size()==depth && ed->currentMarkdown()==text,
+          "toggle changed document or history");
+    };
+    verifyStyle(false);
+    for(int i=0;i<2;++i){
+      full->trigger();verifyStyle(true);
+      full->trigger();verifyStyle(false);
+    }
+  }
  ed->load(QStringLiteral("年的新生个体的数量为： $n = 0.9 \\cdot \\min(K_F, 2.5K_M)$\n"),"");page->reflowLayout();app.processEvents();
  for(auto b=page->document()->begin();b.isValid();b=b.next()){
   if(auto*l=b.layout()){auto ln=l->lineAt(0);std::cerr<<"line h="<<ln.height()<<" asc="<<ln.ascent()<<" desc="<<ln.descent()<<" y="<<ln.y()<<"\n";}

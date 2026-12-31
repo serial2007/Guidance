@@ -539,6 +539,21 @@ inline QString assetPath(const QTextDocument *doc, const QString &asset) {
   return QDir(dataDirectory()).filePath(asset);
 }
 
+// Typesetting style belongs to this view. The authored Display bit
+// still owns Markdown delimiters, line placement and editor commands.
+inline constexpr char FullHeightInline[] = "guidanceFullHeightInline";
+inline bool fullHeightInline(const QTextDocument *doc) {
+  return doc && doc->property(FullHeightInline).toBool();
+}
+inline bool displayStyle(const QTextDocument *doc, bool display) {
+  return display || fullHeightInline(doc);
+}
+inline QString viewAsset(const QTextDocument *doc, const QTextCharFormat &cf) {
+  // A stored inline SVG and its asset ID are for text style only.
+  return !cf.boolProperty(FormulaMeta::Display) && fullHeightInline(doc)
+      ? QString() : cf.toImageFormat().name();
+}
+
 inline QString loadSvg(const QTextDocument *doc, const QString &asset,
                        const QString &source, bool display) {
   if (!asset.startsWith("guidance-formula:") && !AppCache::legacyFormula(asset) &&
@@ -558,8 +573,8 @@ inline double formulaDescentFraction(QTextDocument *doc,
   if (cf.hasProperty(FormulaMeta::DescentFraction))
     return cf.property(FormulaMeta::DescentFraction).toDouble();
   const QString source = FormulaMeta::typeset(cf);
-  const bool display = cf.property(FormulaMeta::Display).toBool();
-  const QString asset = cf.toImageFormat().name();
+  const bool display = displayStyle(doc, cf.boolProperty(FormulaMeta::Display));
+  const QString asset = viewAsset(doc, cf);
   const QString key = asset.isEmpty()
                           ? renderKey(source, display)
                           : asset;
@@ -584,7 +599,7 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
   if (!FormulaMeta::isFormula(cf) || target.isEmpty())
     return {};
   const QString source = FormulaMeta::typeset(cf);
-  const bool display = cf.property(FormulaMeta::Display).toBool();
+  const bool display = displayStyle(doc, cf.boolProperty(FormulaMeta::Display));
   const QColor color = inkColor(cf, Markdown::paperPalette());
   const double h10 = cf.property(FormulaMeta::HeightAt10).toDouble();
   const double padTop = qMax(0.0, cf.property(FormulaMeta::InlinePadTop).toDouble());
@@ -604,7 +619,7 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
           .arg(contentHFrac, 0, 'f', 4);
   if (const auto *cached = displayCache.object(displayKey))
     return *cached;
-  const QString asset = cf.toImageFormat().name();
+  const QString asset = viewAsset(doc, cf);
   const auto svg = loadSvg(doc, asset, source, display);
   if (!svg.isEmpty()) {
     QRectF contentFrac;
@@ -655,8 +670,8 @@ inline void embedForExport(QTextDocument *doc, bool all) {
 inline QString formulaSvgForVector(QTextDocument *doc,
                                    const QTextCharFormat &cf) {
   const QString source = FormulaMeta::typeset(cf);
-  const bool display = cf.property(FormulaMeta::Display).toBool();
-  const QString asset = cf.toImageFormat().name();
+  const bool display = displayStyle(doc, cf.boolProperty(FormulaMeta::Display));
+  const QString asset = viewAsset(doc, cf);
   const QString key = asset.isEmpty()
                           ? renderKey(source, display)
                           : asset;
@@ -683,9 +698,9 @@ inline bool paintFormulaVector(QTextDocument *doc, const QTextCharFormat &cf,
                                const QColor &color) {
   if (!painter || !FormulaMeta::isFormula(cf) || frame.isEmpty())
     return false;
-  const QString asset = cf.toImageFormat().name();
+  const QString asset = viewAsset(doc, cf);
   const QString source = FormulaMeta::typeset(cf);
-  const QString key = (asset.isEmpty() ? (cf.boolProperty(FormulaMeta::Display) ?
+  const QString key = (asset.isEmpty() ? (displayStyle(doc, cf.boolProperty(FormulaMeta::Display)) ?
                        QStringLiteral("D:") : QStringLiteral("I:")) + source : asset) +
                       QLatin1Char('|') + color.name();
   // Qt does not expose parsed SVG memory. Charge an estimate for the
@@ -749,7 +764,7 @@ inline bool pending(const QTextDocument *doc, const QString &source, bool displa
   if (!doc)
     return false;
   const auto keys = doc->property("guidancePendingFormulas");
-  return keys.isValid() && keys.value<QSet<QString>>().contains(renderKey(source, display));
+  return keys.isValid() && keys.value<QSet<QString>>().contains(renderKey(source, displayStyle(doc, display)));
 }
 
 inline QTextCharFormat normalizedFormat(QTextDocument *doc,
@@ -765,7 +780,7 @@ inline QTextCharFormat normalizedFormat(QTextDocument *doc,
                        ? cf.property(FormulaMeta::DescentFraction).toDouble()
                        : 0.0;
   const QString source = FormulaMeta::typeset(cf);
-  const bool display = cf.property(FormulaMeta::Display).toBool();
+  const bool display = displayStyle(doc, cf.boolProperty(FormulaMeta::Display));
   bool intrinsic = false;
   if (!source.isEmpty() && !pending(doc, source, display)) {
     const RenderResult rendered = renderAsset(source, display);
@@ -804,18 +819,19 @@ inline QTextImageFormat makeFormat(const QString &source, bool display,
                                    const QTextDocument *doc = nullptr,
                                    ReadMode mode = ReadMode::Render) {
   const QString trimmedSource = source.trimmed();
+  const bool style = displayStyle(doc, display);
   RenderResult rendered;
-  if (mode == ReadMode::Metadata || pending(doc, trimmedSource, display)) {
+  if (mode == ReadMode::Metadata || pending(doc, trimmedSource, style)) {
     // Reserve space for readable TeX until the exact vector metrics arrive.
     // Never cache these estimates or substitute text for the formula object.
-    rendered = sourceMetrics(trimmedSource, display, doc ? doc->defaultFont() : QFont());
+    rendered = sourceMetrics(trimmedSource, style, doc ? doc->defaultFont() : QFont());
   } else {
-    rendered = renderAsset(trimmedSource, display);
+    rendered = renderAsset(trimmedSource, style);
   }
   if (rendered.asset.isEmpty())
     return {};
   QTextImageFormat format;
-  format.setName(rendered.asset);
+  format.setName(style == display ? rendered.asset : "guidance-formula:" + formulaId(trimmedSource, display));
   const double baseFont = baseFontSize > 0.1 ? baseFontSize : 11.0;
   const double zoom = zoomFactor > 0.01 ? zoomFactor : 1.0;
   format.setProperty(FormulaMeta::Source, trimmedSource);
@@ -850,24 +866,25 @@ inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items, QTextDo
     pendingKeys.clear();
   };
   for (const auto &item : items) {
-    const QString key = renderKey(item.source, item.display);
+    const bool style = displayStyle(doc, item.display);
+    const QString key = renderKey(item.source, style);
     if (cache.contains(key) || pendingKeys.contains(key) || queued.contains(key))
       continue;
     if (auto *pool = mathjaxPoolPtr()) {
       auto ready = pool->take(key);
       if (!ready.isEmpty()) {
         rememberSvg(key, ready);
-        storeSvg(cacheName(item.source, item.display), ready);
+        storeSvg(cacheName(item.source, style), ready);
         continue;
       }
     }
-    const auto svg = cachedSvg(cacheName(item.source, item.display));
+    const auto svg = cachedSvg(cacheName(item.source, style));
     if (!svg.isEmpty()) {
       rememberSvg(key, svg);
       continue;
     }
     pendingKeys.insert(key);
-    tasks.append({item.source, item.display});
+    tasks.append({item.source, style});
     if (!reflow && tasks.size() == 32)
       flush();
   }
@@ -1155,7 +1172,8 @@ protected:
         family = families.first();
       const MonoMetrics::Metrics metrics = MonoMetrics::get(family, size);
       MonoMetrics::formatRuns(text, metrics, [this](int i) { return format(i); },
-          [this](int i, int n, const QTextCharFormat &f) { setFormat(i, n, f); });
+          [this](int i, int n, const QTextCharFormat &f) { setFormat(i, n, f); },
+          MonoMetrics::Fallback::Resolve);
     }
   }
 };

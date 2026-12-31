@@ -2,7 +2,7 @@
 pkgname=guidance
 epoch=1
 pkgver=2027
-pkgrel=19
+pkgrel=22
 pkgdesc='Offline Markdown notebook, dictionary and diary'
 arch=('x86_64' 'aarch64')
 url='https://github.com/serial2007/Guidance'

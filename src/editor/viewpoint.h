@@ -169,7 +169,7 @@ private:
   double columnZoom = 0;
   qreal columnRatio = 0;
   int columnDpi = 0;
-  bool columnFitImages = false, columnFitTables = false;
+  bool columnFitImages = false, columnFitTables = false, columnFullHeight = false;
   QFont columnFont;
   // Zoom preserves two independent coordinates. A logical glyph owns
   // the vertical position. Its x is meaningful ONLY without wrapping.
@@ -974,9 +974,11 @@ public:
   }
   void styleWindow(FlowStyle style) {
     if (columnZoom != style.factor || columnDpi != style.logicalDpi || columnRatio != style.deviceRatio ||
+        columnFullHeight != style.fullHeightInline ||
         columnFitImages != style.fitImages || columnFitTables != style.fitTables || columnFont != document()->defaultFont()) {
       tableAdvances.clear();
       columnFont = document()->defaultFont();
+      columnFullHeight = style.fullHeightInline;
       columnFitImages = style.fitImages;
       columnFitTables = style.fitTables;
       columnZoom = style.factor;
@@ -1702,12 +1704,17 @@ protected:
   Viewpoint surface = makeSurface();
   EditorInput::Composition compositionSelection;
   bool preeditDelivery = false;
+  virtual void refreshCompositionFormats(const MonoMetrics::CompositionRows &) {}
   void inputMethodEvent(QInputMethodEvent *event) override {
     if (this->isReadOnly()) return event->ignore();
     const auto plan = EditorInput::inputPlan(inputCursor(),*event);
     if (!plan) return event->ignore();
     using Step = EditorInput::Composition::Step;
     auto cursor = this->textCursor();
+    const MonoMetrics::CompositionRows affected(cursor,*event);
+    const auto refresh = qScopeGuard([&] {
+      if (affected.active()) refreshCompositionFormats(affected);
+    });
     const bool writing = !event->commitString().isEmpty() || plan->erased();
     const auto step = compositionSelection.advance(cursor, writing, !event->preeditString().isEmpty());
     if (step==Step::Commit || step==Step::Cancel) {
