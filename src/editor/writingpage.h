@@ -6497,13 +6497,13 @@ public:
     Rendering::alignCanvas(painter);
     Rendering::compose(painter, damage,
         pass<Layer::Typography>([&](QPainter &p) {
-          // Plain body text has no fixed-pitch CJK runs or horizontal
-          // rules to redraw. Keep the native caret clip for decorations and
-          // always construct selection geometry, even on plain paragraphs.
-          if (!frame.selection.ordered().empty() || !frame.decorations.isEmpty() ||
+          // Plain body text has no fixed-pitch CJK runs to redraw.
+          // Keep the native caret clip for decorations and always
+          // construct selection geometry, even on plain paragraphs.
+          if (preeditCaret!=-1 || !frame.selection.ordered().empty() || !frame.decorations.isEmpty() ||
               !selectionIndex || !selectionIndex->current(document()) ||
               selectionIndex->any(Logical::Summary::Inline | Logical::Summary::Fence | Logical::Summary::NonBody))
-            selected = MonoMetrics::centerVisible(this, p, frame, damage, nullptr, !customCaret);
+            selected = MonoMetrics::centerVisible(this, p, frame, damage, !customCaret);
           if (!frame.decorations.isEmpty()) {
             p.setRenderHint(QPainter::Antialiasing);
             p.translate(-frame.offset);

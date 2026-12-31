@@ -84,7 +84,10 @@ static void checkStyledCells() {
       ranges[1].format.fontOverline() && !ranges[1].format.fontStrikeOut(),
       "adjacent Chinese characters keep distinct styles");
   QTextLayout layout(text, codeFont());
-  layout.setFormats(ranges);
+  auto display = ranges;
+  for (auto &r : display)
+    MonoMetrics::centerInk(r.format, r.format);
+  layout.setFormats(display);
   layout.beginLayout();
   auto line = layout.createLine();
   line.setLineWidth(1000);
@@ -93,10 +96,7 @@ static void checkStyledCells() {
   image.fill(Qt::white);
   QPainter p(&image);
   layout.draw(&p, {});
-  for (const auto &r : ranges)
-    MonoMetrics::centerRun(p, line, {}, r.start, r.start + r.length,
-                           r.format.fontLetterSpacing(), r.format.background(),
-                           r.format.foreground(), &layout);
+  MonoMetrics::centerBlock(p, &layout, {}, Qt::black);
   p.end();
   for (const auto &r : ranges) {
     const int left = qRound(line.cursorToX(r.start)), right = qRound(line.cursorToX(r.start + 1));
@@ -166,6 +166,9 @@ int run(int argc,char**argv){
     MonoMetrics::fitRun(fmt,metrics,true);
     req(!fmt.hasProperty(QTextFormat::FontStretch) && metrics.letterSpacing>=0,"padding without horizontal scaling");
    QTextLayout layout("（中）",fmt.font());
+   QTextCharFormat display;
+   MonoMetrics::centerInk(display, fmt);
+   layout.setFormats({{0,3,display}});
    layout.beginLayout();
    auto line=layout.createLine();
    line.setLineWidth(1000);
@@ -176,7 +179,7 @@ int run(int argc,char**argv){
    pixels.fill(Qt::white);
    QPainter painter(&pixels);
     layout.draw(&painter,{});
-    MonoMetrics::centerRun(painter,line,{},0,3,fmt.fontLetterSpacing(),Qt::white,Qt::black);
+   MonoMetrics::centerBlock(painter, &layout, {}, Qt::black);
    painter.end();
    auto ink=[&](int i) {
      int begin=qRound(line.cursorToX(i)),end=qRound(line.cursorToX(i+1));

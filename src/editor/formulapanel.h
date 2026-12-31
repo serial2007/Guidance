@@ -82,13 +82,14 @@ protected:
   void paintEvent(QPaintEvent *event) override {
     const auto frame = surface.prepare();
     const auto first = firstVisibleBlock();
+    const auto cellCaret=MonoMetrics::gridCaret(this,frame);
     surface.present(frame, [&] {
-      if (!frame.selection.ordered().empty())
+      if (cellCaret.isValid() || !frame.selection.ordered().empty())
         MonoMetrics::drawUnselected(this, event->rect(), first, contentOffset(), frame);
       else
         QPlainTextEdit::paintEvent(event);
     }, [&] {
-      MonoMetrics::plainOverlays(this, event->region(), frame, getPaintContext().cursorPosition >= 0);
+      MonoMetrics::plainOverlays(this, event->region(), frame, getPaintContext().cursorPosition >= 0 ? cellCaret : QRect{});
     });
   }
   bool event(QEvent *event) override {

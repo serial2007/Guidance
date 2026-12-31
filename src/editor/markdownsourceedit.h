@@ -475,15 +475,16 @@ protected:
     const auto first = firstVisibleBlock();
     const auto endCaret=upstream>=0 && cursorWidth()==1 && textCursor().position()==upstream
         ? surface.wrapEndCaretRect(textCursor(),cursorWidth()) : QRect{};
+    const auto cellCaret=MonoMetrics::gridCaret(this,frame);
     surface.present(frame, [&] {
-      if (endCaret.isValid() || !frame.selection.ordered().empty())
+      if (endCaret.isValid() || cellCaret.isValid() || !frame.selection.ordered().empty())
         MonoMetrics::drawUnselected(this, event->rect(), first, contentOffset(), frame);
       else
         QPlainTextEdit::paintEvent(event);
     }, [&] {
       using Layer = Rendering::Overlay::Layer;
       MonoMetrics::plainOverlays(this, event->region(), frame,
-        getPaintContext().cursorPosition >= 0,
+        getPaintContext().cursorPosition >= 0 ? cellCaret : QRect{},
         Rendering::pass<Layer::ColumnSelection>([this](QPainter &p) {
           if (_blockSelectionActive && _blockSelStartBlock >= 0)
             paintBlockSelection(p);

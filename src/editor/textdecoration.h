@@ -1,5 +1,6 @@
 #pragma once
 #include "document/markdown.h"
+#include "editor/monometrics.h"
 #include <QTextBlock>
 #include <QTextLayout>
 
@@ -50,28 +51,38 @@ inline Stroke formulaStroke(const QTextBlock &block, const QTextLine &line, int 
 inline bool prepare(const QTextBlock &block) {
   auto *layout = block.layout();
   auto ranges = layout->formats();
-  const bool previous = ranges.removeIf([](const auto &r) { return r.format.hasProperty(Ink); });
+  const bool previous = ranges.removeIf([](const auto &r) {
+    return r.format.hasProperty(Ink) || (r.format.hasProperty(MonoMetrics::CellInk) &&
+                                        !r.format.boolProperty(MonoMetrics::PreeditGrid));
+  });
   bool added = false;
-  if (layout->preeditAreaText().isEmpty()) {
-    for (auto it = block.begin(); !it.atEnd(); ++it) {
-      const auto part = it.fragment();
-      const auto f = part.charFormat();
-      if (f.isImageFormat() && (!FormulaMeta::isFormula(f) || f.boolProperty(FormulaMeta::Display)))
-        continue;
+  const int composing = layout->preeditAreaText().size();
+  for (auto it = block.begin(); !it.atEnd(); ++it) {
+    const auto part = it.fragment();
+    const auto f = part.charFormat();
+    if (f.isImageFormat() && (!FormulaMeta::isFormula(f) || f.boolProperty(FormulaMeta::Display)))
+      continue;
+    QTextCharFormat display;
+    if (!composing) {
       // Each explicit false suppresses exactly one native rule and also
       // tells the frame collector which strokes it owns.
-      QTextCharFormat display;
       if (f.underlineStyle() == QTextCharFormat::SingleUnderline) {
         display.setFontUnderline(false);
         if (f.underlineColor().isValid()) display.setUnderlineColor(f.underlineColor());
       }
       if (!f.isImageFormat() && f.fontStrikeOut()) display.setFontStrikeOut(false);
       if (!f.isImageFormat() && f.fontOverline()) display.setFontOverline(false);
-      if (display.isEmpty()) continue;
-      display.setProperty(Ink, f.foreground().style() == Qt::NoBrush ? QColor() : f.foreground().color());
-      ranges.append({part.position()-block.position(), part.length(), display});
-      added = true;
+      if (!display.isEmpty())
+        display.setProperty(Ink, f.foreground().style() == Qt::NoBrush ? QColor() : f.foreground().color());
     }
+    if (f.boolProperty(MonoMeta::Cjk) && !f.hasProperty(Ruby::Reading))
+      MonoMetrics::centerInk(display, f);
+    if (display.isEmpty()) continue;
+    MonoMetrics::outsidePreedit(part.position()-block.position(), part.length(),
+        layout->preeditAreaPosition(), composing, [&](int start, int length) {
+          ranges.append({start, length, display});
+          added = true;
+        });
   }
   if ((!previous && !added) || ranges == layout->formats()) return false;
   layout->setFormats(ranges);

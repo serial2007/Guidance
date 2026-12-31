@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QBrush>
+#include <QPalette>
 #include <QFont>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -23,6 +25,24 @@ namespace MonoMetrics {
 
 inline constexpr int PreeditGrid=QTextFormat::UserProperty+781;
 inline constexpr int ProjectedSize=QTextFormat::UserProperty+782;
+
+// Only temporary display formats may transfer glyph ink to the grid
+// overlay. Qt keeps ownership of the background, cursor and decorations.
+inline constexpr int CellInk=QTextFormat::UserProperty+787;
+inline constexpr int CellPadding=QTextFormat::UserProperty+788;
+inline void centerInk(QTextCharFormat &display, const QTextCharFormat &face) {
+  if (face.fontLetterSpacingType()!=QFont::AbsoluteSpacing ||
+      !(face.fontLetterSpacing()>=1) || face.isImageFormat() ||
+      (face.hasProperty(QTextFormat::TextOutline) && face.textOutline().style()!=Qt::NoPen))
+    return;
+  const auto ink=face.foreground();
+  if (!face.underlineColor().isValid() &&
+      (face.underlineStyle()!=QTextCharFormat::NoUnderline || face.fontOverline() || face.fontStrikeOut()))
+    display.setUnderlineColor(ink.style()==Qt::NoBrush ? QGuiApplication::palette().text().color() : ink.color());
+  display.setProperty(CellInk,ink);
+  display.setProperty(CellPadding,face.fontLetterSpacing());
+  display.setForeground(Qt::transparent);
+}
 
 // Native layout offsets include the preedit, document offsets do not.
 // A document format may cover either side but never the transient units.
@@ -478,8 +498,12 @@ void formatRuns(const QString &text, const Metrics &metrics, GetFormat get, SetF
         ++end;
       if (fallback == Fallback::Resolve && !format.hasProperty(QTextFormat::FontStyleStrategy))
         format.setFontStyleStrategy(QFont::PreferDefault);
-      if (fitRun(format, metrics, run.wide) || fallback == Fallback::Resolve)
+      if (fitRun(format, metrics, run.wide) || fallback == Fallback::Resolve) {
+        // Only live grid views resolve fallback here. Syntax-only buffers
+        // feed their original foreground back into the body highlighter.
+        if (run.wide && fallback == Fallback::Resolve) centerInk(format,format);
         set(start, end - start, format);
+      }
       start = end;
     }
   }

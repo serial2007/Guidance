@@ -9,10 +9,13 @@ else:
 
 
 def lower_draw(m):
-    offset,painter,canvas,move,_,caret,palette,clip,selection,layout,draw=m['drawRichText']
+    offset,painter,canvas,dpr,antialias,move,_,caret,palette,clip,selection,layout,draw=m['drawRichText']
     expect(init(offset,'offset'),'frame.offset')
     expect(init(painter,'painter'),('view.viewport',))
     expect(canvas,('alignCanvas','painter','default'))
+    expect(init(dpr,'dpr'),((('view.viewport',),'devicePixelRatioF'),))
+    expect(antialias,('painter.setRenderHint','Antialiasing',
+        ('!',('qFuzzyCompare','dpr',('construct','qreal',('qRound','dpr'))))))
     expect(move,('painter.translate',('operator-','offset')))
     expect(caret,('=','context.cursorPosition','cursor'))
     expect(palette,('operator=','context.palette',('view.palette',)))
