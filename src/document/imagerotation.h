@@ -58,8 +58,8 @@ struct RotationRecord final {
     if (number.toDouble()!=angle)
       number=QString::number(angle,'g',std::numeric_limits<double>::max_digits10);
     QString out=prefix.toString()+number;
-    if (!title.isEmpty()) out+=caption+quote(title);
-    return out+original+quote(ref);
+    if (!title.isEmpty()) out+=caption.toString()+quote(title);
+    return out+original.toString()+quote(ref);
   }
   QString title,ref;
   double angle=0;

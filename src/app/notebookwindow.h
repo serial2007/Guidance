@@ -23,6 +23,7 @@
 #include <vector>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <shlwapi.h>
 #endif
@@ -3880,10 +3881,32 @@ class NotebookWindow : public QMainWindow {
   void updateMenuSeparator() {
     // At fractional scales Windows style clips the separator under menu
     // actions differently from the empty area. Draw one border for the bar.
+#ifdef Q_OS_WIN
+    // The Vista style paints a system menu brush even with a custom palette.
+    if (style()->objectName() == "windowsvista") {
+      menuBar()->setStyleSheet("QMenuBar { background-color: palette(window); }");
+      return;
+    }
+#endif
     menuBar()->setStyleSheet(style()->objectName() == "windows"
                                  ? "QMenuBar { border-bottom: 1px solid palette(dark); }"
                                  : "");
   }
+#ifdef Q_OS_WIN
+  void syncWindowsCaption() {
+    // Never create a native handle during construction or teardown.
+    const auto hwnd = reinterpret_cast<HWND>(internalWinId());
+    if (!hwnd || QGuiApplication::platformName() != "windows")
+      return;
+    const auto colors = palette();
+    const auto nativeColor = [](QColor c) { return RGB(c.red(), c.green(), c.blue()); };
+    const COLORREF background = nativeColor(colors.window().color());
+    const COLORREF foreground = nativeColor(colors.windowText().color());
+    // Older Windows versions reject caption colors and retain their native frame.
+    if (SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &background, sizeof background)))
+      DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &foreground, sizeof foreground);
+  }
+#endif
   bool event(QEvent *event) override {
     const bool handled = QMainWindow::event(event);
     if (event->type()==QEvent::WindowDeactivate && isVisible() && !busy && text->hasPendingEdits() &&
@@ -3911,6 +3934,21 @@ class NotebookWindow : public QMainWindow {
         if (!widget->styleSheet().isEmpty())
           widget->setStyleSheet(widget->styleSheet());
     }
+#ifdef Q_OS_WIN
+    switch (event->type()) {
+    case QEvent::WinIdChange:
+    case QEvent::Show:
+    case QEvent::ActivationChange:
+    case QEvent::StyleChange:
+    case QEvent::PaletteChange:
+    case QEvent::ApplicationPaletteChange:
+    case QEvent::ThemeChange:
+      syncWindowsCaption();
+      break;
+    default:
+      break;
+    }
+#endif
     return handled;
   }
   bool eventFilter(QObject *watched, QEvent *event) override {
