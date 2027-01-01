@@ -93,7 +93,7 @@ Qed.
 Definition eligible st := match st with Plain _ 0 | Slash _ | Failed=>true | _=>false end.
 Definition ending st s := andb (eligible st)
   (andb (starts "</style" s) (headIs (Nat.eqb 62) (leftTrim (skipn 7 s)))).
-Definition restart st s := andb (eligible st) (rawPrefix "<style" s).
+Definition restart st s := andb (eligible st) (newSheet s).
 Inductive Sheet : CssState -> Text -> nat -> nat -> Prop :=
 | Found st s : ending st s=true ->
   Sheet st s 0 (8+length (prefixWhile white (skipn 7 s)))

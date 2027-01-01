@@ -26,13 +26,23 @@ def addition(node):
 
 
 def lower(m):
-    returned(unique(m['styleAttribute']),('attribute',('css.join','59'),True,False))
+    result,loop,done=m['declarations']
+    expect(init(result,'result'),('defaultValue','QString'))
+    expect(loop['inner'][1]['inner'][0]['inner'][-1],'css')
+    valid,pad,field=loop['inner'][-1]['inner']
+    expect(valid['inner'][0],('!',('closedCss','field')))
+    checked(valid['inner'][1]['kind']=='ContinueStmt','skip only malformed fields')
+    expect(pad['inner'][0],('!',('result.isEmpty',)))
+    expect(pad['inner'][1],('operator+=','result','59'))
+    expect(field,('operator+=','result','field'))
+    returned(done,'result')
+    returned(unique(m['styleAttribute']),('attribute',('declarations','css'),True,False))
     cond,content,wire=strip(unique(m['styleSpan'])['inner'][0])['inner']
     expect(cond,('css.isEmpty',))
     expect(content,'content')
     span,style,mid,body,stop=parts(wire)
     checked((style,body)==(('styleAttribute','css'),'content'),'span composition')
-    html=m['spanContent'][20]['inner']
+    html=m['spanContent'][23]['inner']
     expect(html[0],'htmlOnly')
     text,_,tag,title,append,clear,done=html[1]['inner']
     expect(init(text,'text'),('encode','payload'))
@@ -55,7 +65,13 @@ def lower(m):
     expect(step,('=','start',('+','stop','1')))
     returned(ret,'fields')
     return f"""From Corelib Require Import Lists.ListDef.
-Require Import EditRender LinkWireProgram AuthoringProgram.
+Require Import EditRender LinkWireProgram AuthoringProgram ScopeNative.
+Fixpoint appendCss (acc:Text) (fields:list Text):Text :=
+ match fields with
+ | []=>acc
+ | s::tail=>let prefix:=match acc with []=>[] | _=>acc++[59] end in
+   appendCss (if closedCss s then prefix++s else acc) tail end.
+Definition declarations fields:=appendCss [] fields.
 Definition cssValue css:=attribute true false css.
 Definition spanOpen css:={span}++cssValue css++{mid}.
 Definition spanEnd:={stop}.
@@ -69,7 +85,7 @@ Definition styledAnchor url title css s:=anchorOpen url title css++writeLabel s+
 
 def extract_styled_wire():
     m={}
-    for name in ['styleAttribute','styleSpan','spanContent','cssFields']:
+    for name in ['declarations','styleAttribute','styleSpan','spanContent','cssFields']:
         file='cssbalance.h' if name=='cssFields' else 'markdown.h'
         m[name]=editor_declaration('../document/'+file,'Markdown::'+name,'FunctionDecl',name,
                                    definition=True)['inner'][-1]['inner']

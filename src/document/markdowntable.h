@@ -23,13 +23,14 @@ QString writeTable(QTextTable *table, Inline render) {
       if (cell.row() != row || cell.column() != col) continue;
       auto &field = fields[col];
       const auto first = cell.firstCursorPosition().block();
-      if (code(first)) {
-        field = codeCellSource(cell);
-        if (!field.isEmpty()) continue;
-      }
-      const auto end = cell.lastCursorPosition().block().next();
+      const auto last=cell.lastCursorPosition().block();
+      const auto end=last.next();
       for (auto block = first; block != end; block = block.next()) {
         if (block != first) field += "&#x2029;";
+        if (code(block)) {
+          field+=takeCellCode(block,last);
+          continue;
+        }
         if (sourceLine(block)) {
           field += RepairField::encode(block.text());
           continue;

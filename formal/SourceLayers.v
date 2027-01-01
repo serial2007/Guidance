@@ -159,7 +159,7 @@ Definition whereAt l :=
 Definition cellFace lang :=
  let cut:=match findText cellStyleMarker lang with Some i=>i | None=>length lang end in
  let name:=entities (firstn cut lang) in
- let css:=skipn (cut+length cellStyleMarker) lang in
+ let css:=entities (skipn (cut+length cellStyleMarker) lang) in
  let attrs:=(rawASCII "lang",name)::[(rawASCII "style",css)] in
  HtmlFace "code" "code" attrs (authorStyles attrs).
 Definition ownedField refs head col align i s :=

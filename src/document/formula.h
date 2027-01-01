@@ -990,10 +990,11 @@ inline QString inlineStyles(QString text) {
 }
 
 inline void retainSource(QTextCharFormat &format, const QString &source, const QString &tex) {
-  if (format.isImageFormat() && source != tex) {
-    format.setProperty(FormulaMeta::Expanded, tex);
-    format.setProperty(FormulaMeta::Source, source);
-  }
+  if (!format.isImageFormat()) return;
+  if (source != tex) format.setProperty(FormulaMeta::Expanded, tex);
+  // makeFormat trims the typesetting copy. This is the authored channel,
+  // including significant padding inside a protected clipboard payload.
+  format.setProperty(FormulaMeta::Source, source);
 }
 
 inline bool readMarkdown(
@@ -1056,8 +1057,8 @@ inline bool readMarkdown(
       const auto inherited = run.charFormat();
       const double size = Markdown::authoredPointSize(inherited);
       QTextCharFormat next = factory(items.at(index).source, items.at(index).display, size);
-      if (!authored.isEmpty())
-        retainSource(next, authored.at(index), items.at(index).source);
+      retainSource(next,authored.isEmpty() ? items.at(index).source : authored.at(index),
+                   items.at(index).source);
       if (size <= 0)
         next.setProperty(FontMeta::AutoSize, true);
       next.merge(Markdown::inlineDecorations(inherited, items.at(index).display));

@@ -3,7 +3,7 @@
 From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations SourceLex NativeSyntax NativeEntities ScopeNative ScopeProgram
   MathKernel MathProgram InlineProgram ContainerProgram MarkupProgram ScopeBoundaries.
-Require ImageLabelProgram LocationLoop PayloadProgram CodeSpanProgram.
+Require HtmlKernel ImageLabelProgram LocationLoop PayloadProgram CodeSpanProgram.
 Open Scope md_scope.
 
 Definition Attributes := list (Text*Text).
@@ -157,6 +157,11 @@ Fixpoint rawEnd (opening ending:Text) (s:Text) : option nat :=
  | _::rest=>if starts ending s then Some 0
              else if rawPrefix opening s then None else bump 1 (rawEnd opening ending rest)
  end.
+Definition sheetFence (s:Text):=
+ let t:=dropWhile horizontal (skipn 1 s) in
+ andb (headIs (Nat.eqb LF) s)
+  (HtmlKernel.lineBarrier (peek t) (peek (skipn 1 t)) (peek (skipn 2 t))).
+Definition newSheet s:=orb (sheetFence s) (rawPrefix "<style" s).
 Fixpoint sheetEnd st s : option (nat*nat) :=
  match s with
  | []=>None
@@ -167,7 +172,7 @@ Fixpoint sheetEnd st s : option (nat*nat) :=
     let extra:=length (prefixWhile white tail) in
     if andb accepted (andb (starts "</style" s) (headIs (Nat.eqb 62) (leftTrim tail)))
     then Some (0,8+extra)
-    else if andb accepted (rawPrefix "<style" s) then None
+    else if andb accepted (newSheet s) then None
     else match sheetEnd (cssNext st c) rest with
          | None=>None | Some (n,k)=>Some (S n,k) end
  end.

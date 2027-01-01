@@ -59,13 +59,9 @@ QString imageMarkup(const QTextCharFormat &f, bool pure, bool cell) {
       alt += "x" + LinkText::digits(placement.height);
   }
   auto title = img.stringProperty(QTextFormat::ImageTitle);
-  const auto original = img.stringProperty(ImageMeta::Original);
-  const bool rotated=!pure && !original.isEmpty() && img.doubleProperty(ImageMeta::Rotation);
-  if (rotated) {
-    auto record="guidance:rotate=" + QString::number(img.doubleProperty(ImageMeta::Rotation));
-    if (!title.isEmpty()) record+=";title="+QString::fromLatin1(QUrl::toPercentEncoding(title));
-    title=record+";original="+QString::fromLatin1(QUrl::toPercentEncoding(original,"/"));
-  }
+  const auto angle=placement.angle;
+  const bool rotated=!pure && ImageMeta::RotationRecord::usable(angle,placement.original);
+  if (rotated) title=ImageMeta::RotationRecord::write(angle,title,placement.original);
   return "![" + alt + "](" + linkTarget(img.name(), title, rotated) + ")";
 }
 
@@ -99,7 +95,6 @@ QString literal(QStringView text, bool cell, bool escaped, bool start, bool labe
   QString out;
   out.reserve(text.size());
   const int marker = start ? literalBlockMarker(text) : -1;
-  const bool linkSyntax = text.contains(u"](");
   for (int i = 0; i < text.size(); ++i) {
     const QChar ch = text[i];
     if (ch == QChar::LineSeparator) {
@@ -125,11 +120,11 @@ QString literal(QStringView text, bool cell, bool escaped, bool start, bool labe
     // The same glyph can be either authored text or the beginning of
     // an incomplete link. Protect it at the field boundary even if a
     // paragraph marker or style run separated it from the other end.
-    if ((cell || linkSyntax) && ch=='[') {
+    if (ch=='[') {
       out += "&#91;";
       continue;
     }
-    if ((escaped || linkSyntax) && ch == ']') {
+    if (ch == ']') {
       out += "&#93;";
       continue;
     }
@@ -137,7 +132,7 @@ QString literal(QStringView text, bool cell, bool escaped, bool start, bool labe
     // Formula objects have already gone through formulaText. A dollar
     // reaching the literal writer must never open a formula on replay.
     const bool protect = i == marker || ch == '*' || ch == '`' || ch == '$' || (cell && ch == '|') ||
-        (escaped && QStringView(u"[_~-+#.>)").contains(ch)) ||
+        (escaped && QStringView(u"_~-+#.>)").contains(ch)) ||
         (ch == '_' && !inside) ||
         (ch == '~' && !(inside && text[i-1].isDigit() && text[i+1].isDigit()));
     if (ch == '\\' || (protect && MarkupKernel::punctuation(ch.unicode())))
@@ -148,7 +143,7 @@ QString literal(QStringView text, bool cell, bool escaped, bool start, bool labe
 }
 
 class InlineWriter {
-  const bool pure, cell, heading, independent;
+  const bool pure, cell, heading;
   QString result;
   bool inLink=false;
   QString href, title, label;
@@ -190,7 +185,9 @@ class InlineWriter {
     else {
       for (auto &run : runs) {
         if (run.quoted) continue;
-        run.text=literal(run.text, cell, false, false, inLink);
+        // Quotes cannot become an emphasis edge or pair with an object
+        // in the next run. Inline code already owns its own spelling.
+        run.text=LinkText::encode(run.text);
         run.quoted=true;
       }
       appendRun(output(),nestedEmphasis(runs, 0, runs.size()));
@@ -202,14 +199,9 @@ class InlineWriter {
     const auto next=face.anchorHref();
     const auto tooltip=face.toolTip();
     if (inLink==active && (!active || (href==next && title==tooltip))) return;
-    // Decide at the link boundary, never at a font or emphasis boundary.
-    if (inLink && label.isEmpty() && styled.isEmpty() && runs.size()==1 &&
-        !runs.first().style && !runs.first().quoted && LinkText::plain(runs.first().text, independent)) {
-      label = std::move(runs.first().text);
-      runs.clear();
-    } else {
-      flush();
-    }
+    // A reference can be added outside the current paragraph after
+    // this edit. The label must stay literal in either environment.
+    flush();
     if (inLink) {
       // The label contains independently encoded objects, including
       // images. Never rewrite a bracket owned by an inner encoder.
@@ -271,9 +263,8 @@ class InlineWriter {
   }
 
 public:
-  InlineWriter(const QTextBlock &b, bool plain, bool inCell, bool standalone=false)
-      : pure(plain), cell(inCell), heading(b.blockFormat().headingLevel() > 0),
-        independent(standalone && !inCell) {}
+  InlineWriter(const QTextBlock &b, bool plain, bool inCell)
+      : pure(plain), cell(inCell), heading(b.blockFormat().headingLevel() > 0) {}
 
   QString render(const QTextBlock &b, QChar column = {}) {
     if (verbatim(b)) return b.text();
@@ -352,11 +343,7 @@ public:
     // Spaces bordering a structural prefix can be consumed as marker
     // padding, just as final spaces can become a hard break. Encode the
     // content edge before the block writer adds its own separators.
-    if (!cell) {
-      if (result.startsWith(u' ') && (!bodyLine(b) || b.blockFormat().indent()))
-        result.replace(0, 1, "&#32;");
-      if (result.endsWith(u' ')) result.replace(result.size()-1, 1, "&#32;");
-    }
+    ParagraphMarker::protect(result,cell);
     return paragraph.startsWith("<p ") ? paragraph + result + "</p>" : paragraph + result;
   }
 };
@@ -365,7 +352,7 @@ public:
 QString quoteCode(const QString &literal) { return InlineCode::write(literal,true,true); }
 
 static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool inCell, bool afterTable,
-                             bool complete=true, bool attachStyles=true, bool standalone=false) {
+                             bool complete=true, bool attachStyles=true) {
   BlockWriter writer;
   if (afterTable) writer.appendTable({});
   QList<QTextTable *> grids;
@@ -377,7 +364,7 @@ static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool 
       }));
       b = table->lastCursorPosition().block();
     } else {
-      writer.append(b, InlineWriter(b, pure, inCell, standalone).render(b));
+      writer.append(b, InlineWriter(b, pure, inCell).render(b));
     }
   }
   writer.finish(complete);
@@ -386,10 +373,7 @@ static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool 
 }
 QString write(QTextDocument *doc, bool pure, bool inCell) {
   if (doc->isEmpty() && bodyLine(doc->begin())) return {};
-  // Detached owners cannot rule out a shortcut reference in the rest
-  // of the file. Only a standalone export has the whole definition scope.
-  const bool independent = !inCell && doc->find(QStringLiteral("]:")).isNull();
-  return writeSequence(doc->begin(),doc->lastBlock(),pure,inCell,false,true,true,independent);
+  return writeSequence(doc->begin(),doc->lastBlock(),pure,inCell,false);
 }
 // Preserve semantic fragment properties, never Qt's synthesized HTML.
 QString writeInlineSlice(const QTextBlock &block, int start, int stop, bool pure) {

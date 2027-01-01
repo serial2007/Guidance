@@ -1,4 +1,6 @@
 #include "document/sourceformat.h"
+#include "document/columnkernel.h"
+#include "document/paragraphmarker.h"
 #include "document/markupkernel.h"
 #include "document/inlinescope.h"
 #include "document/markdown.h"
@@ -21,7 +23,7 @@ namespace SourceFormat {
 // rules, empty lists and fences also have invisible source. Ask the
 // actual reader to certify that a candidate emits no block of its own.
 static bool definitionsOnly(QStringView candidate) {
-  const auto bytes=candidate.toUtf8();
+  const auto bytes=Markdown::ParserBytes::encode(candidate);
   if (bytes.isEmpty() || bytes.size()>std::numeric_limits<MD_SIZE>::max()) return false;
   MD_PARSER parser{};
   parser.flags=Markdown::readerFlags;
@@ -42,7 +44,7 @@ void References::bind(const QString &source, QStringView body, bool hasRepair, c
   displayStops.clear();
   // Continuations and zero-glyph owners occur in every syntax family.
   // Only a literal, unmodified projection can skip the ownership pass.
-  if (!hasRepair && QStringView(source)==body) return;
+  if (!hasRepair && QStringView(source)==body && !source.contains(u'[')) return;
   // An E row separates parser paragraphs. Without that boundary MD4C
   // may read a following declaration as ordinary continuation text.
   // Keep physical positions in the original coordinate space.
@@ -66,10 +68,10 @@ void References::bind(const QString &source, QStringView body, bool hasRepair, c
       if (lf>=0) displayStops.insert(f.first+int(lf),f.end);
     }
   }
-  const auto bytes=input.toUtf8();
+  const auto bytes=Markdown::ParserBytes::encode(input);
   const Markdown::InlineRows observed(bytes);
   const auto rows=input.split(u'\n');
-  const auto continued=observed.continuations(rows);
+  const auto continued=observed.continuations(rows,false);
   // A loose list may continue over blank source rows. Let the reader's
   // actual outer list delimit the analysis, even when resolving a
   // reference joins two previously separate visual lists.
@@ -97,14 +99,27 @@ void References::bind(const QString &source, QStringView body, bool hasRepair, c
       continue;
     }
     const int first=pos;
-    // Keep multiline labels, destinations and titles together. A new
-    // block or an empty physical row always ends a hidden run.
+    const auto begin=i;
+    // Validate the longest invisible prefix first. A neighbouring
+    // divider or empty image can emit no text either. Its presence
+    // cannot invalidate an earlier declaration or hide the next one.
     while (i<rows.size() && !observed.visible(i) && !rows.at(i).trimmed().isEmpty()) {
       pos+=int(rows.at(i).size())+1;
       ++i;
     }
-    const auto candidate=QStringView(source).sliced(first,pos-first-1);
-    if (!candidate.contains(u"]:") || !definitionsOnly(candidate)) continue;
+    auto candidate=QStringView(source).sliced(first,pos-first-1);
+    const auto colon=candidate.indexOf(u"]:");
+    if (colon<0) continue;
+    while (candidate.size()>=colon+2 && !definitionsOnly(candidate)) {
+      --i;
+      pos-=int(rows.at(i).size())+1;
+      candidate=candidate.first(qMax(0,pos-first-1));
+    }
+    if (candidate.size()<colon+2) {
+      i=begin+1;
+      pos=first+int(row.size())+1;
+      continue;
+    }
     // Keep the context intact, but assign each physical row its own
     // extent. An adjacent declaration can still be displaying its E row.
     for (int at=first;at<pos;) {
@@ -164,7 +179,9 @@ void References::bind(const QString &source, QStringView body, bool hasRepair, c
         // into a standalone E line with visible characters.
         const Markdown::SourceLines classified;
         Markdown::read(fragment.get(),contextual(source.mid(start,last-start)),{},&classified);
-        glyph=fragment->characterCount()>1;
+        // A final divider comes with a synthetic caret paragraph.
+        // That extra separator is not ink on its source row.
+        glyph=fragment->characterCount()>1 && !Markdown::horizontalRule(fragment->begin());
       }
       if (!glyph)
         for (int at=start; at<=last;) {
@@ -349,6 +366,11 @@ struct OriginRuns::Page {
 };
 
 void OriginRuns::measure(SessionCache::Usage &usage) const {
+  if (endWriting && usage.first(endWriting.get())) {
+    usage.bytes+=sizeof(Writeback);
+    usage.add(endWriting->source);
+    if (endWriting->boundary) usage.add(endWriting->boundary->source);
+  }
   auto visit = [&](auto &self, const Tree &edge) -> void {
     const auto *page = edge.node.get();
     if (!page || page->archived || !usage.first(page)) return;
@@ -669,10 +691,12 @@ OriginRuns::Tree OriginRuns::splice(Tree t, int pos, int removed, int added, con
 }
 void OriginRuns::replace(int pos, int removed, int added) {
   editedEnd = false;
+  if (endWriting && pos+removed>=covered()) endWriting.reset();
   root = splice(root, pos, removed, added, {});
 }
 void OriginRuns::replace(int pos, int removed, QString inserted) {
   editedEnd = false;
+  if (endWriting && pos+removed>=covered()) endWriting.reset();
   const int size = int(inserted.size());
   root = splice(root, pos, removed, size, ownedText(std::move(inserted)));
 }
@@ -732,7 +756,7 @@ std::optional<OriginRuns::Run> OriginRuns::neighbour(Tree t, int at, bool previo
       if (auto r = neighbour(t.child(n), at, previous)) return r;
     } else {
       const auto piece = t.piece(n);
-      if (piece.retained() && (previous ? piece.start < at : piece.end() > at)) return piece;
+      if (piece.retained() && ColumnKernel::earlier(at,piece.start,piece.end(),previous)) return piece;
     }
   }
   return {};
@@ -747,16 +771,21 @@ std::optional<OriginRuns::Gap> OriginRuns::gapAt(int at, int originalLength) con
   const int right = b ? b->original : originalLength;
   if (originalLength<0 || start<0 || end<0 || left<0 || right<0 ||
       !OwnerKernel::bounds(start,end,at,left,right,originalLength)) return {};
-  return Gap{root.node, left, right-left, start, end-start};
+  return Gap{*this, left, right-left, start, end-start};
 }
 
 bool OriginRuns::describe(Gap g, int originalLength, Writeback writing) {
   const auto actual = gapAt(g.start, originalLength);
-  if (g.revision.lock() != root.node || !actual || actual->start != g.start || actual->length != g.length || (!g.length && !g.removed) ||
+  if (!g.current(*this) || !actual || actual->start != g.start || actual->length != g.length || (!g.length && !g.removed) ||
       actual->before != g.before || actual->removed != g.removed || writing.body != g.before ||
       writing.consumed != g.removed || writing.units != g.length ||
       writing.first < 0 || writing.last < writing.first || !writing.source.isValidUtf16()) return false;
   if (!g.length) {
+    if (g.start==covered()) {
+      writing.source = ownedText(std::move(writing.source));
+      endWriting = std::make_shared<const Writeback>(std::move(writing));
+      return true;
+    }
     // A deletion spells an empty input. Its right seam is the surviving
     // source unit, and therefore travels with that unit through rebasing.
     const auto next = lookup(root, g.start);
@@ -776,7 +805,11 @@ bool OriginRuns::describe(Gap g, int originalLength, Writeback writing) {
   return true;
 }
 const OriginRuns::Writeback *OriginRuns::description(Gap g) const {
-  if (g.revision.lock() != root.node) return nullptr;
+  if (!g.current(*this)) return nullptr;
+  if (!g.length && g.start==covered() && endWriting) {
+    const auto &w=*endWriting;
+    return w.body==g.before && w.consumed==g.removed && !w.units ? &w : nullptr;
+  }
   const auto r = lookup(root, g.start);
   if (!r || r->start != g.start || !r->writing) return nullptr;
   if (g.length ? r->retained() || r->length != g.length || r->original
@@ -804,8 +837,9 @@ bool OriginRuns::annotate(int position, int original, Writeback writing) {
 }
 
 bool OriginRuns::intact(int length) const {
-  if (!length) return true;
-  if (!root.node || root.node->originals != 1) return false;
+  if (editedEnd || endWriting || length != covered()) return false;
+  if (!length) return !root.node;
+  if (!root.node || root.first() || root.end() != length || root.node->originals != 1) return false;
   const auto r = containing(0);
   return !r.original && r.length == length && !edge(root, false).writing;
 }
@@ -1234,8 +1268,8 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   if (!lineBreak.isEmpty() && lines.size()>1 &&
       (text.contains(u"]:") || text.contains(u"](") || text.contains(u"][") ||
        text.contains(u'`') || text.contains(u'<'))) {
-    const auto bytes=text.toUtf8();
-    inlineRows=Markdown::InlineRows(bytes).continuations(lines);
+    const auto bytes=Markdown::ParserBytes::encode(text);
+    inlineRows=Markdown::InlineRows(bytes).continuations(lines,true);
   }
   if (index) {
     index->starts.reserve(lines.size()+1);
@@ -1348,7 +1382,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       continue;
     }
     const bool continued = i>0 && !inlineRows.isEmpty() && inlineRows.testBit(i-1);
-    if (index && !trimmed.isEmpty() && item.match(trimmed).hasMatch())
+    if (index && !trimmed.isEmpty() && (item.match(trimmed).hasMatch() || ListMarkers::candidate(line).second))
       index->items.append(i);
     if (!marker.isEmpty()) {
       const auto literal = literalFence(payload, parsed.overhang);
@@ -1450,10 +1484,10 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
           continue;
         }
       }
-      if (!lineBreak.isEmpty() && i < last && !line.endsWith('\\') &&
-          prose(line) && prose(lines[i+1]) &&
-          !(i + 2 <= last && lines[i+1].contains('|') &&
-            !separator(row(lines[i+2]), false).isEmpty())) {
+      if (!lineBreak.isEmpty() && i < last && prose(line) && prose(lines[i+1]) &&
+          ParagraphKernel::syntheticBreak(
+            i+2<=last && lines[i+1].contains('|') && !separator(row(lines[i+2]),false).isEmpty(),
+            Markdown::ParagraphMarker::escapedEnd(line))) {
         // Only the in-memory parser input needs a hard-break suffix.
         auto body = line;
         while (body.endsWith(' '))

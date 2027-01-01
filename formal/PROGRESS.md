@@ -1,0 +1,82 @@
+# 写入证明的范围与依据
+
+编号沿用 [1:2027-26 清单](OPEN_OBLIGATIONS.md)。生成模块在 [check.py](check.py) 登记。下述定理量化输入及观察结果，Rocq 内核检查推导。提取器读取 Clang AST 时会核对分支、数据与调用参数，手写的循环翻译及 Clang 仍属于可信边界。证明没有给 Qt 通知或屏幕像素预设正确性。对观察不完整的路径，只能使用定理明确给出的条件结论。
+
+## 操作入口
+
+[SemanticProjection.at_every_action](SemanticProjection.v) 以操作前缀推导正文基线，允许操作没有文字通知。[普通通知定理](BodyProjection.v) 只在通知范围可信时用于计算正文。格式和结构的核验独立于此条件。对任意重新解析的候选，[逐片段比较](AuthoredFormat.v) 和 [结构比较](SemanticChange.v) 将复用约束扩展到标题、任务、编号、缩进、段落样式、代码、公式、图片、链接、注音和表格。比较使用当前模式参与保存的属性，Qt 返回值与解析上下文仍需可靠采集。
+
+## 7　竞争与重新配对
+
+- [ParserBytes](ParserBytes.v) 和 [ParserPositions](ParserPositions.v) 从 [编码器](../src/document/parserbytes.h) 的逐标量输出推导 UTF-8 批次长度和 UTF-16 边界。孤立代理项仅在解析副本中替换。MD4C 为给定字节串产生的回调流是外部输入。
+- [CallbackRows](CallbackRows.v)、[EscapeEvents](EscapeEvents.v)、[EscapeOwnership](EscapeOwnership.v) 与 [TargetRows](TargetRows.v) 从回调推导行、跨度和作用域。转义及括号不能从其他行借用。链接已结束时，后续 LF 不属于该目标。
+- [HtmlOwnership](HtmlOwnership.v)、[FastPaths](FastPaths.v)、[ReferenceSelection](ReferenceSelection.v) 和 [ReferenceRanges](ReferenceRanges.v) 处理引号、注释、样式边界、跳过扫描的条件、不可见定义前缀及原文区间。
+- [CallbackLines](CallbackLines.v) 连接原文行号和裁剪后的真实事件。[CellShield](CellShield.v) 对代码字段分别核对原文与遮蔽串，二者的 UTF-8 字节数允许不同。[SearchState](SearchState.v) 证明四个搜索缓存与无缓存扫描在各字段上等价。[FormulaFields](FormulaFields.v) 从字段内的命中推出回调、原文载荷和可逆切口。[BoundaryRanges](BoundaryRanges.v) 将辅助转义和分隔插入限制在所属字段。
+- [FormulaEdges](FormulaEdges.v) 的 `authored_pair` 约束首个可用结束符，`delete_formula` 保留混排对象的序号。[FormulaReceipts](FormulaReceipts.v) 核对载荷宽度。遮蔽串只用于搜索，取值使用原文。
+- [DelimiterCompetition](DelimiterCompetition.v) 的 `fresh_seam` 只接收外部解析器及原文。[SeamReparse](SeamReparse.v) 和 [SeamSequence](SeamSequence.v) 从新拼接的串重新生成位置及分派。重分词可以改变边界。这里未证明任意第三方语法与 Guidance 语法一致，也未从所有修复分支推导相同的原文投影。
+
+[GridAlternatives.dispatch](GridAlternatives.v) 对已判定的表格行载荷连接原始分列、完整字段合并和行内分列三条路径。给定分列结果与代码结束位置，[ColumnSequence](ColumnSequence.v) 和 [FieldAssembly](FieldAssembly.v) 推出单元格、段内分隔和空白间隙。原文与范围确定唯一载荷。[ReceiptOrder](ReceiptOrder.v) 和 [FieldSequence](FieldSequence.v) 证明一次整行扫描得到的公式区间互不重叠，替换或删除后以新串重分词。合并候选与代码端点可以任意变化，证明覆盖所有选择的原文范围。候选本身是否对应作者意图仍取决于词法判定。[PaddingResume](PaddingResume.v) 证明独占行公式只跨过 ASCII 空格和制表符，后续搜索区间及绝对位置保持。
+
+[RepairCoverage](RepairCoverage.v) 的 `sweep_to_reparse` 从分段的原文、单元格间隙、扫描结果和标签换行选择生成区间，推导区间有序且不交叉，保存的内容等于扫描器选中的原始行。它调用 [RepairSeams](RepairSeams.v) 完成折行和重新解析。`folded` 也保护紧邻错误行的 LF。[MarkupToken](../src/document/markuptoken.h) 用原文及实体解码后的字符计数生成占位符。[TokenCount](TokenCount.v) 将逐槽计数和最小值选择接到标记生成。[TokenIsolation](TokenIsolation.v) 与 [TokenProjection](TokenProjection.v) 证明查找不会提前命中，包括原文被分段、隐藏或与解码结果交错的情形。适用条件是每个输入出现次数受相应通道约束。第三方 HTML 导入器若额外复制、生成或丢失占位字符，不能只靠这个结论推断最终 Qt 文档。
+
+## 1、2　横线
+
+[RuleOwnership](RuleOwnership.v)、[RuleWrite](RuleWrite.v) 和 [RuleSeam](RuleSeam.v) 对应 [正文绑定](../src/editor/bodyowners.h) 和 [writeRules](../src/editor/editor.h)。连续横线按有序区间处理，中间不可见内容与末尾实际空段分开核算。原文计划要求切口合法且两翼可辨。混合选区不能仅凭一个段落分隔符取得整行授权。
+
+[RulePublication](RulePublication.v) 的 `one_publication` 将同组的物理行与正文间隔按序号绑定，并从单行授权推到修改、重分词和逆操作。[RuleHistory](RuleHistory.v) 的 `delete_history` 从片段端点推导局部撤销及重做，`stable_frame` 计算稳定帧内的分派次数。[RuleBatch.write_group](RuleBatch.v) 将连续多条横线的正文序号、原文整段授权、撤销及末尾空段计数一起核对，要求对应的正文块确实具有横线属性。处理多条横线时，段内间隙只能包含换行。
+
+[BandOwnership](BandOwnership.v) 把分片交界映射到同一个设备坐标。两个分片都启用接缝裁剪时，交界处不会重复取得像素。对按序排列的半开区间，裁剪内的像素只属于一个分片，舍入后高度可以为零。重复脏区重画还需要系统按当前背景和内容替换受影响的像素。实际 Qt 坐标映射、字体栅格化及窗口合成属于外部边界。
+
+## 4　输入与粘贴
+
+[CompositionLifetime](CompositionLifetime.v) 和 [InputStream](InputStream.v) 约束预编辑前后的逻辑选区、替换和失效。[DropOwnership](DropOwnership.v) 分别推导两个方向的本地移动及外部投递回执。[DropPayload](../src/editor/droppayload.h) 在插入前后按选区读取原始单位、行内片段、段落边界和相应的列表、单元格格式。[DropFormats](DropFormats.v) 的 `checked_move` 从连续覆盖和两次比较推出每个位置的格式一致，允许片段分拆与合并。
+
+`native_move` 和 `different_payload_kept` 对有效线性原选区、已确认位置和长度的非空插入推导移动或撤回副本。原选区端点必须对应插入方向。回撤结论针对原始单位，依赖插入确实只影响申报区域。实际 Qt 格式相等性和矩形选区的原生移动语义另需约束。[WebFields](WebFields.v) 约束 HTML 属性及样式写入位置，Qt 生成富文本片段的行为仍是外部观察。
+
+## 5　定位、原文树与授权
+
+- [ColumnBinding](ColumnBinding.v) 的 `anchored` 从候选差异的逐段核验推导两串坐标及稳定锚点的出现次数。未决重复字符不获授权。对象另按序号与载荷核对，缺失的 LF 必须有实际的原文行尾。
+- [PageSearch](PageSearch.v) 的 `binary_search` 复用 [BoundarySearch](BoundarySearch.v)。`descent` 与 `tree_gap` 证明有序稀疏页的双向剪枝和展平查找等价，`bound_in_tree` 连接到 [QtOwnership](QtOwnership.v) 的整段授权。
+- [PageSplice](PageSplice.v) 的 `retained_iff` 给出任意原文单位跨编辑仍存活的充要条件。`merge_exact` 要求两个坐标轴都连续，`ordered_history` 证明投影多次更新后仍有序。[PageRegroup](PageRegroup.v) 的 `all_layouts` 与 `sparse_layout` 证明任意层次的连续子页重新分组保持两侧查询和范围授权，允许不含原文的页。未逐条推导物理页的最小占用率、冷页读取、内存所有权与 C++ 有符号偏移不溢出。
+
+## 8　段落、标题和列表
+
+[ParagraphCommand](../src/editor/paragraphcommand.h) 在标题、列表、任务、引用等命令前保存原文归属，命令后核对文档、版本和两端位置。[StructuralIntent](StructuralIntent.v) 对连续段落和零宽空段分别授权。[NumberedParagraph](NumberedParagraph.v) 从有效列表排名推出可表示的非负十进制编号，即使一个字都没输入也有相应原文数字。改号时不能复用旧号。字母等其他编号样式仍依赖 Qt 输出。复杂选区和跨表操作另有入口。
+
+[ParagraphWire](ParagraphWire.v) 连接列表序号、引用层次、续行缩进、软硬分隔和末尾空段数。[ParagraphEdges](ParagraphEdges.v) 核对字面行首、首尾空白和快速分支。列表序号必须按实际块复核。段落外部的引用、缩进和列表列宽按所属容器解释，用户正文保留独立的编码路径。
+
+## 9　强调、链接、注音和 CSS
+
+- [ReadableLabel](ReadableLabel.v) 对任意引用环境恢复普通标签，透明字符可以直接显示。[HtmlSequence](HtmlSequence.v)、[StyleFrames](StyleFrames.v)、[MarkFrames](MarkFrames.v) 与 [EmphasisGroups](EmphasisGroups.v) 将字段、分组与嵌套样式接到整串词元。重新生成样式时跳过不闭合的 CSS 声明，未编辑块的原文不经过该生成器。
+- [ReadingFrames](ReadingFrames.v)、[ReadingWire](ReadingWire.v) 和 [ReadingPayload](ReadingPayload.v) 约束注音分组、标签事件、基文与读音。恢复前检查两个端点和所属段落。基文语法和标签回调仍有各自的适用条件。
+
+## 10　代码
+
+[CodeOwners](CodeOwners.v) 和 [StyledCodeField](StyledCodeField.v) 分开处理代码段归属、表格字段和样式。[CodeIndex](CodeIndex.v) 的 `same_index` 与 `exposed_deletion` 使用删除前的整串坐标，检查接缝处暴露的反引号。词法判断需要完整的旧原文和已确定的外围容器。
+
+## 11　公式与图片
+
+[DraftCommit](DraftCommit.v) 对应提交前后的对象和草稿核对。保留用户写入的 TeX，排版展开不会替代原文。[ObjectOccurrences](ObjectOccurrences.v) 按对象实际出现位置编号，允许 Qt 拆分或合并相同格式的片段。[ImageRecord](ImageRecord.v) 处理尺寸、旋转字段、原图及标题的可逆转义。[ImagePixels](ImagePixels.v) 以正比例观察为输入证明像素取整及上界。[ImageRefresh](ImageRefresh.v) 对应 `Formatting::picture`。原图缺失而显示文件可读时，文件名、监听路径和角度一同切换，过时的通知不会重定向最终读取。十进制浮点库、旧 URL 记录的兼容解码、外部图片文件和哈希无碰撞均不由这些定理保证。
+
+## 12　表格
+
+[CellSelection](CellSelection.v) 从行列范围和 `cellAt` 观察推导锚点访问次数。合并区域的别名不会重复处理，同文单元格按坐标区分。复制保留合法跨度，正文删除绕过单元格框架。[CellClearing](CellClearing.v) 的 `accepted_iff` 对任意两份通知区间给出验收的充要条件。`planned` 证明倒序物理删除与正序回执的一致性。[StepReceipts](StepReceipts.v) 的 `group_cells` 从一组非空切口恢复每个中间长度和幸存原文。[CellIdentity](CellIdentity.v) 将这些回执接到任意一套位置标识，证明物理删除和撤销记录保留完全相同的出现序列。
+
+结构删行列由 [GridCommand](GridCommand.v) 和 `checked_action` 校验范围。[GridHistory](GridHistory.v) 恢复列和行格式以及两端光标。[RootRoute](RootRoute.v) 和 [WholeReplay](WholeReplay.v) 覆盖跨框架历史。[BreakOwnership](BreakOwnership.v) 处理尾段。合并跨度来自导入及复制时的逻辑格网，任意第三方缺损网格、嵌套表格与 Qt 自身合并拆分算法不在该结论中。
+
+## 13　选择、历史和外部刷新
+
+- [HistorySelection](HistorySelection.v) 把有向端点、版本和原文归属接到局部片段、整篇和分散片段的实际回放。无选区记录的通知只提供回退点。合法端点逐个复原，失效端点各自限界。[TraceHistory](TraceHistory.v) 处理命令合并、分支清空、失败不弹栈及容量变化。[DirectedHistory](DirectedHistory.v) 的 `from_open` 将带版本、格式与选区的紧凑命令和独立的完整文档栈逐步对应，涵盖局部合并、分散回放、权限拒绝与跨视图返回。[StepReceipts](StepReceipts.v) 还核对输入法两次分离替换的执行顺序与最终删除位置。多段回放需先通过有序范围和容器权限检查。
+- [SelectionTrack](SelectionTrack.v) 处理拖选、延迟弹层和被动显露。[SwitchMapping](SwitchMapping.v) 处理源码与正文的定位，逆向复用要求文档身份、修订及对应端点仍有效。未绑定的内容只能给出限界后的导航提示。
+- [ReloadView](ReloadView.v) 对应 [刷新映射](../src/editor/reloadmapping.h) 和 [Editor](../src/editor/editor.h) 的 `sameReload`、`reloadRows`、`installReload`。重复刷新先跳过同一文档、相同内容与显示方式的干净快照。`reuse_and_place` 把原文树接受的同一组变更接到保留片段内的位置。正文与源码各自使用所在视图的 UTF-16 坐标。插入时，选区起点跟随后文，终点留在左边，文末追加保留旧末点。对被替换的字符只证明位置限界、避免切开代理对及方向保持。[ReloadTrace](ReloadTrace.v) 的 `any_reload` 从单个替换段扩展到任意多个区间，选区两端可以位于不同的段。若有多种相等的对齐，结论相对已经验证的那份对齐成立。原本滚出屏幕的光标不触发追踪。布局完成后的实际像素和窗口管理器行为另计。
+
+## 剪贴板的两个方向
+
+[WebCarriers](WebCarriers.v)、[PasteScan](PasteScan.v)、[ClipboardMath](ClipboardMath.v)、[PasteDelivery](PasteDelivery.v) 将浏览器提供的显式公式源、显示副本、图片、链接、代码和表格分开。先在独立片段中取回公式，再进入普通文字转义。保留多对象，不从位图猜测 TeX。外部 HTML、Qt 的导入结果以及嵌入对象名称的实际对应仍是观察条件。
+
+[PublicText](../src/editor/publictext.h) 直接从逻辑片段生成对外 Markdown。私有拼写单独保存在 `application/x-guidance-markdown` 和原有富文本通道。公开纯文本、Markdown、随图片附带的正文文件以及导出 HTML 前的对象替换分别由 [PublicClipboard](PublicClipboard.v) 和 [PublicBlocks](PublicBlocks.v) 约束。
+
+- [PublicTransfer](PublicTransfer.v) 的 `every_channel` 组合源码分支、仅复制可见标签、纯图片和混合选区。在同一份公开观察下，替换任意私有版本不会改变四种公开输出。这里的 HTML 指交给 HTML 序列化器的语义内容。
+- `text_roundtrip`、`raw_code`、`raw_tex` 核对字面文字、代码和公式的实际载荷。围栏均冲突时公开通道回退到原始 TeX。表格中无法直接表示的竖线或多行内容采用制表符分隔。
+- `all_blocks`、`all_plain` 与 `html_data` 逐块保持小写字母、与号和分号的来源与顺序。用户输入同名字符不会被全局过滤。列表标记、语言、链接目标、图像说明等按其公开属性计入。这个投影不主张所有外部编辑器都能无损还原格式。
+- `html_input` 证明按倒序替换时，后面的展开不会改变前一个切口。标准 HTML 在最后的序列化层仍需要实体转义。源码视图和明确的原文行保留选中拼写。外部应用如何选取 MIME 类型、解释 HTML 和访问附件不属于 Rocq 结论。

@@ -9,6 +9,8 @@
 #include "document/markdownblocks.h"
 #include "editor/monopaint.h"
 #include "editor/batchprogress.h"
+#include "editor/dropinput.h"
+#include "editor/webformula.h"
 #include "editor/selectionmime.h"
 #include "editor/inputmethod.h"
 #include "editor/codescroll.h"
@@ -3702,11 +3704,11 @@ public:
         continue;
       QImage image;
       const bool remote = url.scheme() == "http" || url.scheme() == "https";
-      if (runs.size() == 1 && (!remote || pixels.width() > 1 || pixels.height() > 1))
+      if (object == 1 && (!remote || pixels.width() > 1 || pixels.height() > 1))
         image = pixels;
       if (image.isNull() && url.isLocalFile())
         image.load(url.toLocalFile());
-      if (image.isNull() && native && runs.size() == 1 && native->hasImage())
+      if (image.isNull() && native && object == 1 && native->hasImage())
         image = clipboardImageFromMime(native);
       if (image.isNull() && url.scheme() == "data")
         image = imageForFormat(run.format);
@@ -3912,20 +3914,24 @@ public:
             continue;
           const auto cf = frag.charFormat();
           if (FormulaMeta::isFormula(cf)) {
-            result += Markdown::formulaText(cf, b).repeated(to - from);
+            result += ClipboardOutput::PublicText::formula(cf).repeated(to - from);
           } else if (cf.isImageFormat()) {
-            result += cf.toImageFormat().stringProperty(QTextFormat::ImageAltText);
+            result += cf.toImageFormat().stringProperty(QTextFormat::ImageAltText).repeated(to-from);
           } else {
             result += frag.text().mid(from - frag.position(), to - from);
           }
         }
       }
       if (slice.separator)
-        result += QLatin1Char('\n');
+        result += selection.columnBreak(b) ? u'\t' : u'\n';
     });
     if (selection.rectangular() && result.endsWith('\n'))
       result.chop(1);
     return value;
+  }
+  static QTextCharFormat selectedObjectFormat(QTextCursor cursor) {
+    cursor.setPosition(cursor.selectionEnd());
+    return cursor.charFormat();
   }
   enum class CopyTarget { Formatted, Default, Picture };
   QMimeData *selectionMime(bool rich, CopyTarget target = CopyTarget::Formatted) const {
@@ -3936,8 +3942,10 @@ public:
       return EditorInput::sourceMime(selection.text, rich);
     const auto &plain = selection.text;
     auto *mime = new ClipboardOutput::Selection;
-    const bool oneImage = c.selectedText().trimmed() == QString(QChar::ObjectReplacementCharacter);
-    if (!rich && (!oneImage || FormulaMeta::isFormula(c.charFormat()))) {
+    const bool oneImage = !c.hasComplexSelection() && c.selectionEnd()-c.selectionStart()==1 &&
+                          doc->characterAt(c.selectionStart())==QChar::ObjectReplacementCharacter;
+    // Recent items are UI actions. Export their visible labels only.
+    if (linkPage || (!rich && (!oneImage || FormulaMeta::isFormula(selectedObjectFormat(c))))) {
       mime->setText(plain);
       return mime;
     }
@@ -3971,13 +3979,15 @@ public:
     // Keep editable objects and relative asset references for Guidance.
     // External applications receive a self-contained HTML fragment below.
     const auto internal = rich ? RichDocument::write(&fragmentDoc).toUtf8() : QByteArray();
+    const auto original = rich ? Markdown::write(&fragmentDoc,true).toUtf8() : QByteArray();
     auto addNative = [&] {
       if (rich) {
         mime->setData("application/x-guidance-base", doc->baseUrl().toEncoded());
         mime->setData("application/x-guidance-rich", internal);
+        mime->setData("application/x-guidance-markdown", original);
       }
     };
-    const auto markdown = rich ? Markdown::write(&fragmentDoc, true).toUtf8() : QByteArray();
+    const auto markdown = rich ? ClipboardOutput::PublicText::write(fragmentDoc).toUtf8() : QByteArray();
     const auto zoom = qMax(0.01, ZoomMeta::factor(doc));
     auto baseFont = fragmentDoc.defaultFont();
     if (baseFont.pointSizeF() > 0)
@@ -4037,7 +4047,7 @@ public:
             text.setBackground(cf.background());
           if (const auto points = Markdown::authoredPointSize(cf); points > 0)
             text.setFontPointSize(points);
-          const auto latex = Markdown::formulaText(cf, b).repeated(frag.length());
+          const auto latex = ClipboardOutput::PublicText::formula(cf).repeated(frag.length());
           replacements.append({frag.position(), frag.length(), text, latex});
           continue;
         }
@@ -4057,13 +4067,19 @@ public:
         } else {
           image = imageForFormat(cf);
         }
-        if (image.isNull())
+        if (image.isNull()) {
+          if (formula) replacements.append({frag.position(),frag.length(),{},
+              ClipboardOutput::PublicText::formula(cf).repeated(frag.length())});
           continue;
+        }
         QByteArray bytes;
         QBuffer buffer(&bytes);
         buffer.open(QIODevice::WriteOnly);
-        if (!image.save(&buffer, "PNG"))
+        if (!image.save(&buffer, "PNG")) {
+          if (formula) replacements.append({frag.position(),frag.length(),{},
+              ClipboardOutput::PublicText::formula(cf).repeated(frag.length())});
           continue;
+        }
         if (oneImage && target != CopyTarget::Formatted) {
           mime->setData("image/png", bytes);
           mime->setImageData(image);
@@ -4217,6 +4233,7 @@ public:
   void insertPlainText(const QString &text) override {
     const auto range = textCursor();
     if (text.isEmpty() && !isReadOnly() && (clearsOwner(range) || automaticDeletion(range))) return eraseText(range);
+    const UndoHistory::SelectionScope selectionScope(&history,range);
     if (range.hasComplexSelection() || text.isEmpty())
       return ViewportControl::insertPlainText(text);
     const auto typing = history.expectTyping(surface.windowed() ? range.selectionStart() : -1,
@@ -4269,7 +4286,11 @@ public:
         R"(<[a-z][^>]*\sstyle\s*=)", QRegularExpression::CaseInsensitiveOption);
     if (pureMarkdown && styledTag.match(pasted).hasMatch()) {
       QTextDocument stripped;
-      Markdown::read(&stripped, pasted);
+      // A normal Markdown read would turn TeX into literal prose. Preserve
+      // object boundaries on the style-stripping pass, before write().
+      Formula::readMarkdown(&stripped,pasted,[](const QString &tex,bool display,double size) {
+        return Formula::makeFormat(tex,display,size,1,nullptr,Formula::ReadMode::Metadata);
+      },{},Formula::ReadMode::Metadata);
       if (!acceptTableFragment(this, c, stripped))
         return true; // Consumed: do not fall back to replacing the selection with plain text.
       markdownText = Markdown::write(&stripped, true);
@@ -4314,7 +4335,7 @@ public:
     if (mime->hasFormat("application/x-guidance-rich")) {
       const auto base = QUrl::fromEncoded(mime->data("application/x-guidance-base"));
       const bool relocate = base.isLocalFile() && base != document()->baseUrl() &&
-                            (mime->hasImage() || mime->data("text/markdown").contains("!["));
+                            (mime->hasImage() || ClipboardInput::markdown(mime).contains("!["));
       if (!relocate && pureMarkdown && mime->hasFormat("text/markdown"))
         return {};
       QTextDocument fragment;
@@ -4325,7 +4346,21 @@ public:
       if (relocate && !preparePastedImages(target, fragment, {}, mime)) return {};
       return Markdown::write(&fragment, pureMarkdown);
     }
-    const QString html = webImages(mime->html());
+    Markdown::WebFormula math;
+    const QString html = math.prepare(webImages(mime->html()));
+    if (math.hasSources() || html.contains(u"<table",Qt::CaseInsensitive)) {
+      QTextDocument grid;
+      grid.setBaseUrl(clipboardBase(html,mime));
+      Markdown::readHtml(grid,html);
+      if (math.hasSources() || !Markdown::tables(&grid).isEmpty()) {
+        Markdown::flattenNestedTables(&grid);
+        normalizeWebBody(grid,mime->text());
+        normalizeWebLinks(grid,!grid.baseUrl().isLocalFile());
+        math.restore(grid,document(),true);
+        if (!preparePastedImages(target,grid)) return {};
+        return Markdown::write(&grid,true);
+      }
+    }
     const bool hasImage = html.contains("<img", Qt::CaseInsensitive);
     if (!hasImage && !htmlVisibleText(html).isEmpty())
       return {};
@@ -4366,51 +4401,8 @@ public:
   void pasteRich() { pasteMime(QApplication::clipboard()->mimeData(), Paste::Rich); }
   void pasteMarkdown() { pasteMime(QApplication::clipboard()->mimeData(), Paste::Markdown); }
   void pastePlain() { pasteMime(QApplication::clipboard()->mimeData(), Paste::Plain); }
-  static QString webImages(QString html) {
-    // Qt treats HTML5 figure elements as inline content, which can put the
-    // photo on the baseline of the previous paragraph or its edit link.
-    static const QRegularExpression figures(R"(<(/?)(?:figure|figcaption)(?=[\s>]))",
-                                             QRegularExpression::CaseInsensitiveOption);
-    html.replace(figures, "<\\1div");
-    // Lazy loaders often put a transparent pixel in src until scrolled into view.
-    static const QRegularExpression tags("<img\\b[^>]*>", QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression src(R"rx(\s(src|data-src|data-original|srcset|data-srcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))rx",
-                                        QRegularExpression::CaseInsensitiveOption);
-    auto matches = tags.globalMatch(html);
-    QString result;
-    qsizetype copied = 0;
-    while (matches.hasNext()) {
-      const auto m = matches.next();
-      auto tag = m.captured();
-      QRegularExpressionMatch original;
-      QString source, lazy, variants;
-      auto attributes = src.globalMatch(tag);
-      while (attributes.hasNext()) {
-        const auto a = attributes.next();
-        const auto value = a.captured(a.lastCapturedIndex()).trimmed();
-        const auto name = a.captured(1).toLower();
-        if (name == "src") {
-          original = a;
-          source = value;
-        } else if (name.endsWith("srcset"))
-          variants = value;
-        else if (!value.isEmpty())
-          lazy = value;
-      }
-      if (lazy.isEmpty() && (source.isEmpty() || source.startsWith("data:image/")))
-        lazy = variants.section(',', 0, 0).simplified().section(' ', 0, 0);
-      if (lazy.isEmpty())
-        continue;
-      const auto attr = " src=\"" + lazy.replace('"', "&quot;") + "\"";
-      if (original.hasMatch())
-        tag.replace(original.capturedStart(), original.capturedLength(), attr);
-      else
-        tag.insert(4, attr);
-      result += QStringView(html).mid(copied, m.capturedStart() - copied);
-      result += tag;
-      copied = m.capturedEnd();
-    }
-    return copied ? result + html.mid(copied) : html;
+  static QString webImages(const QString &html) {
+    return Markdown::WebMarkup::project(html,Markdown::WebMarkup::Mode::Images);
   }
   static void normalizeWebLinks(QTextDocument &fragment, bool resolve) {
     const auto base = fragment.baseUrl();
@@ -4473,8 +4465,8 @@ public:
     return !rich.isEmpty() || (mode == Paste::Rich && htmlHasStructuredContent(html)) ||
            allowed(mime->text(), false);
   }
-  void pasteMime(const QMimeData *mime, Paste mode, const QUrl &origin = {}) {
-    const ClipboardInput::Target target(this);
+  void pasteMime(const QMimeData *mime, Paste mode, const QUrl &origin = {}, ClipboardInput::Delivery *drop=nullptr) {
+    const ClipboardInput::Target target(this,drop);
     QMimeData prepared;
     if (!BatchProgress::preparePaste(this, mime, prepared, target)) return;
     mime = &prepared;
@@ -4488,6 +4480,7 @@ public:
   // and its optional readings may share the replacement's undo unit.
   void commitPaste(const PasteTarget &grant, const std::function<void()> &insert) {
     if (!grant.current()) return;
+    grant.committing();
     const auto destination = textCursor();
     const auto intent = inputRange.bind(destination, !automaticReading);
     const auto replacement = history.expectReplacement(destination);
@@ -4528,8 +4521,9 @@ public:
       return;
     }
     const auto markdown = RawCode::normalized(ClipboardInput::markdown(mime));
-    const auto plain = mode == Paste::Plain && mime->text().isEmpty()
-        ? markdown : RawCode::normalized(mime->text());
+    auto plain = RawCode::normalized(mime->text());
+    if (mode==Paste::Plain && plain.isEmpty())
+      plain=markdown.isEmpty() ? clipboardText(mime->html()).remove(QChar::ObjectReplacementCharacter) : markdown;
     auto pasteFallback = [&] {
       if (plain.isEmpty())
         return;
@@ -4538,6 +4532,7 @@ public:
         finishLayout();
       });
     };
+    if (mode==Paste::Plain) return pasteFallback();
     auto pasteMarkdownFlavor = [&](const QString &text, bool imagesPrepared = false) {
       if (!pasteText(grant, text, true, imagesPrepared))
         pasteFallback();
@@ -4579,11 +4574,13 @@ public:
         return;
       }
     }
-    const QString html = webImages(officeLists(mime->html()));
+    Markdown::WebFormula math;
+    const QString html = math.prepare(webImages(officeLists(mime->html())));
     const bool htmlImage = html.contains("<img", Qt::CaseInsensitive);
     bool webGrid=false;
-    const bool imageOnly = htmlVisibleText(html,&webGrid).isEmpty() && !webGrid;
-    const bool preferMarkdown = mode != Paste::Plain && !markdown.isEmpty() && !(htmlImage && imageOnly);
+    const bool imageOnly = htmlVisibleText(html,&webGrid).isEmpty() && !webGrid && !math.hasSources();
+    const bool preferMarkdown = PasteFormulaKernel::prefer(mode!=Paste::Plain,!markdown.isEmpty(),htmlImage,
+        imageOnly,webGrid,webGrid && !markdown.isEmpty() && !SourceFormat::tableRows(markdown).isEmpty());
     // A language or file type never turns program text into a block.
     // Only Markdown structure or an existing code destination can do so.
     const bool structured = webGrid || htmlHasStructuredContent(html);
@@ -4648,10 +4645,7 @@ public:
       const bool asMarkdown = (markdownDefault || mode == Paste::Markdown) && !imageOnly;
       if (asMarkdown) {
         // Strip web styles before Qt turns CSS into semantic emphasis.
-        static const QRegularExpression styles(
-            R"rx(<style\b[^>]*>[\s\S]*?</style\s*>|(<[a-z][^<>]*?)\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))rx",
-            QRegularExpression::CaseInsensitiveOption);
-        Markdown::readHtml(fragment,QString(html).replace(styles, "\\1"));
+        Markdown::readHtml(fragment,Markdown::WebMarkup::project(html,Markdown::WebMarkup::Mode::Strip));
       } else {
         Markdown::readHtml(fragment,normalizeClipboardHtml(html));
       }
@@ -4659,8 +4653,11 @@ public:
         return;
       normalizeWebBody(fragment, plain);
       normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
+      math.restore(fragment,document(),asMarkdown);
+      // A screenshot of a table is not the image inside one of its cells.
+      const auto preview=PasteFormulaKernel::pixels(webGrid,imageOnly) ? image : QImage();
       if (asMarkdown) {
-        if (!preparePastedImages(grant, fragment, image)) return;
+        if (!preparePastedImages(grant, fragment, preview)) return;
         splitHeadingImages(&fragment);
         pasteMarkdownFlavor(Markdown::write(&fragment, true), true);
         return;
@@ -4668,7 +4665,7 @@ public:
       WebMeta::importColors(&fragment);
       for (auto *table : Markdown::tables(&fragment))
         Markdown::normalizeTable(table);
-      if (!preparePastedImages(grant, fragment, image)) return;
+      if (!preparePastedImages(grant, fragment, preview)) return;
       if (EditorInput::emptyPaste(fragment))
         return pasteFallback();
       if (mode == Paste::Rich && !markdownDefault)
@@ -4705,42 +4702,42 @@ public:
       });
       return;
     }
-    if (plain.isEmpty())
-      return;
-    if (mode != Paste::Plain) {
-      pasteText(grant, plain, mode == Paste::Markdown);
-      return;
-    }
-    pasteFallback();
+    if (!plain.isEmpty()) pasteText(grant, plain, mode == Paste::Markdown);
   }
   QString normalizeClipboardHtml(const QString &html) const {
     static const QRegularExpression sizeRule(
-        R"(font-size\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(px|pt|em|rem|%))",
+        R"((?<![a-zA-Z0-9_-])font-size\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(px|pt|em|rem|%)(?=[\s;!}]|$))",
         QRegularExpression::CaseInsensitiveOption);
     double baseSize = document()->defaultFont().pointSizeF() / ZoomMeta::factor(document());
     if (baseSize <= 0)
       baseSize = 11.0;
-    QString result;
-    int last = 0;
-    auto it = sizeRule.globalMatch(html);
-    while (it.hasNext()) {
-      const auto match = it.next();
-      const double value = match.captured(1).toDouble();
-      const QString unit = match.captured(2).toLower();
-      double points = value;
-      if (unit == "px")
-        points = value * 0.75;
-      else if (unit == "em" || unit == "rem")
-        points = value * baseSize;
-      else if (unit == "%")
-        points = value * baseSize / 100.0;
-      points = qBound(1.0, points, 400.0);
-      result += html.mid(last, match.capturedStart() - last);
-      result += QString("font-size:%1pt").arg(points, 0, 'g', 5);
-      last = match.capturedEnd();
-    }
-    result += html.mid(last);
-    return result;
+    return Markdown::WebMarkup::project(html,Markdown::WebMarkup::Mode::Scale,[&](QStringView css) {
+      QString result;
+      qsizetype last = 0;
+      auto it = sizeRule.globalMatchView(css);
+      Markdown::CssCursor state;
+      qsizetype scanned=0;
+      while (it.hasNext()) {
+        const auto match = it.next();
+        while (scanned<match.capturedStart()) state.advance(css[scanned++]);
+        if (!state.eligible()) continue;
+        const double value = match.captured(1).toDouble();
+        const QString unit = match.captured(2).toLower();
+        double points = value;
+        if (unit == "px")
+          points = value * 0.75;
+        else if (unit == "em" || unit == "rem")
+          points = value * baseSize;
+        else if (unit == "%")
+          points = value * baseSize / 100.0;
+        points = qBound(1.0, points, 400.0);
+        result += css.mid(last, match.capturedStart() - last);
+        result += QString("font-size:%1pt").arg(points, 0, 'g', 5);
+        last = match.capturedEnd();
+      }
+      result += css.mid(last);
+      return result;
+    });
   }
   bool insertTextWithScriptFonts(const QString &text) {
     if (text.isEmpty())
@@ -5364,6 +5361,25 @@ public:
     Formatting::selectAll(c);
     setTextCursor(c);
   }
+  // Structural deletion is handled first. Clearing a proper rectangle
+  // is a list of non-overlapping contents, not its bounding interval.
+  bool clearCellSelection(QTextCursor c) {
+    if (!c.hasComplexSelection() || isReadOnly() || c.document()!=document()) return false;
+    const EditHistory::CellCuts plan(c);
+    if (plan.cuts.isEmpty()) return true;
+    const int anchor=c.anchor(),focus=c.position();
+    const UndoHistory::SelectionScope selectionScope(&history,c);
+    const auto granted=history.expectClear(plan);
+    c.clearSelection();
+    c.beginEditBlock();
+    plan.erase(document());
+    c.endEditBlock();
+    history.setUndoSelection(anchor,focus);
+    c.setPosition(plan.cuts.first().first);
+    setTextCursor(c);
+    finishLayout();
+    return true;
+  }
   enum class TableRemoval { Selection, Rows, Columns, Table };
   bool removeTablePart(TableRemoval target) {
     auto c = textCursor();
@@ -5374,6 +5390,8 @@ public:
     int row = cell.row(), col = cell.column(), rows = 1, cols = 1;
     if (c.hasComplexSelection())
       c.selectedTableCells(&row, &rows, &col, &cols);
+    if (!CellSelectionKernel::axis(row,rows,table->rows()) ||
+        !CellSelectionKernel::axis(col,cols,table->columns())) return false;
     if (target == TableRemoval::Selection) {
       // Selecting text in one cell is never a structural edit.
       if (!c.hasComplexSelection())
@@ -5483,6 +5501,7 @@ public:
     else
       copyPlain();
     if (!target.current()) return;
+    if (clearCellSelection(c)) return;
     if (clearsOwner(c) || (!removeCodeBlock(c) && !removeWholeInline(c)))
       eraseText(c);
   }
@@ -5608,6 +5627,7 @@ public:
       return;
     }
     const QTextCursor keyStart = textCursor();
+    const UndoHistory::SelectionScope selectionScope(&history,keyStart);
     const int key = event->key();
     const auto keyMods = event->modifiers() & ~Qt::KeypadModifier;
     QScopeGuard finishKey([&] {
@@ -5660,7 +5680,7 @@ public:
       }
       const bool release = clearsOwner(c);
       if (!release && textCursor().hasSelection() &&
-          (removeTablePart(TableRemoval::Selection) ||
+          (removeTablePart(TableRemoval::Selection) || clearCellSelection(c) ||
            removeCodeBlock(textCursor()) || removeWholeInline(textCursor()))) {
         event->accept();
         return;
@@ -6041,6 +6061,7 @@ public:
     const bool annotate = automaticReading && committing &&
                           !Markdown::verbatim(replacement.block());
     const bool linear = committing && !annotate && !logical.hasComplexSelection();
+    const UndoHistory::SelectionScope selectionScope(&history,logical);
     const auto insertion = history.expectTyping(surface.windowed() && linear ? plan->firstCut() : -1,
         plan->endCut()-plan->firstCut());
     const auto intent = inputRange.bindCommit(*plan,linear);
@@ -6227,16 +6248,13 @@ public:
     pasteMime(data, defaultPasteMode());
   }
   void dropEvent(QDropEvent *event) override {
-    // Qt can delete the source of a move before insertFromMimeData runs.
-    // Check the drop position, which is independent of the current selection.
-    const auto target = cursorForPosition(event->position().toPoint());
-    if (!acceptsTableMime(event->mimeData(), defaultPasteMode(), target)) {
-      QDragLeaveEvent leave;
-      QTextEdit::dragLeaveEvent(&leave);
-      event->ignore();
-      return;
-    }
-    QTextEdit::dropEvent(event);
+    QDragLeaveEvent leave;
+    QTextEdit::dragLeaveEvent(&leave);
+    const auto mode=defaultPasteMode();
+    ClipboardInput::Drop::deliver(this,event,inputRange,
+        [&](const QTextCursor &target) { return acceptsTableMime(event->mimeData(),mode,target); },
+        [&](ClipboardInput::Delivery *receipt) { pasteMime(event->mimeData(),mode,{},receipt); },
+        [&](int a,int b) { history.setUndoSelection(a,b); });
   }
   bool pasteImageFiles(const QList<QUrl> &urls) {
     auto c = textCursor();
@@ -6930,11 +6948,11 @@ public:
       const QPoint adjusted = textHitPoint(pos);
       if (adjusted != pos) {
         QMouseEvent copy = adjustedMouseEvent(*event, adjusted);
-        QTextEdit::mouseMoveEvent(&copy);
+        surface.pointerSelection(*event, [&] { QTextEdit::mouseMoveEvent(&copy); });
         return;
       }
     }
-    QTextEdit::mouseMoveEvent(event);
+    ViewportControl::mouseMoveEvent(event);
   }
   bool eventFilter(QObject *watched, QEvent *event) override {
     if (watched == viewport()) {
@@ -7060,7 +7078,7 @@ public:
     }
     // Qt can emit selectionChanged while finalizing the native text gesture.
     const auto object = std::exchange(pressedObject, {});
-    QTextEdit::mouseReleaseEvent(event);
+    ViewportControl::mouseReleaseEvent(event);
     if (event->button() == Qt::LeftButton && !object.isNull()) {
       const auto pos = event->position().toPoint();
       if (!isReadOnly() && event->modifiers() == Qt::NoModifier &&

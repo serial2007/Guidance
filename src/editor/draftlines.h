@@ -1,5 +1,6 @@
 #pragma once
 #include "document/edit.h"
+#include "editor/switchmapping.h"
 #include "document/markdown.h"
 #include "editor/ranktree.h"
 #include "editor/semanticlines.h"
@@ -102,6 +103,10 @@ private:
       const int n = query(tree, 0, edge).occupied + int(!before);
       const int other = n ? lowerBound([&](Weight w) { return w.occupied >= n; }) : -1;
       return before ? edge-other-1 : (other < 0 ? size() : other)-edge;
+    }
+    int following(int row) const {
+      const int prior=query(tree,0,row).occupied;
+      return lowerBound([&](Weight w) { return w.occupied>prior; });
     }
     using RankTree<Weight>::acceptsRanks;
     [[nodiscard]] bool replace(int row, int oldCount, const QVector<Row> &values) {
@@ -662,8 +667,34 @@ public:
         !body.replace(firstBody,oldCount,bodyRows)) return suspend();
     accept();
   }
+  // A blank row has no text ordinal. Map it within the corresponding
+  // gap using the live rank trees, independently of the caret and edits.
+  // No document-wide scan and no reuse of the saved source are needed.
+  int blankPoint(bool raw, const QTextCursor &cursor) const {
+    const auto &from=side(raw);
+    const auto &to=side(!raw);
+    if (!ready || changed() || !from.current() || !to.current() ||
+        cursor.document()!=from.doc || from.kind(cursor.blockNumber())!=Row::Blank) return -1;
+    const int row=cursor.blockNumber();
+    const int next=from.following(row);
+    int stop=to.size();
+    if (next>=0) {
+      const auto kind=from.kind(next);
+      if (kind==Row::TableFirst) stop=to.tableHeader(from.tableNumber(next));
+      else if (kind==Row::FenceOpen) stop=partner(raw,next+1);
+      else stop=partner(raw,next);
+      if (stop<0 || stop>=to.size()) return -1;
+    }
+    const int distance=(next<0 ? from.size() : next)-row;
+    const int available=to.gap(stop,true);
+    const int peer=int(SwitchKernel::blank(stop,available,distance));
+    if (peer==to.size()) return to.doc->characterCount()-1;
+    const auto block=to.doc->findBlockByNumber(peer);
+    return block.isValid() ? block.position() : -1;
+  }
+  enum class CaretUse { Projection, Navigation };
   template<class Mapper>
-  int caret(bool raw, const QTextCursor &cursor, Mapper mapLine) const {
+  int caret(bool raw, const QTextCursor &cursor, Mapper mapLine, CaretUse use = CaretUse::Projection) const {
     if (!ready || !source.doc) return -1;
     const auto &to = side(!raw);
     if (raw) {
@@ -682,18 +713,22 @@ public:
       return -1;
     const auto peer = to.doc->findBlockByNumber(rank);
     const auto line = raw ? source.doc->findBlockByNumber(partner(false, rank)) : peer;
+    if (!peer.isValid() || !line.isValid()) return -1;
     auto md = line.text();
     for (auto b = line.next(); b.isValid() && source.kind(b.blockNumber()) == Row::Continuation; b = b.next())
       md += '\n' + b.text();
-    auto map = rowMap(raw ? peer : cursor.block(), md, mapLine);
-    map.plain.replace('\n', ' ');
-    if (map.plain != (raw ? peer : cursor.block()).text())
-      return -1;
+    const auto rich = raw ? peer : cursor.block();
+    const auto visible = rich.text();
+    auto map = rowMap(rich, md, mapLine);
+    // Keep projection's literal check. Navigation also covers other
+    // live endpoints within the paired row, never the committed draft.
+    if (use == CaretUse::Projection) {
+      map.plain.replace('\n', ' ');
+      if (map.plain != visible) return -1;
+    }
     const int p = raw ? cursor.position()-line.position() : cursor.positionInBlock();
-    const int offset = raw ? int(std::lower_bound(map.sourceStart.cbegin(), map.sourceStart.cend(), p)
-                                 - map.sourceStart.cbegin())
-                           : map.sourceStart.value(p, md.size());
-    return peer.position()+offset;
+    const int offset = SwitchMapping::column(raw,p,int(md.size()),map,visible);
+    return offset < 0 ? -1 : peer.position()+offset;
   }
 };
 static_assert([] {

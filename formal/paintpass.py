@@ -1,11 +1,33 @@
 """The document is drawn once. Lower the native draw and the projected
 leaf walk. Qt supplies the actual line metrics and rasterization."""
 if __package__:
-    from .frames import methods, expect, init, early, checked, expr, strip
+    from .frames import methods, expect, init, early, returned, checked, expr, strip
     from .viewport import editor_declaration, lower, walk
 else:
-    from frames import methods, expect, init, early, checked, expr, strip
+    from frames import methods, expect, init, early, returned, checked, expr, strip
     from viewport import editor_declaration, lower, walk
+
+
+def check_bands(m):
+    upper,lower_,result=m["cutBand"]
+    expect(upper["inner"][0],"this.cutTop")
+    expect(lower_["inner"][0],"this.cutBottom")
+    expect(upper["inner"][1],("box.setTop",("qMax",("box.top",),"first")))
+    expect(lower_["inner"][1],("box.setBottom",("qMin",("box.bottom",),"last")))
+    returned(result,"box")
+    old,pixels,cut,restore=m["paintBand"]
+    guard=early(old,("this.cutBand","clip","first","last"))
+    checked(guard==("||",("||",(">",("device.type",),"TxScale"),("!",("device.isInvertible",))),
+                    ("<=",("device.m22",),"0")),"positive device-axis branch")
+    expect(init(pixels,"pixels"),("construct","QRectF",((("device.mapRect","clip"),"toAlignedRect"),)))
+    expect(cut["inner"][0],("||","this.cutTop","this.cutBottom"))
+    snap,clamp,empty=cut["inner"][1]["inner"]
+    edge=next(x for x in walk(snap) if x["kind"]=="ReturnStmt")
+    returned(edge,("round",((("device.map",("rect","0","y")),"y"),)))
+    expect(clamp,("operator=","pixels",("this.cutBand","pixels",("operator()","edge","first"),
+                                      ("operator()","edge","last"))))
+    checked(early(empty,("defaultValue","QRectF"))==("pixels.isEmpty",),"no inverse of an empty clip")
+    returned(restore,((("device.inverted","default"),"mapRect"),"pixels"))
 
 
 def lower_draw(m):
@@ -37,17 +59,17 @@ def lower_draw(m):
     expect(init(start,'i'),'this.visible.span.first')
     expect(bound,('<','i','this.visible.span.end'))
     expect(step,('++','i'))
-    fn,p,colors,pos,band,selections,cursor,images=strip(draw)['inner']
+    fn,p,colors,pos,past,band,selections,cursor,images=strip(draw)['inner']
     expect(fn,(('operator->',('this.visible.piece','i')),'draw'))
     checked([expr(x) for x in [p,colors,band,selections,cursor,images]]==
             ['p','palette','clip','ranges','cursor','images'],'same leaf pass')
     checked([expr(x) for x in strip(pos)['inner']]==['0',('this.local','i')],'one leaf origin')
-    _,delta,_,_,_,empty,band,_,_,top,bottom,skip,context,save,crop,translate,paint,restore=m['FlowLeaf']
+    expect(past,("this.local",("+","i","1")))
+    _,delta,_,_,_,empty,band,skip,context,save,crop,translate,paint,restore=m['FlowLeaf']
     expect(init(delta,'offset'),('operator-','at',('rect','0','this.origin')))
     checked(early(empty,None)==('clip.isEmpty',) and early(skip,None)==('band.isEmpty',),'empty bands')
-    expect(init(band,'band'),'clip')
-    expect(top['inner'][1],('band.setTop',('qMax',('band.top',),('at.y',))))
-    expect(bottom['inner'][1],('band.setBottom',('qMin',('band.bottom',),('+',('at.y',),'this.advance'))))
+    expect(init(band,'band'),('this.paintBand',('p.deviceTransform',),'clip',('at.y',),'past'))
+    check_bands(m)
     expect(context,('operator=','context.clip',('band.translated',('operator-','offset'))))
     expect(save,('p.save',))
     expect(crop,('p.setClipRect','band','IntersectClip'))
@@ -78,12 +100,13 @@ Definition window (layout flow:bool) start stop :=
 def extract_paint():
     parts={'drawRichText':editor_declaration('editor.h','MonoMetrics::drawRichText','FunctionDecl',
                                               'drawRichText',definition=True)['inner'][-1]['inner']}
-    for name,n in [('ViewportLayout',2),('ViewportFlow',6),('FlowLeaf',7)]:
+    for name,n in [('ViewportLayout',2),('ViewportFlow',6),('FlowLeaf',8)]:
         parts[name]=methods('editor/editor.h','Rendering::'+name,{'draw':n})['draw']
+    parts.update(methods("editor/editor.h","Rendering::FlowLeaf",{"paintBand":4,"cutBand":3}))
     rows=methods("editor/editor.h","Rendering::Viewpoint",{"collectBodyRows":1})["collectBodyRows"]
     paint=editor_declaration("editor.h","MonoMetrics::drawCodeUnderlay","FunctionDecl",
                              "drawCodeUnderlay",definition=True)["inner"][-1]["inner"]
-    return lower_draw(parts)+lower_underlay(rows,paint)
+    return lower_draw(parts)+lower_underlay(rows,paint)+bands
 
 
 def lower_underlay(rows, paint):
@@ -146,3 +169,22 @@ Definition footer (recorded empty lastRecorded sameNext nextBrush extends:bool) 
 Definition fillBand (damaged:bool) (box:nat) := if %s then [] else [box].
 """ % tuple(lower(expr(node),leaves) for node in
             [guard,enabled,step,joins,valid,atEnd,follows,good,skip['inner'][0]])
+
+
+bands="""
+(* Each value names a DEVICE pixel edge relative to a common origin.
+   Monotonicity of Qt's active positive vertical scale, stable mapping
+   and clipping remain external; no numerical stability of (y-h)+h
+   is needed. Neighbours read the same offset by index. *)
+Record Band:=band { top:nat; bottom:nat }.
+Definition crop upper lower first last area :=
+ band (if upper:bool then Nat.max (top area) first else top area)
+      (if lower:bool then Nat.min (bottom area) last else bottom area).
+Definition devicePass (edge:nat->nat) i area :=
+ crop true true (edge i) (edge (S i)) area.
+Definition owns y area:=andb (Nat.leb (top area) y) (Nat.ltb y (bottom area)).
+Fixpoint contributing edge y area rows:=
+ match rows with []=>[] | i::t=>
+ let more:=contributing edge y area t in
+ if owns y (devicePass edge i area) then i::more else more end.
+"""

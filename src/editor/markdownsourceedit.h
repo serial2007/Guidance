@@ -140,6 +140,7 @@ public:
   SourceEdit::InputRange inputRange;
   QPointer<UndoHistory> inputHistory;
   void applyText(const QTextCursor &range,const QString &text,const UndoHistory::ProjectText &paint) {
+    const UndoHistory::SelectionScope selectionScope(inputHistory,textCursor());
     if (inputHistory) inputHistory->applyText(range,text,paint);
     else paint();
   }
@@ -323,6 +324,7 @@ public:
   }
 protected:
   void keyPressEvent(QKeyEvent *event) override {
+    const UndoHistory::SelectionScope selectionScope(inputHistory,textCursor());
     const auto text = event->text();
     const auto mods = event->modifiers();
     if (isReadOnly() || overwriteMode() || text.isEmpty() || !text.front().isPrint() ||
@@ -352,6 +354,7 @@ protected:
     if (!plan) return event->ignore();
     const bool bind = !event->commitString().isEmpty() || plan->erased();
     const auto receipt = inputRange.bindCommit(*plan, bind);
+    const UndoHistory::SelectionScope selectionScope(inputHistory,inputCursor());
     const auto &text = event->preeditString();
     if (bind && !isReadOnly() && text.isEmpty() && !plan->separate()) {
       auto range = inputCursor();
@@ -452,7 +455,7 @@ protected:
     if (previous!=upstream) viewport()->update();
   }
   void mouseReleaseEvent(QMouseEvent *event) override {
-    QMarkdownTextEdit::mouseReleaseEvent(event);
+    ViewportControl::mouseReleaseEvent(event);
     if (event->button() != Qt::LeftButton)
       return;
     const auto pressed = std::exchange(pressedLink, {});
@@ -514,9 +517,17 @@ protected:
   void insertFromMimeData(const QMimeData *mime) override {
     insertSource(mime, defaultPasteMode() != PasteMode::Plain);
   }
+  void dropEvent(QDropEvent *event) override {
+    QDragLeaveEvent leave;
+    QMarkdownTextEdit::dragLeaveEvent(&leave);
+    ClipboardInput::Drop::deliver(this,event,inputRange,
+        [](const QTextCursor &) { return true; },
+        [&](ClipboardInput::Delivery *receipt) { insertSource(event->mimeData(),defaultPasteMode()!=PasteMode::Plain,receipt); },
+        [&](int a,int b) { if (inputHistory) inputHistory->setUndoSelection(a,b); });
+  }
 private:
-  void insertSource(const QMimeData *mime, bool preferMarkdown) {
-    const ClipboardInput::Target target(this);
+  void insertSource(const QMimeData *mime, bool preferMarkdown, ClipboardInput::Delivery *drop=nullptr) {
+    const ClipboardInput::Target target(this,drop);
     QMimeData prepared;
     if (!BatchProgress::preparePaste(this, mime, prepared, target)) return;
     const auto plain = prepared.text();
@@ -535,6 +546,7 @@ private:
     // Qt removes a selection even when insertPlainText receives no text.
     // A missing or undecodable clipboard flavor is not a deletion command.
     if (!target.current() || !ClipboardKernel::hasContent(text.size())) return;
+    target.committing();
     const auto intent = inputRange.bind(textCursor());
     insertPlainText(RawCode::normalized(text));
   }

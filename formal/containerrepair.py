@@ -193,7 +193,8 @@ def ranks(m):
     create,result=m["literalMarker"]
     expect(init(create,"context"),("defaultValue","SourceFormat::InlineContext"))
     returned(result,("if",("==",(("context.scan","text"),"kind"),"Open"),("context.delimiter",),"0"))
-    test,record=m["read"][11]["inner"]
+    test,record=unique(n for n in m["read"] if n["kind"]=="IfStmt" and
+        any(x.get("referencedDecl",{}).get("name")=="sourceLine" for x in walk(n["inner"][0])))["inner"]
     expect(test,("sourceLine","b"))
     _,read,token,cell,tally,_=record["inner"]
     expect(init(read,"text"),("b.text",))

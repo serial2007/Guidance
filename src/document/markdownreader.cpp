@@ -1,5 +1,6 @@
 #include "document/cssbalance.h"
 #include "document/markdownblocks.h"
+#include "document/markuptoken.h"
 #include "document/formulasource.h"
 #include "document/imagelabel.h"
 #include "document/inlinescope.h"
@@ -32,23 +33,14 @@ QTextImageFormat imageAttributes(const MD_SPAN_IMG_DETAIL &img) {
   image.setName(attribute(img.src));
   const auto title=attribute(img.title);
   image.setProperty(QTextFormat::ImageTitle,title);
-  // Check the source prefix before interpreting the decoded title.
-  if (img.title.size && QByteArrayView(img.title.text,img.title.size).startsWith("guidance:rotate=")) {
-    static const QRegularExpression rotation(
-        R"(^guidance:rotate=(-?[\d.]+)(?:;title=([^;]*))?;original=(assets/[^/\\:"\s]+)\z)");
-    const auto rotated=rotation.match(title);
-    if (rotated.hasMatch()) {
-      const auto angle=rotated.captured(1).toDouble();
-      const auto ref=QUrl::fromPercentEncoding(rotated.captured(3).toUtf8());
-      if (angle && qAbs(angle)<=360 && ref.lastIndexOf('/')==6 &&
-          !ref.contains('\\') && !ref.contains(':') && !ref.contains(QChar::Null)) {
-        image.setProperty(ImageMeta::Rotation,angle);
-        image.setProperty(ImageMeta::Original,ref);
-        if (rotated.hasCaptured(2))
-          image.setProperty(QTextFormat::ImageTitle,QUrl::fromPercentEncoding(rotated.captured(2).toUtf8()));
-        else image.clearProperty(QTextFormat::ImageTitle);
-      }
-    }
+  // Check raw spelling before decoding a title. A literal '=' in a
+  // user title goes through the ordinary attribute encoder.
+  ImageMeta::RotationRecord rotation;
+  if (img.title.size && QByteArrayView(img.title.text,img.title.size).startsWith("guidance:rotate=") &&
+      rotation.read(title)) {
+    image.setProperty(ImageMeta::Rotation,rotation.angle);
+    image.setProperty(ImageMeta::Original,rotation.ref);
+    image.setProperty(QTextFormat::ImageTitle,rotation.title);
   }
   return image;
 }
@@ -586,8 +578,8 @@ QSet<QString> localImageReferences(const QString &source) {
   parser.text=[](MD_TEXTTYPE,const MD_CHAR*,MD_SIZE,void*) { return 0; };
   QString masked;
   QList<Formula::MarkdownSource> formulas;
-  const auto bytes=(Formula::mayHaveFormula(source) && Formula::maskMarkdown(source,formulas,masked)
-                    ? masked : source).toUtf8();
+  const auto bytes=ParserBytes::encode(Formula::mayHaveFormula(source) && Formula::maskMarkdown(source,formulas,masked)
+                    ? masked : source);
   if (bytes.size()<=std::numeric_limits<MD_SIZE>::max())
     md_parse(bytes.constData(),MD_SIZE(bytes.size()),&parser,&scan);
   return scan.paths;
@@ -645,7 +637,7 @@ QHash<int, int> companionHeadingChanges(const QTextDocument *doc, const QString 
     else if (type != MD_TEXT_HTML) state.supported = false;
     return 0;
   };
-  const auto bytes = source.toUtf8();
+  const auto bytes = ParserBytes::encode(source);
   if (bytes.size() > std::numeric_limits<MD_SIZE>::max() ||
       md_parse(bytes.constData(), MD_SIZE(bytes.size()), &parser, &check)) return {};
   QHash<int, int> changes;
@@ -669,12 +661,115 @@ void appendEmptyParagraphs(QTextDocument *doc, int count) {
   end.endEditBlock();
 }
 
+// Keep opening slots local to a single owner. In particular, neither an
+// unmatched mark nor a numeric range may reach across a cell separator.
+// Only the parser copy receives the extra punctuation.
+class InlineBoundaries final {
+  const QString &source;
+  QString parsed;
+  qsizetype copied=0;
+  void scan(QStringView line) {
+    static const QRegularExpression token(
+        R"rx(\\.|(`++).*?\1|<[^>\n]*>|!\[[^\]\n]*(?=\])|\]\((?:[^()\n]++|\([^()\n]*\))*\)|(?:https?://|www\.)\S+|(\*++|_++|~++))rx");
+    qsizetype opening[3][4]{};
+    QList<QPair<qsizetype, QLatin1StringView>> boundaries;
+    auto at = [&](qsizetype i) { return i < 0 || i >= line.size() ? QChar(' ') : line.at(i); };
+    auto han = [](QChar c) { return c.script() == QChar::Script_Han; };
+    for (const auto &m : token.globalMatchView(line)) {
+      const auto mark = m.capturedView(2);
+      if (mark.isEmpty() || !BoundaryKernel::accepts(mark.front().unicode(),mark.size()))
+        continue;
+      const auto start=m.capturedStart(2);
+      if (start<0 || !BoundaryKernel::fits(start,mark.size(),line.size())) continue;
+      const auto end=start+mark.size();
+      const bool wordBoundary = mark.front() != '*';
+      // A partial strike can begin or end inside a word or page number,
+      // including in a link label. Leave single tildes in numeric ranges
+      // (1~2, 3~4) and underscores in identifiers alone.
+      const bool strike = mark == u"~~";
+      auto &open = opening[QStringView(u"*_~").indexOf(mark.front())][mark.size()];
+      const auto prev = at(start - 1), next = at(end);
+      // Escape a numeric range in the parser input so the strikethrough
+      // extension cannot pair tildes from separate ranges.
+      if (numericRange(mark, prev.isDigit(), next.isDigit())) {
+        boundaries.append({start, QLatin1StringView("\\")});
+        continue;
+      }
+      if (BoundaryKernel::closing(open!=0,prev.isSpace(),open && start>open-1+mark.size())) {
+        const auto left = at(open - 2), first = at(open - 1 + mark.size());
+        // A bilingual label can start with a Latin acronym, end in a
+        // Chinese parenthesis and be followed immediately by a digit.
+        const auto content = line.sliced(open - 1 + mark.size(), start - (open - 1 + mark.size()));
+        const bool mixed = strike || (!wordBoundary && (han(left) || han(next) ||
+                           std::any_of(content.begin(), content.end(), han)));
+        auto adjacent = [&](QChar ch) { return han(ch) || (mixed && ch.isLetterOrNumber()); };
+        // An authored character can need a reference in the source (for
+        // example the literal delimiter in bold text). Its '&' and ';'
+        // must not prevent emphasis beside another word or an inline object.
+        auto entityEdge = [&](bool leading) {
+          const auto count = qMin<qsizetype>(SourceFormat::entityLimit, content.size());
+          const auto edge = leading ? content.first(count) : content.last(count);
+          const auto amp = leading ? 0 : edge.lastIndexOf(u'&');
+          const auto semi = leading ? edge.indexOf(u';') : count - 1;
+          return amp >= 0 && semi > amp + 1 &&
+                 !SourceFormat::cursorEntity(edge.sliced(amp + 1, semi - amp - 1)).isEmpty();
+        };
+        if (BoundaryKernel::edge(adjacent(left),first.isPunct(),first.isSymbol(),wordBoundary,
+                                 first==u'&',left.isSpace(),left.isPunct(),first==u'&' && entityEdge(true)))
+          boundaries.append({open - 1, QLatin1StringView("<!---->")});
+        if (BoundaryKernel::edge(adjacent(next),prev.isPunct(),prev.isSymbol(),wordBoundary,
+                                 prev==u';',next.isSpace(),next.isPunct(),prev==u';' && entityEdge(false)))
+          boundaries.append({end, QLatin1StringView("<!---->")});
+        open = 0;
+      } else if (BoundaryKernel::opening(next.isSpace(),wordBoundary,strike,prev.isLetterOrNumber(),han(prev))) {
+        open = start + 1;
+      }
+    }
+    if (boundaries.isEmpty()) return;
+    std::sort(boundaries.begin(), boundaries.end());
+    for (const auto &[pos, insertion] : std::as_const(boundaries)) {
+      const auto cut = line.data() - source.constData() + pos;
+      parsed += QStringView(source).mid(copied, cut - copied);
+      parsed += insertion;
+      copied = cut;
+    }
+  }
+public:
+  explicit InlineBoundaries(const QString &text):source(text) {}
+  QString apply() {
+    if (!source.contains('*') && !source.contains('_') && !source.contains('~')) return source;
+    const auto tables=source.contains(u'|') ? SourceFormat::tableRows(source) : QList<SourceFormat::TableRows>{};
+    SourceFormat::InlineContext context;
+    qsizetype table=0;
+    int row=-1;
+    for (auto line:QStringView(source).tokenize(u'\n')) {
+      ++row;
+      if (!context.allowsMarkup(line) ||
+          (!line.contains('*') && !line.contains('_') && !line.contains('~'))) continue;
+      while (table<tables.size() && row>tables.at(table).first+tables.at(table).rows) ++table;
+      if (table==tables.size() || row<tables.at(table).first) {
+        scan(line);
+        continue;
+      }
+      if (row==tables.at(table).first+1) continue;
+      for (const auto part:CodeCell::fields(line.toString(),tables.at(table).columns))
+        if (!part.literal() && part.first<part.stop)
+          scan(line.sliced(part.first,part.stop-part.first));
+    }
+    return copied ? parsed+source.mid(copied) : source;
+  }
+};
+QString cjkInlineBoundaries(const QString &source) {
+  return InlineBoundaries(source).apply();
+}
+
 // One event stream per connected run, never one parser per physical
 // line. Cell contents cannot open headings, lists or fenced blocks.
 static QBitArray inlineDamage(QStringView text, QList<InlineSpan> &spans) {
-  static const QRegularExpression possible(R"([*_$~\x60\\]|\]\(|\[|</?[a-zA-Z])");
-  if (!possible.matchView(text).hasMatch()) return QBitArray(text.count(u'\n')+1);
-  const auto bytes=cjkInlineBoundaries(text.toString()).toUtf8();
+  if (std::none_of(text.cbegin(),text.cend(),
+                   [](QChar c) { return InlineKernel::mayDamage(c.unicode()); }))
+    return QBitArray(text.count(u'\n')+1);
+  const auto bytes=ParserBytes::encode(cjkInlineBoundaries(text.toString()));
   return InlineRows(bytes).damage(spans,0);
 }
 
@@ -731,8 +826,8 @@ QString SourceLines::shieldBlocks(QString &input, QVector<Unit> &lines) {
 QList<SourceLines::Range> SourceLines::damaged(const QString &source,QString *shield,QList<int> *tagBreaks,
                                               QList<Range> *formulas) {
   if (shield) *shield=source;
-  static const QRegularExpression syntax(R"([*_$~\x60\\<\[\]|])");
-  if (!syntax.match(source).hasMatch()) return {};
+  const auto candidate=[](QChar c) { return InlineKernel::mayDamage(c.unicode()); };
+  if (std::none_of(source.cbegin(),source.cend(),candidate)) return {};
   using Line = Unit;
   QVector<Line> lines;
   for (const auto text : QStringView(source).tokenize(u'\n')) {
@@ -827,14 +922,8 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source,QString *sh
         continue;
       }
       const auto raw = source.mid(row.first,row.end-row.first);
-      for (auto [a,z] : SourceFormat::tableCells(raw,row.columns)) {
-        SourceFormat::trimCellPadding(raw,a,z);
-        const auto field=QStringView(raw).sliced(a,z-a);
-        const bool code=CodeCell::owns(field);
-        if (code) units.append({row.first+a,row.first+z,true,false,true});
-        else for (auto [p,q]:SourceFormat::cellParagraphs(field))
-          units.append({row.first+a+p,row.first+a+q,false,false,true});
-      }
+      for (const auto part:CodeCell::fields(raw,row.columns))
+        units.append({row.first+part.first,row.first+part.stop,part.literal(),false,true});
     }
     lines.swap(units);
   }
@@ -916,13 +1005,13 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source,QString *sh
         if (tag == "style" && m.capturedView(2).isEmpty()) {
           const int start = r.first + m.capturedEnd();
           const auto close=styles.close(start);
-          bool crosses=r.table && close.capturedEnd()>r.end;
-          for (int n=i+1; n<lines.size() && lines[n].first<close.capturedEnd() && !crosses; ++n)
+          bool crosses=r.table && close.past>r.end;
+          for (int n=i+1; n<lines.size() && lines[n].first<close.past && !crosses; ++n)
             crosses=lines[n].opaque || lines[n].table || lines[n].broken;
           if (!ScopeKernel::ownsStyle(close.hasMatch(),crosses)) { r.broken=true; continue; }
-          styleEnd = close.capturedEnd();
+          styleEnd = close.past;
           r.stylesheet = true;
-          if (!closedCss(QStringView(lexical).sliced(start,close.capturedStart()-start))) {
+          if (!closedCss(QStringView(lexical).sliced(start,close.first-start))) {
             for (int n=i; n<lines.size() && lines[n].first<styleEnd; ++n)
               lines[n].broken = lines[n].end>lines[n].first;
           }
@@ -1031,8 +1120,7 @@ void SourceLines::protect(QString &source,QString *syntax) {
     if (syntax && !tagBreaks.isEmpty()) *syntax=InlineRows::shield(source);
     return;
   }
-  marker = QChar(0xe005);
-  while (source.contains(marker)) marker += QChar(0xe006);
+  marker=MarkupToken::reserve(MarkupToken::Role::Repair,source);
   QString masked;
   int copied = 0;
   for (const auto range : ranges) {
@@ -1117,9 +1205,7 @@ void read(QTextDocument *doc, QString source,
     source.truncate(match.capturedStart());
   }
   const auto styles = TableCss::extract(source);
-  QString marker = QChar(0xe003);
-  while (source.contains(marker))
-    marker += QChar(0xe004);
+  const auto marker=MarkupToken::reserve(MarkupToken::Role::Inline,source);
   // Like formula anchors, the surrogate must expose the same delimiter
   // boundaries as the opening and closing HTML tags.
   const auto rubyMarker = u':' + marker + "ruby:";
@@ -1177,7 +1263,7 @@ void read(QTextDocument *doc, QString source,
   const auto preparedMarkdown = cjkInlineBoundaries(preparedSource);
   if (progress) progress(25);
   doc->clear();
-  if (!Reader(doc).parse(preparedMarkdown.toUtf8())) {
+  if (!Reader(doc).parse(ParserBytes::encode(preparedMarkdown))) {
     doc->setPlainText(original);
     return;
   }
@@ -1277,10 +1363,7 @@ void read(QTextDocument *doc, QString source,
         c.insertText(m.spelling, c.charFormat());
         continue;
       }
-      QString text = m.body;
-      text.replace("&#10;", "\n").replace("&#124;", "|").replace("&#36;", "$")
-          .replace("&#96;", "`").replace("&#92;", "\\").replace("&lt;", "<")
-          .replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&");
+      const auto text=SourceFormat::decodeEntities(m.body);
       c.removeSelectedText();
       QTextBlockFormat bf = c.blockFormat();
       const auto at = m.language.indexOf(CodeCell::style);
@@ -1289,7 +1372,7 @@ void read(QTextDocument *doc, QString source,
       c.setBlockFormat(bf);
       QTextCharFormat cf;
       codeFace(cf);
-      if (at>=0) applyFenceCss(cf,m.language.mid(at+CodeCell::style.size()));
+      if (at>=0) applyFenceCss(cf,SourceFormat::decodeEntities(QStringView(m.language).sliced(at+CodeCell::style.size())));
       c.setBlockCharFormat(cf);
       c.insertText(text, cf);
     }

@@ -138,13 +138,13 @@ def guard_program(r,history,state,origin):
     expect(init(items[2],"runs"),"base.runs")
     expect(init(items[3],"authored"),("this.acceptsInput",))
     count=("-", (arrow("this.doc","characterCount"),), "1")
-    *args,take,previous,extra=init(items[6],"receipt")["inner"]
+    *args,take,previous,extra=init(items[7],"receipt")["inner"]
     expect(extra,"extra")
     checked(tuple(map(expr,args))==("range.recordNotification","base",count,"pos","removed","added"),
             "drive ordinary path from notification")
     returned(unique(take["inner"][-1]["inner"]),("captureUnits",("this.doc.operator QTextDocument *",),"at","count"))
     returned(unique(previous["inner"][-1]["inner"]),("this.previousInput","base","at","count"))
-    delivery=lower(expr(items[7]["inner"][0]),{
+    delivery=lower(expr(items[8]["inner"][0]),{
         "delivery":"offered",("receipt.operator bool",):"received","authored":"authored",("extra.isEmpty",):"isolated",
         ("==","delivery.destination",("&","base")):"owner",
         ("operator==",("delivery.prior.epoch.lock",),"this.inputEpoch"):"epoch",
@@ -163,9 +163,10 @@ def guard_program(r,history,state,origin):
     shared=lower(expr(unique(unique(origin["sameRoot"])["inner"])),{
         ("operator==","this.root.node","other.root.node"):"node",
         ("==","this.root.shift","other.root.shift"):"shift",
-        ("==","this.editedEnd","other.editedEnd"):"terminal"})
+        ("==","this.editedEnd","other.editedEnd"):"terminal",
+        ("operator==","this.endWriting","other.endWriting"):"note"})
     return collateral(r,items)+f"""
-Definition sameRoot (node shift terminal:bool) := {shared}.
+Definition sameRoot (node shift terminal note:bool) := {shared}.
 Definition equalSlice (old now:nat->nat->Text) a b n :=
  if Nat.eqb n 0 then true else
  let value:=now b n in
@@ -240,7 +241,7 @@ def collateral(r,items):
     expect(run["inner"][0],("&&",("<","i",("current.size",)),("operator!=",a,b)))
     expect(run["inner"][1],("++","i"))
     expect(emit,("issue",("+","at","first"),("current.sliced","first",("-","i","first"))))
-    save,_,_,extra=items[8]["inner"][1]["inner"]
+    save,_,_,extra=items[9]["inner"][1]["inner"]
     expect(save,("operator=","this.beforeInput",("fields","this.inputEpoch","runs","receipt",
             ("defaultValue","std::optional<InputBasis>"),"extra")))
     expect(extra["inner"][0],("this.inputRecorded.operator bool",))

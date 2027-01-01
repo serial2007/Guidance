@@ -176,10 +176,10 @@ Theorem dispatch_policy selecting locked temporary replacing literal :
 Proof.
   destruct selecting,locked,temporary,replacing,literal;cbn;intuition discriminate.
 Qed.
-Theorem reattach holding attached empty same showing :
-  activeSelection holding attached empty same showing=true <->
-  holding=true /\ attached=true /\ empty=true /\ same=true /\ showing=true.
-Proof. destruct holding,attached,empty,same,showing;cbn;intuition discriminate. Qed.
+Theorem reattach holding attached empty same :
+  activeSelection holding attached empty same=true <->
+  holding=true /\ attached=true /\ empty=true /\ same=true.
+Proof. destruct holding,attached,empty,same;cbn;intuition discriminate. Qed.
 Definition collapsed (a:Attention) :=
   let i:=lowerEdge (origin a) (caret a) in attention i i (attributes a).
 Record Overlay := overlay { drawn:Attention; pending:option Attention }.

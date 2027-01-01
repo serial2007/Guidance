@@ -33,21 +33,22 @@ Proof.
   - reflexivity.
   - now destruct loading.
   - now destruct loading,raw.
-  - destruct (orb _ _), (Nat.ltb i 7), (Nat.leb 4 i);reflexivity.
+  - unfold checkedRemoval. destruct (orb _ _), (Nat.ltb i 7), (Nat.leb 4 i),
+      (validGrid R C (effective complex r c selected));reflexivity.
 Qed.
 Theorem toolbar_actions complex R C r c selected :
   let call i:=press i false false true false complex R C r c selected in
   let box:=effective complex r c selected in
   call 0=AddRow r /\ call 1=AddRow (S r) /\
   call 2=AddCol c /\ call 3=AddCol (S c) /\
-  call 4=(if Nat.eqb (height box) R then ClearGrid else CutRows (top box) (height box)) /\
-  call 5=(if Nat.eqb (width box) C then ClearGrid else CutCols (left box) (width box)) /\
-  call 6=ClearGrid.
+  call 4=(if validGrid R C box then if Nat.eqb (height box) R then ClearGrid else CutRows (top box) (height box) else Keep) /\
+  call 5=(if validGrid R C box then if Nat.eqb (width box) C then ClearGrid else CutCols (left box) (width box) else Keep) /\
+  call 6=(if validGrid R C box then ClearGrid else Keep).
 Proof.
-  cbn zeta. unfold press, removePart, wholeGrid.
+  cbn zeta. unfold press, checkedRemoval, removePart, wholeGrid.
   cbn [Nat.eqb Nat.leb Nat.ltb andb orb negb].
   cbn [Nat.sub]. rewrite <-!plus_n_Sm,<-!plus_n_O.
-  destruct (Nat.eqb (height _) R), (Nat.eqb (width _) C);repeat split.
+  destruct (validGrid R C (effective complex r c selected)), (Nat.eqb (height (effective complex r c selected)) R), (Nat.eqb (width (effective complex r c selected)) C);repeat split.
 Qed.
 
 (* A caret clipped by a deletion stays in the same grid. An exhausted

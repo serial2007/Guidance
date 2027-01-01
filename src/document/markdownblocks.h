@@ -72,10 +72,11 @@ class BlockWriter final {
 
   static constexpr int separator(Kind before, Kind after, bool hardBreak, bool sameQuote, int empty) {
     if (empty) return BlockBoundary{2, 0}.lineFeeds(empty);
-    if (sameQuote && before == Kind::Item && after == Kind::Item) return 1;
+
     // A single LF only separates top-level prose. Within a list Markdown
     // would fold it into a space, including when leaving an indented block.
-    return hardBreak && before == Kind::Body && after == Kind::Body ? 1 : 2;
+    return ParagraphKernel::structural(hardBreak,before==Kind::Body,after==Kind::Body,
+                                       before==Kind::Item,after==Kind::Item,sameQuote) ? 1 : 2;
   }
   static QString quoted(int depth) {
     return QStringLiteral("> ").repeated(depth);
@@ -107,6 +108,7 @@ class BlockWriter final {
       if (count > 1)
         result += (quoted(qMin(depth, quote)) + u'\n').repeated(count-1);
     }
+    if (quote!=depth) columns.clear();
     previous = kind;
     quote = depth;
     blanks = 0;
@@ -119,12 +121,14 @@ class BlockWriter final {
     if (auto *list = b.textList()) {
       const int level = qMax(1, list->format().indent());
       columns.resize(level);
-      return text + listPrefix(b, &columns.last());
+      const int parent=level>1 ? columns.at(level-2) : 0;
+      return text + listPrefix(b, &columns.last(),parent);
     }
     const int level = b.blockFormat().indent();
-    if (level > 0 && level <= columns.size())
-      text += QString(columns.at(level-1), ' ');
-    else if (level <= 0)
+    if (level > 0 && level <= columns.size()) {
+      columns.resize(level);
+      text += QString(columns.last(), ' ');
+    } else if (level <= 0)
       columns.clear();
     return text;
   }
@@ -168,7 +172,21 @@ public:
     return needed-existing;
   }
 
-  static QString listPrefix(const QTextBlock &b, int *column = nullptr) {
+  // All consumers use the same ordinal, decimal digit encoder and
+  // punctuation, including the short path for a newly inserted sibling.
+  static QString orderedToken(const QTextBlock &b, qint64 *ordinal=nullptr) {
+    auto *list=b.textList();
+    if (!list) return {};
+    const auto f=list->format();
+    const int rank=ListMarkers::rank(list,b);
+    const auto number=qint64(ListMarkers::start(f))+rank;
+    if (ordinal) *ordinal=number;
+    if (f.style()!=QTextListFormat::ListDecimal || rank<0 || number<0)
+      return list->itemText(b);
+    const auto suffix=f.numberSuffix().isEmpty() ? QStringLiteral(".") : f.numberSuffix();
+    return f.numberPrefix()+LinkText::digits(unsigned(number))+suffix;
+  }
+  static QString listPrefix(const QTextBlock &b, int *column = nullptr, int parent = 0) {
     auto *list = b.textList();
     if (!list) return {};
     const auto f = list->format();
@@ -179,23 +197,20 @@ public:
     case QTextListFormat::ListCircle: marker += "* "; break;
     case QTextListFormat::ListSquare: marker += "+ "; break;
     default: {
-      const int rank = ListMarkers::rank(list, b);
-      const auto number = qint64(ListMarkers::start(f)) + rank;
-      if (f.style() == QTextListFormat::ListDecimal && rank >= 0)
-        marker += f.numberPrefix() + QString::number(number) +
-                  (f.numberSuffix().isEmpty() ? QStringLiteral(".") : f.numberSuffix());
-      else
-        marker += list->itemText(b);
+      qint64 number=0;
+      marker+=orderedToken(b,&number);
       marker += number < 10 ? "  " : " ";
       break;
     }
     }
     // A checkbox belongs to the item text, outside the structural indent.
-    if (column) *column = 4*tabs + int(marker.size());
+    // A large parent ordinal can extend beyond the next tab stop.
+    const int indent=qMax(4*tabs,parent);
+    if (column) *column = indent + int(marker.size());
     using Mark = QTextBlockFormat::MarkerType;
     if (b.blockFormat().marker() == Mark::Checked) marker += "[x] ";
     if (b.blockFormat().marker() == Mark::Unchecked) marker += "[ ] ";
-    return QString(tabs, '\t') + marker;
+    return (indent>4*tabs ? QString(indent,' ') : QString(tabs,'\t')) + marker;
   }
 
   void append(const QTextBlock &b, const QString &inlineText) {

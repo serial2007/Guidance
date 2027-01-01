@@ -14,6 +14,15 @@ constexpr bool later(Size a, Size z, Size pos) {
 constexpr bool authorized(bool live, bool bound, bool exclusive, bool writable, bool active) {
   return live && bound && exclusive && writable && active;
 }
+constexpr bool sameObject(Size count, bool replacement, bool formula, bool source, bool mode) {
+  return count==1ULL && replacement && formula && source && mode;
+}
+constexpr bool sameDraft(bool ticket, bool text, bool mode) {
+  return ticket && text && mode;
+}
+constexpr bool submit(bool accepted, bool blank, bool creating, bool modeChanged, bool textChanged) {
+  return accepted && !blank && (creating || modeChanged || textChanged);
+}
 constexpr bool allowNew(bool writable, bool body, bool available, bool protectedBlock,
                         bool inlineCode, bool complex) {
   return writable && body && available && !protectedBlock && !inlineCode && !complex;

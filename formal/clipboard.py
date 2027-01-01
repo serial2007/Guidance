@@ -49,10 +49,9 @@ def source_capture():
             expr(append) == ("operator+=", "result", ("captureUnits", "doc", "start", ("-", "end", "start"))),
             "source must bypass character formats")
     condition, append = separator["inner"]
-    checked(expr(condition) == "slice.separator" and strip(append)["kind"] == "CXXOperatorCallExpr"
-            and expr(strip(append)["inner"][1]) == "result" and
-            unique(t for t in walk(append) if t["kind"] == "CharacterLiteral")["value"] == 10,
-            "selected paragraph separator")
+    checked(expr(condition)=="slice.separator" and
+            expr(append)==("operator+=","result",("if",("selection.columnBreak","b"),"9","10")),
+            "cell and paragraph separators")
 
 
 def check_pictures(steps,media):
@@ -125,7 +124,7 @@ def verify_target():
     checked(args == {"editor":"view", "original":("view.document",),
                      "anchor":((("view.textCursor",), "anchor"),),
                      "position":((("view.textCursor",), "position"),),
-                     "visible":("view.isVisible",), "unchanged":("!", ("view.isReadOnly",))},
+                     "visible":("view.isVisible",), "unchanged":("!", ("view.isReadOnly",)), "delivery":"drop"},
             "capture both directed endpoints before external reads")
     _, sender, signal, context, callback = unique(ctor["inner"][-1]["inner"])["inner"]
     expect(sender, "this.original")
@@ -152,7 +151,7 @@ def verify_entries(body, raw):
         from frames import early, expect, init, returned
     for method in (body["pasteMime"],raw["insertSource"]):
         target, prepared, guard = method[:3]
-        expect(init(target,"target"),"this")
+        checked(list(map(expr,init(target,"target")["inner"]))==["this","drop"],"drop and paste share the current target")
         expect(init(prepared,"prepared"),("defaultValue","QMimeData"))
         checked(early(guard,None)==("!",("preparePaste","this","mime","prepared","target")),
                 "preparation must finish before any mutation")
@@ -160,8 +159,9 @@ def verify_entries(body, raw):
     expect(snapshot, ("=","mime",("&","prepared")))
     expect(init(destination,"destination"),("this.textCursor",))
     expect(call, ("this.insertClipboard","target","mime","mode","origin"))
-    gate, capture, intent, replacement, branch, edit, _, begin, insert, _, _, _, end, _, _ = body["commitPaste"]
+    gate, committing, capture, intent, replacement, branch, edit, _, begin, insert, _, _, _, end, _, _ = body["commitPaste"]
     checked(early(gate,None)==("!",("grant.current",)), "body grant")
+    expect(committing,("grant.committing",))
     expect(init(capture,"destination"),("this.textCursor",))
     expect(init(intent,"intent"), ("this.inputRange.bind","destination",("!","this.automaticReading")))
     expect(init(replacement,"replacement"), ("this.history.expectReplacement","destination"))
@@ -174,7 +174,7 @@ def verify_entries(body, raw):
     expect(check[-2], ("loop.exec","ExcludeUserInputEvents"))
     checked(early(check[-1],False)==("||",("!",("self.operator bool",)),("!",("target.current",))),
             "remote image completion must reacquire its original destination")
-    plain, md, code, gate, empty, convert, fallback, guard, receipt, put = raw["insertSource"][3:]
+    plain, md, code, gate, empty, convert, fallback, guard, committing, receipt, put = raw["insertSource"][3:]
     expect(init(plain,"plain"),("prepared.text",))
     expect(init(md,"markdown"), ("markdown",("&","prepared")))
     expect(init(code,"literal"), ("this.codeBlock",((("this.textCursor",),"block"),)))
@@ -197,6 +197,7 @@ def verify_entries(body, raw):
     expect(assign, ("operator=","text",("if",("preferSource",*inputs),"markdown","plain")))
     checked(early(guard,None)==("||",("!",("target.current",)),("!",("hasContent",("text.size",)))),
             "final source gate")
+    expect(committing,("target.committing",))
     expect(init(receipt,"intent"),("this.inputRange.bind",("this.textCursor",),"default"))
     expect(put, ("this.insertPlainText",("normalized","text")))
     for f in (raw["cutSource"],body["cut"]):
@@ -213,9 +214,9 @@ def verify_input():
         from ime import wiring
     verify_target()
     body = methods("editor/writingpage.h","WritingPage",
-                   {"insertClipboard":4,"htmlVisibleText":2,"pasteMime":3,"cut":0,"preparePastedImages":4,"commitPaste":2,"inputMethodEvent":1})
+                   {"insertClipboard":4,"htmlVisibleText":2,"pasteMime":4,"cut":0,"preparePastedImages":4,"commitPaste":2,"inputMethodEvent":1})
     raw = methods("editor/markdownsourceedit.h","MarkdownSourceEdit",
-                  {"insertSource":2,"cutSource":0,"inputMethodEvent":1})
+                  {"insertSource":3,"cutSource":0,"inputMethodEvent":1})
     verify_entries(body,raw)
     wiring(body["inputMethodEvent"],raw["inputMethodEvent"])
     return web_choice(body)
@@ -237,26 +238,26 @@ def web_choice(body):
            ("=",("*","grid"),("!",((("tables",("&","parsed")),"isEmpty"),))))
     s=body["insertClipboard"]
     checked(early(s[0],None)==("!",("grant.current",)), "before MIME reads")
-    expect(init(s[12],"webGrid"),False)
+    expect(init(s[15],"webGrid"),False)
     leaves={((("this.htmlVisibleText","html",("&","webGrid")),"isEmpty"),):"emptyView",
-            "webGrid":"grid",("this.htmlHasStructuredContent","html"):"otherStructure",
+            "webGrid":"grid",("math.hasSources",):"carrier",("this.htmlHasStructuredContent","html"):"otherStructure",
             "imageOnly":"onlyImage","markdownDefault":"defaultMD","structured":"complex",
             ("plain.isEmpty",):"plainEmpty",("html.isEmpty",):"htmlEmpty",
             ("==","mode","Markdown"):"md",("==","mode","Rich"):"rich",
             "formulaSource":"formula","htmlFallback":"fallback","htmlImage":"image",
             ("this.looksLikeMarkdown","plain"):"looks"}
-    image=lower(expr(init(s[13],"imageOnly")),leaves)
-    structure=lower(expr(init(s[15],"structured")),leaves)
-    text=lower(expr(s[22]["inner"][0]),leaves)
-    expect(init(s[23],"htmlFallback"),("externalMarkup",("==","mode","Markdown"),
+    image=lower(expr(init(s[16],"imageOnly")),leaves)
+    structure=lower(expr(init(s[18],"structured")),leaves)
+    text=lower(expr(s[25]["inner"][0]),leaves)
+    expect(init(s[26],"htmlFallback"),("externalMarkup",("==","mode","Markdown"),
                                        ("plain.isEmpty",),"imageOnly","webGrid"))
-    gate,branch=s[24]["inner"]
+    gate,branch=s[27]["inner"]
     markup=lower(expr(gate),leaves)
     inline=lower(expr(branch["inner"][0]["inner"][0]),leaves)
     return f"""Require Import PasteProgram.
 Inductive WebChoice := WebText | WebFragment | WebContinue.
 Definition webChoice (md rich defaultMD plainEmpty htmlEmpty emptyView grid
-                      otherStructure image formula looks:bool) :=
+                      otherStructure image formula looks carrier:bool) :=
  let onlyImage:={image} in
  let complex:={structure} in
  if {text} then WebText else

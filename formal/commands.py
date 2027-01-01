@@ -191,8 +191,8 @@ def paragraph(m):
     expect(init(start,"range"), "first")
     expect(stop, ("range.setPosition",("-",("+",("last.position",),("last.length",)),"1"),"KeepAnchor"))
     returned(result, "range")
-    for name, index, change in (("blockStyle",7,("this.changeBlockStyle","c","code","lang","input")),
-                                ("heading",3,("this.changeHeading","c","level"))):
+    for name, index, change in (("blockStyle",10,("this.changeBlockStyle","c","code","lang","input")),
+                                ("heading",6,("this.changeHeading","c","level"))):
         issue, begin, mutate, end = m[name][index:index+4]
         expect(init(issue,"intent"), ("this.page.inputRange.bind", ("paragraphRange","c"),"default"))
         expect(begin, ("c.beginEditBlock",))
@@ -272,8 +272,8 @@ Definition acceptSuffix (negative hasLeft:bool) a z prior size := negb {refused}
 def blank_command(m):
     # Check both call paths, the original value passed through the Qt
     # edit block, the two guards and the exact range of the commit.
-    expect(m["blockStyle"][11],("this.finishBlockStyle","c","code","insertion"))
-    dispatch=m["typeBlockPrefix"][17]["inner"][2]["inner"]
+    expect(m["blockStyle"][15],("this.finishBlockStyle","c","code","insertion"))
+    dispatch=m["typeBlockPrefix"][19]["inner"][2]["inner"]
     assign,target,call=strip(dispatch[2]["inner"][2])["inner"]
     expect(assign,"operator=")
     expect(target,"insertion")
@@ -548,7 +548,8 @@ def fence_scope(m):
     stop = (arrow("z","raw"),"last")
     before = ("this.markdown.mid",read("a"),("-","from",read("a")))
     after = ("this.markdown.mid","to",("-",stop,"to"))
-    expect(init(p[8],"target"),"this.page")
+    checked([expr(arg) for arg in init(p[8],"target")["inner"]]==["this.page","default"],
+            "capture current page without an external drop receipt")
     expect(p[9], ("this.flushContent",False))
     for guard in (p[10],p[25]):
         checked(early(guard,True)==("||",("!",("target.current",)),("this.inSource",)),

@@ -77,7 +77,7 @@ protected:
   }
   void mousePressEvent(QMouseEvent *event) override {
     restartTextSelection(this, event);
-    QPlainTextEdit::mousePressEvent(event);
+    ViewportControl::mousePressEvent(event);
   }
   void paintEvent(QPaintEvent *event) override {
     const auto frame = surface.prepare();
@@ -174,11 +174,13 @@ class FormulaPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overlay:
     QPointer<QTextDocument> document;
     std::optional<DraftKernel::Interval> range;
     int size;
-    const bool reversed, inserting;
+    const bool reversed, inserting, originalMode;
+    const QString originalSource;
     bool publishing = false;
-    Draft(const QTextCursor &c, bool create)
+    Draft(const QTextCursor &c, bool create, bool display, const QString &text)
         : document(c.document()), range(DraftKernel::Interval{c.selectionStart(),c.selectionEnd()}),
-          size(document->characterCount()-1), reversed(c.anchor()>c.position()), inserting(create) {}
+          size(document->characterCount()-1), reversed(c.anchor()>c.position()), inserting(create),
+          originalMode(display), originalSource(text) {}
   };
   std::shared_ptr<Draft> active;
   QPushButton *done = nullptr;
@@ -239,6 +241,22 @@ public:
     // the document revision. The new range is for view restoration only.
     if (originalRevision != page->document()->revision()) originalY = -1;
     return QScopedValueRollback<bool>(active->publishing,true);
+  }
+  // charFormat() at the focus of a reversed selection may refer to
+  // the preceding character. Read the one selected unit from its end.
+  static QTextCharFormat selectedFormula(QTextCursor c) {
+    if (c.isNull() || c.selectionEnd()-c.selectionStart()!=1 ||
+        c.document()->characterAt(c.selectionStart())!=QChar::ObjectReplacementCharacter) return {};
+    c.setPosition(c.selectionEnd());
+    return c.charFormat();
+  }
+  bool ownsFormula(const QTextCursor &c) const {
+    if (!active || c.isNull() || c.document()!=active->document) return false;
+    const auto f=selectedFormula(c);
+    return DraftKernel::sameObject(c.selectionEnd()-c.selectionStart(),
+        c.document()->characterAt(c.selectionStart())==QChar::ObjectReplacementCharacter,
+        FormulaMeta::isFormula(f),f.stringProperty(FormulaMeta::Source)==active->originalSource,
+        f.boolProperty(FormulaMeta::Display)==active->originalMode);
   }
   QTextCursor target() const {
     if (!active || !active->range || !active->document || active->document!=page->document() ||
@@ -491,12 +509,12 @@ public:
   }
   void open(const QTextCursor &cursor, bool create, bool display, const QString &text,
             bool select, bool fromRight, bool typed=false) {
-    active = std::make_shared<Draft>(cursor,create);
+    active = std::make_shared<Draft>(cursor,create,display,text);
     const auto target = cursor;
     // Re-entering a just-committed formula must leave its original pixels
     // and the draft anchor unchanged until this edit closes.
     if (!create) {
-      const auto tex = FormulaMeta::typeset(cursor.charFormat());
+      const auto tex = FormulaMeta::typeset(selectedFormula(cursor));
       if (Formula::pending(cursor.document(), tex, display))
         cursor.document()->setProperty("guidanceFormulaDraft", Formula::renderKey(tex, display));
     }

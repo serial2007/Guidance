@@ -134,19 +134,28 @@ def editor(m):
     checked(early(body[2], False) == ("||", ("!", ("ticket.operator bool",)),
             ("this.formulaPanel.publishing",)), "no recursive publication")
     expect(init(body[5], "create"), ("this.formulaPanel.inserting",))
-    exists, read, allowed = init(body[7], "current")["inner"][-1]["inner"]
+    exists, read, allowed = init(body[8], "current")["inner"][-1]["inner"]
     checked(early(exists, False) == ("!", ("self.operator bool",)), "window lifetime")
     expect(read, ("operator=", "c", ("this.formulaPanel.target",)))
-    returned(allowed, ("authorized", ("operator==", "ticket", ("this.formulaPanel.ticket",)),
-            ("&&", ("!", ("c.isNull",)), ("||", "create", ("&&", ("c.hasSelection",),
-            ("isFormula", ("c.charFormat",))))), ("!", ("this.formulaPanel.publishing",)),
+    same=("sameDraft",("operator==","ticket",("this.formulaPanel.ticket",)),
+          ("operator==","draft",("captureUnits",("this.formulaPanel.input.document",),"default")),
+          ("==","display",("operator()","this.formulaPanel.input.display")))
+    returned(allowed, ("authorized",same,("&&",("!",("c.isNull",)),
+            ("||","create",("this.formulaPanel.ownsFormula","c"))), ("!", ("this.formulaPanel.publishing",)),
             ("!", ("this.page.isReadOnly",)), ("!", ("this.inSource",))))
     expired = ("!", ("operator()", "current"))
-    expect(body[8]["inner"][0], expired)
-    expect(init(body[9], "draft"), ("captureUnits", ("this.formulaPanel.input.document",), "default"))
+    expect(body[9]["inner"][0], expired)
+    expect(init(body[7], "draft"), ("captureUnits", ("this.formulaPanel.input.document",), "default"))
     checked(early(body[10], False) == ("&&", "paired", ("||", ("!", "display"),
             ("!", ("draft.endsWith", "36", "default")))), "only consume a closing delimiter")
-    expect(init(body[11], "src"), ((("if", "paired", ("draft.chopped", "1"), "draft"), "trimmed"),))
+    expect(init(body[11],"src"),("if","paired",("draft.chopped","1"),"draft"))
+    expect(init(body[12],"old"),("if","create",("if",("c.hasSelection",),("c.charFormat",),
+          ("textInputFormat","this.page")),("selectedFormula","c")))
+    expect(init(body[15],"changed"),("submit","accept",((("src.trimmed",),"isEmpty"),),"create",
+          ("!=","display","wasDisplay"),("operator!=","src",("old.stringProperty","Source"))))
+    prep=body[17]["inner"][1]["inner"]
+    expect(prep[6],("operator=","next",("makeFormat","tex","display","size","zoom","doc","default")))
+    expect(prep[7],("retainSource","next","src","tex"))
     checked(early(body[18], False) == expired, "authorization after preparing the glyph")
     expect(init(body[19], "publishing"), ("this.formulaPanel.reserve",))
     gate, write = body[20]["inner"]
@@ -154,6 +163,22 @@ def editor(m):
     steps = write["inner"]
     expect(init(steps[1],"intent"), ("this.page.inputRange.bind","c","default"))
     expect(steps[3], ("c.beginEditBlock",))
+    condition,create,change=steps[4]["inner"]
+    expect(condition,("||","create",("&&","display",("!","wasDisplay"))))
+    remove,plain,layout,lo,image,hi,stop=create["inner"]
+    expect(remove["inner"][0],("c.hasSelection",))
+    expect(remove["inner"][1],("c.removeSelectedText",))
+    expect(layout["inner"][0],"display")
+    _,before,after,*_=layout["inner"][1]["inner"]
+    expect(before["inner"][0],("!",("c.atBlockStart",)))
+    expect(before["inner"][1],("c.insertBlock","plain",("rect",)))
+    expect(after["inner"][0],("!",("c.atBlockEnd",)))
+    expect(after["inner"][1]["inner"][0],("c.insertBlock","f",("rect",)))
+    expect(after["inner"][1]["inner"][1],("c.movePosition","PreviousBlock","default","default"))
+    expect(image,("c.insertImage","next"))
+    expect(stop["inner"][0],("&&","display",("!",((((("c.block",),"next"),),"isValid"),))))
+    expect(stop["inner"][1]["inner"][0],("c.insertBlock","plain",("proseFont","input",("c.block",))))
+    expect(change["inner"][0],("c.setCharFormat","next"))
     expect(steps[-4], ("c.endEditBlock",))
     expect(body[22], ("this.formulaPanel.dismiss", "c"))
 
@@ -161,7 +186,33 @@ def editor(m):
 def extract_draft():
     source = "editor/formulapanel.h"
     submission(methods(source, "FormulaSourceEdit", {"closeDelimiter":0}))
-    observe(methods(source, "FormulaPanel", {"observe":4, "target":0, "setLocked":1}))
+    m=methods(source,"FormulaPanel",dict(observe=4,target=0,setLocked=1,open=7,selectedFormula=1,ownsFormula=1))
+    observe(m)
+    expect(m["open"][0],("operator=","this.active",("make_shared","cursor","create","display","text")))
+    guard,read,ret=m["selectedFormula"]
+    count=("-",("c.selectionEnd",),("c.selectionStart",))
+    char=((("c.document",),"characterAt"),("c.selectionStart",))
+    checked(early(guard,("defaultValue","QTextCharFormat"))==("||",("||",("c.isNull",),("!=",count,"1")),
+          ("operator!=",char,"ObjectReplacementCharacter")),"one selected object")
+    expect(read,("c.setPosition",("c.selectionEnd",),"default"))
+    returned(ret,("c.charFormat",))
+    gate,format_,ret=m["ownsFormula"]
+    checked(early(gate,False)==("||",("||",("!",("this.active.operator bool",)),("c.isNull",)),
+        ("operator!=",("c.document",),arrow("this.active","document"))),"same document")
+    expect(init(format_,"f"),("selectedFormula","c"))
+    returned(ret,("sameObject",count,("operator==",char,"ObjectReplacementCharacter"),("isFormula","f"),
+        ("operator==",("f.stringProperty","Source"),arrow("this.active","originalSource")),
+        ("==",("f.boolProperty","Display"),arrow("this.active","originalMode"))))
+    if __package__:
+        from .viewport import editor_declaration
+    else:
+        from viewport import editor_declaration
+    keep=editor_declaration("../document/formula.h","Formula::retainSource","FunctionDecl","retainSource",
+                           definition=True)["inner"][-1]["inner"]
+    checked(early(keep[0],None)==("!",("format.isImageFormat",)),"logical object")
+    expect(keep[1]["inner"][0],("operator!=","source","tex"))
+    expect(keep[1]["inner"][1],("format.setProperty","Expanded","tex"))
+    expect(keep[2],("format.setProperty","Source","source"))
     return move(methods("document/draftinterval.h", "DraftKernel::Interval", {"follow":3}))+"""
 From Corelib Require Import Lists.ListDef.
 Require Import EditRender.
@@ -177,4 +228,12 @@ Fixpoint draftDepth rows initial :=
 Definition closes rows opener locked selected atEnd paired tail escaped :=
  andb (closeDraft opener locked selected atEnd paired tail escaped)
       (Nat.eqb (draftDepth rows 0) 0).
+Definition freshDraft ticket sameText sameMode creation ok count glyph formula source style unlocked writable body :=
+ authorized (sameDraft ticket sameText sameMode)
+ (andb ok (orb creation (sameObject count glyph formula source style))) unlocked writable body.
+Definition objectBody create display was atStart atEnd more :=
+ if orb create (andb display (negb was)) then
+ (if andb display (negb atStart) then [10] else []) ++ 65532::
+ (if andb display (orb (negb atEnd) (negb more)) then [10] else [])
+ else [65532].
 """

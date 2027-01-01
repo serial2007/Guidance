@@ -123,8 +123,8 @@ Theorem writer_occurrence m s tail pre (outer:Text) :
  complete (shift (length outer) (object (length pre) (length pre+length raw)))
    ((outer++pre)++raw++tail) (outer++pre) raw tail.
 Proof.
- pose proof (writer_domain m false false s) as H.
- unfold formulaText,spell. destruct (choice _ _ _ _) as [d p].
+ pose proof (writer_domain m false (collisions false false s) s) as H.
+ unfold formulaText,authored,spell. destruct (choice _ _ _ _) as [d p].
  destruct H as [B [U D]]. split.
  - now apply reparse.
  - apply translate_and_replace. now destruct d,m.

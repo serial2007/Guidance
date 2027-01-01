@@ -30,8 +30,8 @@ Lemma quoted_tag mode s : safeWire mode s ->
 Proof.
  induction s as [|c s IH];intros H t n E.
  - change (bump 1 (findUnquoted 62 0 t)=Some (S n)). now rewrite E.
- - destruct H as [[Q [_ [B _]]] T].
-   cbn [app findUnquoted]. rewrite B,Q. rewrite (IH T t _ E). reflexivity.
+ - destruct H as [[Q [_ [_ [B _]]]] T].
+   cbn [app findUnquoted]. unfold LF. rewrite B,Q. rewrite (IH T t _ E). reflexivity.
 Qed.
 Lemma before_key name rest :
  dropWhile isKey (name++rest)=rest -> prefixWhile isKey (name++rest)=name.

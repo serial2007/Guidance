@@ -203,3 +203,45 @@ Proof.
 Qed.
 Print Assumptions exposed_deletion.
 Print Assumptions no_invented_seam.
+
+(* Both queries now use absolute positions in the very same map. No
+   second scan starting with an empty list/fence context is involved. *)
+Lemma edge_witness ts : forall base opener at_,
+ atEdge opener at_ (spans base ts)=true ->
+ exists pre raw text post,ts=pre++tokenAt raw (CodeRun text)::post /\
+ at_=(if opener then base+extent pre else base+extent pre+length raw).
+Proof.
+ induction ts as [|[raw op] t IH];intros base opener pos H;[discriminate|].
+ assert (T:atEdge opener pos (spans (base+length raw) t)=true ->
+  exists l w s r,tokenAt raw op::t=l++tokenAt w (CodeRun s)::r /\
+   pos=(if opener then base+extent l else base+extent l+length w)).
+ { intro A. destruct (IH _ _ _ A) as [l [w [s [r [E K]]]]].
+   exists (tokenAt raw op::l),w,s,r. split;[cbn [app];now f_equal|].
+   unfold extent in *. cbn [flat_map slice]. now rewrite length_app,StringEditor.assoc. }
+ cbn [spans instruction slice] in H. destruct op;try now apply T.
+ cbn [atEdge] in H. destruct (Nat.eqb _ _) eqn:E;[|now apply T].
+ apply eqb_true in E. exists [],raw,literal,t. split;[reflexivity|].
+ unfold extent. cbn. rewrite <-plus_n_O. now destruct opener.
+Qed.
+Definition located_code refs raw pos opener:=
+ exists pre w s post,
+ tokens refs raw=pre++tokenAt w (CodeRun s)::post /\
+ pos=(if opener:bool then extent pre else extent pre+length w) /\
+ DelimiterCuts.complete (LocationLoop.object (extent pre) (extent pre+length w))
+  raw (flat_map slice pre) w (flat_map slice post).
+Theorem same_index refs raw a z verbatim :
+ let seen:=spans 0 (tokens refs raw) in
+ let inserted:=emptyWrite verbatim a z (firstn a raw) (skipn z raw) a z seen seen in
+ inserted<>[] ->
+ a<z /\ located_code refs raw a false /\ located_code refs raw z true.
+Proof.
+ intros seen inserted N. unfold inserted,emptyWrite in N.
+ destruct verbatim;[contradiction|]. destruct (andb _ _) eqn:E;[|contradiction].
+ apply Damage.andb_iff in E as [L R]. apply Damage.andb_iff in L as [A _].
+ apply Damage.andb_iff in R as [P Q]. split;[apply Balance.le_bool,A|].
+ split;[destruct (@edge_witness _ _ _ _ P) as [l [x [s [t [H K]]]]]
+       |destruct (@edge_witness _ _ _ _ Q) as [l [x [s [t [H K]]]]]];
+    exists l,x,s,t;split;[exact H|split;[exact K|]|exact H|split;[exact K|]];
+    exact (@DelimiterCuts.every_token refs raw l (tokenAt x (CodeRun s)) t [] H).
+Qed.
+Print Assumptions same_index.

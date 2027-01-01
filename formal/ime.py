@@ -6,10 +6,10 @@ counterpart. Negative offsets are ordinary displacements, including INT_MIN.
 """
 if __package__:
     from .frames import methods, init, expect, early, returned, arrow
-    from .viewport import editor_declaration, expr, unique, checked, strip, ROOT
+    from .viewport import editor_declaration, expr, unique, checked, strip, ROOT, walk
 else:
     from frames import methods, init, expect, early, returned, arrow
-    from viewport import editor_declaration, expr, unique, checked, strip, ROOT
+    from viewport import editor_declaration, expr, unique, checked, strip, ROOT, walk
 
 
 def observe_plan():
@@ -114,7 +114,7 @@ def receipt():
     expect(cond, ("plan.separate",))
     expect(apply, ("operator=",arrow("this.active","split"),"plan"))
     none = ("defaultValue","std::optional<TextDiff::Change>")
-    gate,probe,draft,issue,observe,action,publish,advance,done=m["recordNotification"]
+    gate,probe,draft,issue,observe,action,splitReceipt,publish,advance,done=m["recordNotification"]
     checked(early(gate,none)==("!",("editableExtent",("origins.runs.covered",),"after","pos","removed","added")),
             "native marker clipping")
     expect(init(probe,"probe"),("*","this"))
@@ -137,6 +137,18 @@ def receipt():
     clear,exit_=retained["inner"][1]["inner"]
     expect(clear,("extra.clear",))
     returned(exit_,none)
+    consumed,sequence=splitReceipt["inner"]
+    flag=lambda n:((arrow(n,"split"),"operator bool"),)
+    expect(consumed,("&&",("&&",("&&",("this.active.operator bool",),flag("this.active")),
+                         ("probe.active.operator bool",)),("!",flag("probe.active"))))
+    owner,rest,written,seam,second,first=sequence["inner"]
+    expect(init(owner,"plan"),("operator*",arrow("this.active","split")))
+    a,d,t,k=((f"plan.{n}",) for n in ("start","deleted","target","erased"))
+    expect(init(rest,"kept"),("operator-",("operator-","receipt.removed",d),k))
+    expect(init(written,"written"),("operator-","receipt.added","kept"))
+    expect(init(seam,"seam"),("if",("<",a,t),a,("+",("-",a,k),"written")))
+    expect(second,("extra.prepend",("fields",t,k,t,"written")))
+    expect(first,("=","receipt",("construct","TextDiff::Change",("fields",a,d,"seam","0"))))
     expect(publish,("operator=","origins.runs",("move","draft.runs")))
     expect(advance,("operator=","this.active","probe.active"))
     returned(done,"receipt")
@@ -174,7 +186,15 @@ def extract_ime():
     receipt()
     composition()
     delivery()
-    return observe_plan()
+    return observe_plan()+"""
+Definition consumedSplit (active hadSplit remaining stillSplit:bool) :=
+ andb (andb (andb active hadSplit) remaining) (negb stillSplit).
+Definition splitReceipt p removed added :=
+ let retained:=removed-deleted p-erased p in
+ let written:=added-retained in
+ let seam:=if Nat.ltb (start p) (target p) then start p else start p-erased p+written in
+ ((start p,deleted p,seam,0),(target p,erased p,target p,written)).
+"""
 
 def trigger(editor):
     typed = editor["typeDelimiter"][3]["inner"][0]
@@ -289,25 +309,36 @@ def wiring(body, source):
 
 
 def composition():
-    m = methods("editor/inputmethod.h","EditorInput::Composition",{"logical":1,"advance":3,"active":1})
-    area = ((((("cursor.block",),"layout"),),"preeditAreaText"),)
+    m = methods("editor/inputmethod.h","EditorInput::Composition",{"logical":1,"advance":3,"active":1,"capture":1,"clear":0})
     returned(unique(m["active"]),("&&",("&&",("!",("this.held.isNull",)),("!",("cursor.isNull",))),
              ("activeSelection",("this.held.hasSelection",),
               ("==",("this.held.document",),("cursor.document",)),("!",("cursor.hasSelection",)),
-              ("==",("cursor.position",),("this.held.selectionStart",)),("!",((area,"isEmpty"),)))))
+              ("==",("cursor.position",),("this.held.selectionStart",)))))
+    save,bind=m["capture"]
+    expect(save,("operator=","this.held","cursor"))
+    from_members=[x.get("name") for x in walk(bind) if x.get("kind")=="MemberExpr"]
+    checked("mutation" in from_members and "observer" in from_members,"bound notification lifetime")
+    retire=unique(x for x in walk(bind) if x.get("kind")=="LambdaExpr")
+    body=unique(retire["inner"][-1]["inner"])
+    expect(body["inner"][0],("expireComposition","removed","added"))
+    expect(body["inner"][1],("this.clear",))
+    disconnect,reset,empty=m["clear"]
+    expect(disconnect,("disconnect","this.mutation"))
+    expect(empty,("operator=","this.held",("defaultValue","QTextCursor")))
     returned(unique(m["logical"]),("if",("this.active","cursor"),"this.held","cursor"))
     stale, release, start, skip=m["advance"]
     checked(tuple(map(expr,stale["inner"]))==(("!",("this.active","cursor")),("this.clear",)),
             "retire detached selection")
     test, execute=release["inner"]
     expect(test,("restoreSelection",("!",("this.held.isNull",)),"writing","preview"))
-    transfer, result=execute["inner"]
-    expect(transfer,("operator=","cursor",("exchange","this.held",("defaultValue","QTextCursor"))))
+    transfer, clear, result=execute["inner"]
+    expect(transfer,("operator=","cursor","this.held"))
+    expect(clear,("this.clear",))
     returned(result,("if","writing","Commit","Cancel"))
     test, execute=start["inner"]
     expect(test,("suspendSelection",("cursor.hasSelection",),"writing","preview"))
     hold, collapse, result=execute["inner"]
-    expect(hold,("operator=","this.held","cursor"))
+    expect(hold,("this.capture","cursor"))
     expect(collapse,("cursor.setPosition",("cursor.selectionStart",),"default"))
     returned(result,"Start")
     returned(skip,"Pass")

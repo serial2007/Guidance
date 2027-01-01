@@ -83,18 +83,16 @@ Proof.
  apply le_bool in A. cbn [entityName]. rewrite K. cbn beta iota. now rewrite A.
 Qed.
 
-Theorem quoted_atom c title metadata : quoteAttribute c title metadata=true ->
+Theorem decimal_atom c : 0<c -> c<limit 5 -> scalar c=[c] ->
  exists ds, printDigits 5 c []=Some ds /\ digits ds /\
  forall rest, entity (35::ds++59::rest)=Some (S (length ds)+2,[c]).
 Proof.
- intro H. destruct (quote_range _ _ _ H) as [P U].
- assert (L:c<limit 5).
- { eapply trans;[apply le_n_S;exact U|apply le_bool;reflexivity]. }
+ intros P L Scalar.
  destruct (print_correct 5 c [] P L) as [ds [E [D [_ [M _]]]]].
  rewrite ScopeBoundaries.append_nil in E. exists ds. split;[exact E|].
  split;[exact D|]. intro rest.
  assert (N:numeric 10 0 ds=[c]).
- { rewrite (digits_numeric 5 c [] ds P E). exact (fits_scalar _ P U). }
+ { rewrite (digits_numeric 5 c [] ds P E). exact Scalar. }
  assert (F:findText [59] (firstn (NativeEntities.referenceLimit-1) (35::ds++59::rest))=
            Some (S (length ds))).
  { assert (K:length ds<32) by (eapply trans;[apply le_n_S;exact M|apply le_bool;reflexivity]).
@@ -103,5 +101,13 @@ Proof.
    now rewrite A. }
  unfold entity. rewrite F. cbn [firstn]. rewrite keep_prefix,decimal_name,N;try assumption.
  destruct c;[inversion P|reflexivity].
+Qed.
+Theorem quoted_atom c title metadata : quoteAttribute c title metadata=true ->
+ exists ds, printDigits 5 c []=Some ds /\ digits ds /\
+ forall rest, entity (35::ds++59::rest)=Some (S (length ds)+2,[c]).
+Proof.
+ intro H. destruct (quote_range _ _ _ H) as [P U].
+ apply decimal_atom;[exact P| |exact (fits_scalar _ P U)].
+ eapply trans;[apply le_n_S;exact U|apply le_bool;reflexivity].
 Qed.
 Print Assumptions quoted_atom.

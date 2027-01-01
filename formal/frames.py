@@ -42,8 +42,8 @@ def methods(source, namespace, wanted):
                           and not any(c.get("kind") == "TemplateArgument" for c in n.get("inner", ())))
         if node["kind"] not in ("CXXMethodDecl", "CXXConstructorDecl"):
             continue
-        args = [x for x in node["inner"] if x["kind"] == "ParmVarDecl"]
-        for part in node["inner"]:
+        args = [x for x in node.get("inner", ()) if x["kind"] == "ParmVarDecl"]
+        for part in node.get("inner", ()):
             if part["kind"] == "CompoundStmt" and len(args) == wanted[name]:
                 checked(name not in result, name)
                 result[name] = part["inner"]

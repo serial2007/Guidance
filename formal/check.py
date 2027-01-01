@@ -30,8 +30,9 @@ if __package__:
     from .scopes import extract_scopes
     from .fencedinput import extract_fence_writer
     from .syntaxsource import extract_entities, extract_vocabulary
-    from .mathscope import extract_math_scope
-    from .location import extract_payload, extract_location, extract_writer
+    from .mathscope import extract_math_scope, extract_receipts
+    from .gridscan import extract_grid_scan
+    from .location import extract_payload, extract_location, extract_writer, extract_continuation
     from .ownerpath import extract_owner_path
     from .recoverypath import extract_recovery_path
     from .structural import extract_structural
@@ -41,7 +42,14 @@ if __package__:
     from .linkwire import extract_attributes
     from .imagelabel import extract_labels
     from .containerscope import extract_container_scope
-    from .inlinescope import extract_inline_scope
+    from .inlinescope import extract_inline_scope, extract_target
+    from .reloadmapping import extract_reload_mapping
+    from .imagebase import extract_image_base
+    from .markuptoken import extract_token
+    from .inlineboundaries import extract_boundaries
+    from .semantics import extract_semantics
+    from .cellshield import extract_cell_shield
+    from .cellcuts import extract_cell_cuts
     from .gridcommand import extract_grid_command
     from .fields import extract_field
     from .tableframe import extract_table_frame
@@ -54,7 +62,7 @@ if __package__:
     from .refhistory import extract_ref_history
     from .refprojection import extract_ref_projection
     from .refcandidates import extract_candidates
-    from .references import extract_references
+    from .references import extract_references, extract_search
     from .cellparagraph import extract_paragraphs
     from .tableappend import extract_append
     from .blockexit import extract_exit
@@ -91,6 +99,27 @@ if __package__:
     from .fragment import extract_fragment
     from .tablehistory import extract_table_history
     from .horizontal import extract_rule
+    from .ruleowner import extract_rule_owner
+    from .fastpath import extract_fast
+    from .selectiontrack import extract_selection_track
+    from .escape import extract_escape
+    from .dropinput import extract_drop
+    from .webmarkup import extract_web
+    from .columns import extract_columns
+    from .switchmapping import extract_switch_mapping
+    from .originpage import extract_pages
+    from .originupdate import extract_update
+    from .paragraph import extract_paragraph
+    from .webformula import extract_web_formula
+    from .ruby import extract_readings
+    from .nesting import extract_nesting
+    from .rotation import extract_rotation
+    from .objectruns import extract_object_runs
+    from .publictext import extract_public
+    from .codegroup import extract_code_group
+    from .callbacks import extract_callbacks
+    from .htmlmask import extract_mask
+    from .parserbytes import extract_parser_bytes
     from .framebreak import extract_frame_break
 else:
     from publication import extract_publication, extract_clock
@@ -109,8 +138,9 @@ else:
     from scopes import extract_scopes
     from fencedinput import extract_fence_writer
     from syntaxsource import extract_entities, extract_vocabulary
-    from mathscope import extract_math_scope
-    from location import extract_payload, extract_location, extract_writer
+    from mathscope import extract_math_scope, extract_receipts
+    from gridscan import extract_grid_scan
+    from location import extract_payload, extract_location, extract_writer, extract_continuation
     from ownerpath import extract_owner_path
     from recoverypath import extract_recovery_path
     from structural import extract_structural
@@ -120,7 +150,14 @@ else:
     from linkwire import extract_attributes
     from imagelabel import extract_labels
     from containerscope import extract_container_scope
-    from inlinescope import extract_inline_scope
+    from inlinescope import extract_inline_scope, extract_target
+    from reloadmapping import extract_reload_mapping
+    from imagebase import extract_image_base
+    from markuptoken import extract_token
+    from inlineboundaries import extract_boundaries
+    from semantics import extract_semantics
+    from cellshield import extract_cell_shield
+    from cellcuts import extract_cell_cuts
     from gridcommand import extract_grid_command
     from fields import extract_field
     from tableframe import extract_table_frame
@@ -133,7 +170,7 @@ else:
     from refhistory import extract_ref_history
     from refprojection import extract_ref_projection
     from refcandidates import extract_candidates
-    from references import extract_references
+    from references import extract_references, extract_search
     from cellparagraph import extract_paragraphs
     from tableappend import extract_append
     from blockexit import extract_exit
@@ -170,6 +207,27 @@ else:
     from fragment import extract_fragment
     from tablehistory import extract_table_history
     from horizontal import extract_rule
+    from ruleowner import extract_rule_owner
+    from fastpath import extract_fast
+    from selectiontrack import extract_selection_track
+    from escape import extract_escape
+    from dropinput import extract_drop
+    from webmarkup import extract_web
+    from columns import extract_columns
+    from switchmapping import extract_switch_mapping
+    from originpage import extract_pages
+    from originupdate import extract_update
+    from paragraph import extract_paragraph
+    from webformula import extract_web_formula
+    from ruby import extract_readings
+    from nesting import extract_nesting
+    from rotation import extract_rotation
+    from objectruns import extract_object_runs
+    from publictext import extract_public
+    from codegroup import extract_code_group
+    from callbacks import extract_callbacks
+    from htmlmask import extract_mask
+    from parserbytes import extract_parser_bytes
     from framebreak import extract_frame_break
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -356,13 +414,46 @@ def main():
             "TableHistoryProgram": extract_table_history,
             "BreakProgram": extract_frame_break,
             "RuleProgram": lambda: extract_rule(translate_header,KERNEL.with_name("rulekernel.h")),
+            "RuleOwnerProgram": extract_rule_owner,
             "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
+            "DropKernel": lambda: translate_header(KERNEL.with_name("dropkernel.h"),"DropKernel"),
+            "WebKernel": lambda: translate_header(KERNEL.with_name("webkernel.h"),"WebKernel"),
+            "ColumnKernel": lambda: translate_header(KERNEL.with_name("columnkernel.h"),"ColumnKernel"),
+            "ColumnProgram": extract_columns,
+            "SwitchMappingProgram": lambda: extract_switch_mapping(translate_header,KERNEL.with_name("switchkernel.h")),
+            "PageProgram": extract_pages,
+            "PageUpdate": extract_update,
+            "ParagraphKernel": lambda: translate_header(KERNEL.with_name("paragraphkernel.h"),"ParagraphKernel"),
+            "ParagraphProgram": extract_paragraph,
+            "PasteFormulaKernel": lambda: translate_header(KERNEL.with_name("pasteformulakernel.h"),"PasteFormulaKernel"),
+            "WebFormulaProgram": extract_web_formula,
+            "ReadingProgram": extract_readings,
+            "NestingProgram": extract_nesting,
+            "RotationProgram": extract_rotation,
+            "ObjectRuns": extract_object_runs,
+            "PublicKernel": lambda: translate_header(KERNEL.with_name("publickernel.h"),"PublicKernel"),
+            "PublicProgram": extract_public,
+            "CodeGroupProgram": extract_code_group,
+            "ReadingKernel": lambda: translate_header(KERNEL.with_name("readingkernel.h"),"ReadingKernel"),
+            "WebProgram": extract_web,
+            "DropProgram": extract_drop,
             "LiteralProgram": lambda: translate_header(KERNEL.with_name("literalkernel.h"), "LiteralKernel"),
             "MarkupProgram": lambda: translate_header(KERNEL.with_name("markupkernel.h"), "MarkupKernel"),
             "ScopeProgram": lambda: translate_header(KERNEL.with_name("scopekernel.h"), "ScopeKernel"),
             "ScopeNative": extract_scopes,
             "NativeSyntax": extract_vocabulary,
             "NativeEntities": extract_entities,
+            "CellSelectionKernel": lambda: translate_header(KERNEL.with_name("cellselectionkernel.h"),"CellSelectionKernel"),
+            "ReloadProgram": extract_reload_mapping,
+            "ReloadKernel": lambda: translate_header(KERNEL.with_name("reloadkernel.h"),"ReloadKernel"),
+            "ImageBaseProgram": extract_image_base,
+            "TokenProgram": extract_token,
+            "BoundaryKernel": lambda: translate_header(KERNEL.with_name("boundarykernel.h"),"BoundaryKernel"),
+            "BoundaryProgram": extract_boundaries,
+            "SemanticKernel": lambda: translate_header(KERNEL.with_name("semantickernel.h"),"SemanticKernel"),
+            "SemanticProgram": extract_semantics,
+            "CellShieldProgram": extract_cell_shield,
+            "CellCutsProgram": extract_cell_cuts,
             "GridCommandProgram": extract_grid_command,
             "FieldProgram": lambda: extract_field(translate_header),
             "TableFrameProgram": extract_table_frame,
@@ -377,11 +468,22 @@ def main():
             "RefProjectionProgram": extract_ref_projection,
             "RefCandidatesProgram": extract_candidates,
             "ReferenceProgram": extract_references,
+            "ReferenceSearch": extract_search,
             "CellParagraphProgram": extract_paragraphs,
             "AppendProgram": extract_append,
             "BlockExitProgram": extract_exit,
             "ContainerProgram": extract_container_scope,
             "InlineProgram": lambda: extract_inline_scope(translate_header),
+            "TargetRowsProgram": extract_target,
+            "FormulaGuard": lambda: translate_header(KERNEL.with_name("formulaguard.h"),"FormulaGuard"),
+            "HtmlKernel": lambda: translate_header(KERNEL.with_name("htmlkernel.h"),"HtmlKernel"),
+            "FastProgram": extract_fast,
+            "SelectionTrackProgram": lambda: extract_selection_track(translate_header, KERNEL.with_name("selectiontrackkernel.h")),
+            "EscapeKernel": lambda: translate_header(KERNEL.with_name("escapekernel.h"),"EscapeKernel"),
+            "EscapeProgram": extract_escape,
+            "CallbackProgram": extract_callbacks,
+            "HtmlProgram": extract_mask,
+            "ParserBytesProgram": extract_parser_bytes,
             "OwnerKernel": lambda: translate_header(KERNEL.with_name("ownerkernel.h"), "OwnerKernel"),
             "OwnerPath": extract_owner_path,
             "RecoveryPath": extract_recovery_path,
@@ -395,8 +497,11 @@ def main():
             "LocationLoop": extract_location,
             "PayloadProgram": extract_payload,
             "FormulaWriterProgram": extract_writer,
+            "ContinuationProgram": extract_continuation,
             "MathKernel": lambda: translate_header(KERNEL.with_name("mathkernel.h"), "MathKernel"),
             "MathProgram": extract_math_scope,
+            "GridScanProgram": extract_grid_scan,
+            "FormulaReceiptsProgram": extract_receipts,
             "TypingProgram": lambda: translate_header(KERNEL.with_name("typingkernel.h"), "TypingKernel"),
             "DraftProgram": lambda: translate_header(KERNEL.with_name("draftkernel.h"), "DraftKernel"),
             "DraftMove": extract_draft,

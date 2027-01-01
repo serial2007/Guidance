@@ -29,7 +29,7 @@ ol{padding-left:32px}li{padding:4px 6px;border-bottom:1px solid #edf1ef}li::mark
 <main>
 <aside>
 <input id="search" type="search" aria-label="搜索定理" placeholder="搜索名称、前提或结论">
-<select id="scope" aria-label="范围"><option value="all">所有命名证明</option><option value="root">通知序列的依赖链</option><option value="other">未进入该链</option><option value="closure">当前定理的全部依赖</option><option value="ends">未被其他命名证明引用</option></select>
+<select id="scope" aria-label="范围"><option value="all">所有命名证明</option><option value="root">操作序列的依赖链</option><option value="other">未进入该链</option><option value="closure">当前定理的全部依赖</option><option value="ends">未被其他命名证明引用</option></select>
 <select id="modules" aria-label="模块"><option value="">所有模块</option></select>
 <div class="dim" id="hits"></div><div id="list"></div>
 </aside>
@@ -52,7 +52,32 @@ ol{padding-left:32px}li{padding:4px 6px;border-bottom:1px solid #edf1ef}li::mark
 const data=/*PROOF_DATA*/;
 const byId=id=>document.getElementById(id), proofs=data.proofs, keys=Object.keys(proofs);
 const roots=[
- ['统一入口',data.root,'核对每次通知和正文索引使用的实际区间及前一版本。进入单对象写回、重开、结构恢复等分支时，仍须满足分支内的条件。'],
+ ['操作序列',data.root,'以前序操作的实际观察为基线。文字和格式分开比较，允许没有文字通知的命令。普通通知分支要求范围可信。重用候选要复核重新解析的内容，通用编码器另有保真条件。'],
+ ['普通通知','BodyProjection.index_at_every_callback','把每次回调的实际区间、旧版本和正文索引对应起来。'],
+ ['逐片段属性','AuthoredFormat.all_attributes','任意切分的片段按覆盖位置比较。只计当前模式需保存的属性。'],
+ ['结构变化','SemanticChange.no_text_shortcut','同一串可见文字可对应不同的列表编号、标题、对象或表格位置。'],
+ ['局部授权','StructuralIntent.bound_group','连续授权之间只允许有换行。空段使用独立的零宽授权。'],
+ ['新建编号','NumberedParagraph.new_number','从当前列表排名推出十进制数字、写入片段和逆操作，正文可为空。'],
+ ['表格分列','GridAlternatives.dispatch','三条分列路径均保留原文，给定列范围和代码结束位置后，单元格载荷唯一。'],
+ ['整行公式','FieldSequence.replace_at','在整行中定位一次出现。原文和载荷分开核对，任意替换后重新配对。'],
+ ['显示公式留白','PaddingResume.absolute_resume','跳过行内 ASCII 填充后，后续公式的位置和缓存约束保持。'],
+ ['公式切口','FormulaFields.search_to_cut','将搜索缓存、遮蔽后的字节事件和原始单元格中的 UTF-16 范围对应起来。'],
+ ['字节行号','CallbackLines.original_rows','核对回调的换行数和原始行号。'],
+ ['字段边界','BoundaryRanges.one_field','检查强调和删除线插入的辅助字符不越过所属字段。'],
+ ['外部刷新','ReloadView.reuse_and_place','树更新已经核对同一组变更时，按保留区间的位置迁移光标。字符相同无需唯一，不能据此识别被删除的原意。'],
+ ['多段刷新','ReloadTrace.any_reload','连续局部替换后，选区方向保持，两个端点和阅读位置仍在文档内。'],
+ ['分散撤销','DirectedHistory.from_open','从打开文档开始，将分散命令与完整版本栈逐步比较。有效端点、合并条件和允许的操作见事件定义。'],
+ ['跨格删除','CellIdentity.selected_identity','给字符和对象任意分配出现标识。物理切口和历史记录必须保留相同的标识序列。'],
+ ['复制到外部','PublicTransfer.every_channel','固定公开选区，替换私有数据不会改变公开输出。HTML 结论止于序列化之前。'],
+ ['本地拖放','DropFormats.checked_move','在删除原选区前核对插入位置、原选区和副本。格式比较覆盖每个字符与所选段落边界。'],
+ ['拖放写回','DropFormats.native_move','从原选区的有界读取推出移动结果或撤回插入内容，限于已经确认的线性插入。'],
+ ['外部粘贴','PasteDelivery.delivered_grid','对仍指向同一位置的粘贴请求，逐格安装识别出的对象并保留周围内容。'],
+ ['定界符竞争','SeamReparse.reissue','从旧词元恢复准确切口，对替换后的原文和撤销后的原文分别重算配对。MD4C 事件由外部解析器给出。'],
+ ['错误行','RepairCoverage.sweep_to_reparse','从分段原文和扫描输出推导错误区间的次序、保存的原文和折行后的重新解析。'],
+ ['连续横线','RuleBatch.write_group','正文按出现顺序绑定整组横线，检查写回、逆操作和重开。'],
+ ['分片接缝','BandOwnership.clipped_frame','当前帧中已经裁剪的连续分片采用相同的设备像素边界。'],
+ ['重复重绘','BandOwnership.overlapping_damage','同一帧的脏区可以交叠。依赖受影响像素按当前内容重画的外部契约。'],
+ ['横线写回','RulePublication.one_publication','以组内序号定位横线，把删除、逆操作和拼接后重新解析连接起来。'],
  ['通知序列','SignalHistory.at_every_callback','从每次成功的前缀重建上一版本。顶层要求 Qt 如实报告受影响范围，分支内另有适用条件。该定理不保证每次通知都能产生单对象原文写入。'],
  ['重开与绘制','MarkerPaint.reopened_presentation','任意模型操作序列稳定后，当前帧的原生调用直接使用与重开一致的内容。需要有效帧和统一的原生布局。'],
  ['链接反解','AnchorGuard.round_trip','链接的原始完整写出串决定网址、标题、文字和对象序列。'],
@@ -120,7 +145,7 @@ function show(){
  const k=decodeURIComponent(location.hash.slice(1));current=Object.hasOwn(proofs,k)?k:data.root;reach=closure(current);
  const r=proofs[current], path=roots.find(t=>t[1]===current);
  byId('name').textContent=current;
- byId('meta').textContent=r.module+'.v · 第 '+r.line+' 行　/　依赖链共 '+r.closure+' 条　/　'+(r.inRoot?'在通知序列链内':'在通知序列链外');
+ byId('meta').textContent=r.module+'.v · 第 '+r.line+' 行　/　依赖链共 '+r.closure+' 条　/　'+(r.inRoot?'在操作序列链内':'在操作序列链外');
  byId('note').hidden=!path;byId('note').textContent=path?path[2]:'';
  byId('spec').textContent=r.statement;byId('conclusion').textContent=r.conclusion;
  byId('paramTitle').textContent='全称参数与类型 · '+r.parameters.length;
@@ -135,7 +160,7 @@ function show(){
  for(const b of byId('roots').children)b.setAttribute('aria-pressed',String(b.dataset.key===current));
  listed()
 }
-byId('stats').textContent=data.modules.length+' 个模块　·　'+keys.length+' 条命名证明　·　普通通知序列依赖链共 '+data.reachable+' 条';
+byId('stats').textContent=data.modules.length+' 个模块　·　'+keys.length+' 条命名证明　·　操作序列依赖链共 '+data.reachable+' 条';
 for(const [label,key] of roots){const b=document.createElement('button');b.textContent=label;b.dataset.key=key;b.onclick=()=>{location.hash=key};byId('roots').append(b)}
 for(const mod of [...new Set(keys.map(k=>proofs[k].module))])byId('modules').add(new Option(mod,mod));
 for(const id of ['search','scope','modules'])byId(id).addEventListener('input',listed);

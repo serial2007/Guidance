@@ -7,7 +7,7 @@
 namespace InputMethod {
 // The two cuts are ordered. First erase the selection in the original
 // string, then apply the IME's relative replacement in the remaining
-// string. The bounding range is for a single notification and undo only.
+// string. The bounding range is for a single notification only.
 // It is not permission to write the characters between disjoint cuts.
 class Plan final {
   int origin, selected, at, length;

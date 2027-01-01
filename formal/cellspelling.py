@@ -31,7 +31,7 @@ def source(m):
     value, separate, write=local["inner"][1]["inner"]
     expect(init(value,"value"),("serializeCellSlice","cell","field","after",end,
                                   "this.page.pureMarkdown","Entity"))
-    expect(separate["inner"][0],("!",("sourceLine","first")))
+    expect(separate["inner"][0],("!",("verbatim","first")))
     expect(separate["inner"][1],("operator=","value",("isolateCellMarkup","source","left","right",
                                                        ("move","value"))))
     returned(write,("operator()","splice","left","right","value"))
@@ -49,14 +49,25 @@ def selection(m):
     expect(init(begin,"block"),"first")
     expect(valid,("block.isValid",))
     expect(advance,("operator=","block",("block.next",)))
-    (paragraph, repair, _, layout, cursor, _, _, _, loop, line, style, _, row,
+    (paragraph, code, repair, _, layout, cursor, _, _, reserve, loop, line, style, _, row,
      fields, _, _, last)=b["inner"]
     expect(paragraph["inner"][0],("operator!=","block","first"))
-    checked([t["value"] for t in walk(paragraph) if t["kind"]=="StringLiteral"]==['"&#x2029;"'],
+    checked([t["value"] for t in walk(paragraph) if t["kind"]=="StringLiteral"]==['"&#10;"','"&#x2029;"'],
             "cell paragraph spelling")
+    expect(code["inner"][0],("code","block"))
+    full,unit,partial=code["inner"][1]["inner"][0]["inner"]
+    expect(full,"whole")
+    expect(unit,("operator+=","result",("takeCellCode","block","last")))
+    expect(partial["inner"][-1],("operator+=","result",("codeCellPayload",
+           ((("block.text",),"mid"),"left",("-","right","left")))))
     expect(repair["inner"][0],("sourceLine","block"))
     expect(layout,("copy.setLayoutEnabled",False))
     expect(init(cursor,"out"),("&","copy"))
+    expect(reserve["inner"][0],"protect")
+    seed,raw,attrs,result=reserve["inner"][1]["inner"]
+    expect(init(seed,"reserve"),"Cell")
+    expect(raw,("reserve.observe",("block.text",)))
+    expect(result,("operator=","marker",("reserve.token",)))
     begin,_,valid,advance,body=loop["inner"]
     expect(init(begin,"it"),("block.begin",))
     expect(valid,("!",("it.atEnd",)))

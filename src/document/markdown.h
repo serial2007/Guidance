@@ -4,8 +4,12 @@
 #include "document/scopekernel.h"
 #include "document/repairfield.h"
 #include "document/linktext.h"
+#include "document/cssbalance.h"
+#include "document/webmarkup.h"
 #include "document/inlinecode.h"
+#include "document/boundarykernel.h"
 #include "document/imagelabelkernel.h"
+#include "document/imagerotation.h"
 #include "editor/monometrics.h"
 #include "editor/layouttrace.h"
 #include "document/rawcode.h"
@@ -201,20 +205,7 @@ namespace Markdown {
 // comments and the document's original Markdown are never rewritten.
 inline QString independentCells(const QString &html) {
   if (!html.contains("span",Qt::CaseInsensitive)) return html;
-  static const QRegularExpression tags(
-      R"rx(<!--[\s\S]*?-->|<([a-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>)rx",
-      QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression attributes(
-      R"rx("[^"]*"|'[^']*'|\s((?:col|row)span)\s*=)rx",QRegularExpression::CaseInsensitiveOption);
-  auto result=html;
-  for (const auto &tag:tags.globalMatch(html)) {
-    const auto name=tag.capturedView(1);
-    if (name.compare(u"td",Qt::CaseInsensitive) && name.compare(u"th",Qt::CaseInsensitive)) continue;
-    for (const auto &attribute:attributes.globalMatchView(tag.capturedView())) {
-      if (attribute.hasCaptured(1)) result[tag.capturedStart()+attribute.capturedStart(1)]=u'x';
-    }
-  }
-  return result;
+  return WebMarkup::project(html,WebMarkup::Mode::Cells);
 }
 inline void readHtml(QTextDocument &doc,const QString &html) {
   doc.setHtml(independentCells(html));
@@ -498,7 +489,9 @@ struct Placement {
   // overflow the integer conversion or become part of the alt text.
   static int pixels(double value) {
     if (!std::isfinite(value) || value<=0) return 0;
-    return qRound(qBound(1.0,value,8192.0));
+    if (value>=8192.0) return 8192;
+    const int integral=static_cast<int>(value);
+    return int(ImageLabelKernel::rounded(integral,value>=integral+0.5));
   }
   static Placement read(const QTextCharFormat &f, bool keepImplicit=false) {
     Placement result;
@@ -629,8 +622,19 @@ inline void appendColors(QStringList &css, const QTextCharFormat &f, bool foregr
 }
 // Declarations remain CSS until the complete attribute is emitted.
 // Encoding a partial declaration would expose entity semicolons to CSS.
+inline QString declarations(const QStringList &css) {
+  // Imported extension values can contain unclosed quotes or comments.
+  // They must not absorb later declarations or invalidate the whole row.
+  QString result;
+  for (const auto &field:css) {
+    if (!closedCss(field)) continue;
+    if (!result.isEmpty()) result+=u';';
+    result+=field;
+  }
+  return result;
+}
 inline QString styleAttribute(const QStringList &css) {
-  return LinkText::attribute(css.join(';'),true,false);
+  return LinkText::attribute(declarations(css),true,false);
 }
 inline QString styleSpan(const QStringList &css, const QString &content) {
   return css.isEmpty() ? content : "<span style=\"" + styleAttribute(css) + "\">" + content + "</span>";
@@ -1440,92 +1444,13 @@ inline void applyParagraphStyle(QTextCursor &run, const QString &css) {
 // inline comment gives the importer a punctuation boundary without adding
 // a character, format or offset to the document. Only the parser sees it.
 constexpr bool numericRange(QStringView mark, bool leftDigit, bool rightDigit) {
-  return mark.size() == 1 && mark.front() == u'~' && leftDigit && rightDigit;
+  return !mark.isEmpty() && BoundaryKernel::numeric(mark.front().unicode(),mark.size(),leftDigit,rightDigit);
 }
 static_assert(numericRange(u"~", true, true) && !numericRange(u"~~", true, true) &&
               !numericRange(u"~", false, true) && !numericRange(u"~", true, false) &&
               !numericRange(u"_", true, true), "Numeric ranges must not become strikethrough");
 
-inline QString cjkInlineBoundaries(const QString &source) {
-  if (!source.contains('*') && !source.contains('_') && !source.contains('~'))
-    return source;
-  static const QRegularExpression token(
-      R"rx(\\.|(`++).*?\1|<[^>\n]*>|!\[[^\]\n]*(?=\])|\]\((?:[^()\n]++|\([^()\n]*\))*\)|(?:https?://|www\.)\S+|(\*++|_++|~++))rx");
-  QString parsed;
-  SourceFormat::InlineContext context;
-  qsizetype copied = 0;
-  for (auto line : QStringView(source).tokenize(u'\n')) {
-    if (!context.allowsMarkup(line) ||
-        (!line.contains('*') && !line.contains('_') && !line.contains('~')))
-      continue;
-    qsizetype opening[3][4]{};
-    QList<QPair<qsizetype, QLatin1StringView>> boundaries;
-    auto at = [&](qsizetype i) { return i < 0 || i >= line.size() ? QChar(' ') : line.at(i); };
-    auto han = [](QChar c) { return c.script() == QChar::Script_Han; };
-    for (const auto &m : token.globalMatchView(line)) {
-      const auto mark = m.capturedView(2);
-      if (mark.isEmpty() || mark.size() > 3)
-        continue;
-      // MD4C requires a word boundary for intraword underline and strike,
-      // even when the enclosed text has no punctuation.
-      if (mark.front() == '~' && mark.size() > 2)
-        continue;
-      const bool wordBoundary = mark.front() != '*';
-      // A partial strike can begin or end inside a word or page number,
-      // including in a link label. Leave single tildes in numeric ranges
-      // (1~2, 3~4) and underscores in identifiers alone.
-      const bool strike = mark == u"~~";
-      auto &open = opening[QStringView(u"*_~").indexOf(mark.front())][mark.size()];
-      const auto start = m.capturedStart(), end = m.capturedEnd();
-      const auto prev = at(start - 1), next = at(end);
-      // Escape a numeric range in the parser input so the strikethrough
-      // extension cannot pair tildes from separate ranges.
-      if (numericRange(mark, prev.isDigit(), next.isDigit())) {
-        boundaries.append({start, QLatin1StringView("\\")});
-        continue;
-      }
-      if (open && !prev.isSpace() && start > open - 1 + mark.size()) {
-        const auto left = at(open - 2), first = at(open - 1 + mark.size());
-        // A bilingual label can start with a Latin acronym, end in a
-        // Chinese parenthesis and be followed immediately by a digit.
-        const auto content = line.sliced(open - 1 + mark.size(), start - (open - 1 + mark.size()));
-        const bool mixed = strike || (!wordBoundary && (han(left) || han(next) ||
-                           std::any_of(content.begin(), content.end(), han)));
-        auto adjacent = [&](QChar ch) { return han(ch) || (mixed && ch.isLetterOrNumber()); };
-        // An authored character can need a reference in the source (for
-        // example the literal delimiter in bold text). Its '&' and ';'
-        // must not prevent emphasis beside another word or an inline object.
-        auto entityEdge = [&](bool leading) {
-          const auto count = qMin<qsizetype>(SourceFormat::entityLimit, content.size());
-          const auto edge = leading ? content.first(count) : content.last(count);
-          const auto amp = leading ? 0 : edge.lastIndexOf(u'&');
-          const auto semi = leading ? edge.indexOf(u';') : count - 1;
-          return amp >= 0 && semi > amp + 1 &&
-                 !SourceFormat::cursorEntity(edge.sliced(amp + 1, semi - amp - 1)).isEmpty();
-        };
-        if ((adjacent(left) && (first.isPunct() || first.isSymbol() || wordBoundary)) ||
-            (first == u'&' && !left.isSpace() && !left.isPunct() && entityEdge(true)))
-          boundaries.append({open - 1, QLatin1StringView("<!---->")});
-        if ((adjacent(next) && (prev.isPunct() || prev.isSymbol() || wordBoundary)) ||
-            (prev == u';' && !next.isSpace() && !next.isPunct() && entityEdge(false)))
-          boundaries.append({end, QLatin1StringView("<!---->")});
-        open = 0;
-      } else if (!next.isSpace() && (!wordBoundary || strike || !prev.isLetterOrNumber() || han(prev))) {
-        open = start + 1;
-      }
-    }
-    if (boundaries.isEmpty())
-      continue;
-    std::sort(boundaries.begin(), boundaries.end());
-    for (const auto &[pos, insertion] : std::as_const(boundaries)) {
-      const auto cut = line.data() - source.constData() + pos;
-      parsed += QStringView(source).mid(copied, cut - copied);
-      parsed += insertion;
-      copied = cut;
-    }
-  }
-  return copied ? parsed + source.mid(copied) : source;
-}
+QString cjkInlineBoundaries(const QString &source);
 
 // Protect complete physical lines before any object, style or link is
 // extracted. Ranges are in the unmodified source, never the masked input.
@@ -1620,10 +1545,11 @@ inline QString spanContent(const QTextFragment &frag, bool inHeading,
       css << "font-family:" + fontFamilyCss(family);
   }
   appendPointSize(css, f);
-  if (f.fontUnderline())
-    css << "text-decoration:underline";
-  if (f.fontOverline() && !css.join(';').contains("overline"))
-    css << "text-decoration:overline";
+  QStringList decorations;
+  if (f.fontUnderline()) decorations << "underline";
+  if (f.fontOverline()) decorations << "overline";
+  if (linked(f) && f.fontStrikeOut()) decorations << "line-through";
+  if (!decorations.isEmpty()) css << "text-decoration:" + decorations.join(' ');
   if (f.fontLetterSpacingType() == QFont::AbsoluteSpacing && f.fontLetterSpacing() &&
       !css.join(';').contains("letter-spacing", Qt::CaseInsensitive))
     css << "letter-spacing:" + QString::number(f.fontLetterSpacing()) + "px";
@@ -1643,14 +1569,12 @@ inline QString spanContent(const QTextFragment &frag, bool inHeading,
   if (htmlOnly) {
     if (bold) css << "font-weight:700";
     if (f.fontItalic()) css << "font-style:italic";
-    if (f.fontStrikeOut())
-      css << (f.fontUnderline() ? "text-decoration:underline line-through" : "text-decoration:line-through");
   }
   const auto payload = combined.isNull() ? frag.text() : combined;
   if (htmlOnly) {
     const auto text = LinkText::encode(payload);
     // Keep a styled link, its title and its text in a single wrapper.
-    if (!f.fontUnderline() && !f.fontStrikeOut())
+    if (decorations.isEmpty())
       css << "text-decoration:none";
     auto tag = "<a href=\"" + LinkText::attribute(f.anchorHref(),false,false) + "\"";
     if (!f.toolTip().isEmpty())
@@ -1659,14 +1583,10 @@ inline QString spanContent(const QTextFragment &frag, bool inHeading,
     css.clear();
     return tag;
   }
-  auto text = payload.toHtmlEscaped();
-  // A Markdown escape before an HTML reference would consume its '&'.
-  text.replace('\\', "&#92;")
-      .replace('|', "&#124;")
-      .replace('$', "&#36;")
-      .replace('*', "&#42;")
-      .replace('_', "&#95;")
-      .replace('`', "&#96;");
+  // This payload is still parsed as Markdown inside the HTML element.
+  // Share the full literal alphabet with links and ruby. In particular
+  // brackets and tildes must not form a new link or strike on reopen.
+  const auto text = LinkText::encode(payload);
   return wrapEmphasis(text,bold,f.fontItalic(),f.fontStrikeOut());
 }
 
@@ -1712,14 +1632,11 @@ inline QString nestedEmphasis(const QList<EmphasisRun> &runs, int first, int sto
         ++last;
       part = wrapEmphasis(nestedEmphasis(runs, first, last, EmphasisRun::Strike), false, false, true);
     } else {
-      // Backticks already quote their payload. Surrounding text still
-      // needs escaping, but the outer emphasis owns both as one run.
+      // Text and code arrive independently quoted. Only the outer
+      // emphasis is shared across equal adjacent styles.
       while (last < stop && (runs[last].style & ~outer)==style) ++last;
       for (int i=first;i<last;++i) {
-        auto payload=runs[i].text;
-        if (!runs[i].quoted)
-          payload.replace('\\', "\\\\").replace('*', "\\*").replace('~', "\\~")
-              .replace('_', "\\_").replace('`', "\\`").replace('|', "\\|").replace('$', "\\$");
+        const auto &payload=runs[i].text;
         if (InlineCode::joins(part,payload)) part += "<!---->";
         part += payload;
       }
@@ -1738,22 +1655,35 @@ inline QString nestedEmphasis(const QList<EmphasisRun> &runs, int first, int sto
 
 // The whole-cell writer and a newly authored table must use the same
 // grammar. A code block is one object even when it has many paragraphs.
-inline QString codeCellSource(const QTextTableCell &cell) {
-  const auto b = cell.firstCursorPosition().block();
-  const auto last = cell.lastCursorPosition().block();
+inline QString codeCellPayload(const QString &text) {
+  auto body=text.toHtmlEscaped();
+  body.replace("\n", "&#10;").replace("\r", "&#13;").replace("\t", "&#9;")
+      .replace("|", "&#124;").replace("$", "&#36;").replace("`", "&#96;").replace("\\", "&#92;");
+  return body;
+}
+inline QString codeCellRange(const QTextBlock &b, const QTextBlock &last) {
   QStringList lines;
   for (auto line = b; line.isValid(); line = line.next()) {
-    if (!code(line)) return {};
+    if (!sameCodeBlock(b,line)) return {};
     lines << line.text();
     if (line == last) break;
   }
-  auto lang = RawCode::languageToken(b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage));
-  const auto css = fenceCss(b);
-  if (!css.isEmpty()) lang += "\" style=\"" + css;
-  QString body = lines.join('\n').toHtmlEscaped();
-  body.replace("\n", "&#10;").replace("|", "&#124;").replace("$", "&#36;")
-      .replace("`", "&#96;").replace("\\", "&#92;");
+  auto lang=RawCode::languageToken(b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage));
+  const auto css=fenceCss(b);
+  if (!css.isEmpty()) lang += "\" style=\"" + LinkText::attribute(css,true,false);
+  const auto body=codeCellPayload(lines.join(u'\n'));
   return "<pre><code class=\"language-" + lang + "\">" + body + "</code></pre>";
+}
+inline QString codeCellSource(const QTextTableCell &cell) {
+  return codeCellRange(cell.firstCursorPosition().block(),cell.lastCursorPosition().block());
+}
+// A field can own several separate fences and prose paragraphs. Advance
+// the caller only across the current owner, including its empty code rows.
+inline QString takeCellCode(QTextBlock &cursor,const QTextBlock &last) {
+  const auto first=cursor;
+  while (cursor!=last && sameCodeBlock(first,cursor.next()))
+    cursor=cursor.next();
+  return codeCellRange(first,cursor);
 }
 
 QString quoteCode(const QString &literal);

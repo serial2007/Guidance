@@ -1,5 +1,8 @@
 #include "document/ruby.h"
 #include "document/markdown.h"
+#include "document/markuptoken.h"
+#include "document/inlinescope.h"
+#include "document/readingkernel.h"
 #include "document/sourceformat.h"
 #include "editor/formatting.h"
 #include "editor/textunits.h"
@@ -13,14 +16,54 @@ static QString styleOf(const QString &attributes) {
   return SourceFormat::decodeEntities(m.captured(1) + m.captured(2));
 }
 
-// Protect inline ruby before Qt's HTML reader flattens <rt> into body text.
+// An apparent tag inside a code span, an escape, or a destination is
+// not an annotation. Ask the same parser as the body, over the same UTF-8
+// spelling. Only original callback slices can supply a tag position.
+class TagEvents final {
+  QByteArrayView bytes;
+  QBitArray heads;
+  explicit TagEvents(QByteArrayView text) : bytes(text), heads(text.size()) {}
+  void observe(MD_TEXTTYPE kind, const char *p, MD_SIZE n) {
+    const auto offset=reinterpret_cast<std::uintptr_t>(p)-reinterpret_cast<std::uintptr_t>(bytes.data());
+    const bool inside=InlineKernel::addressed(offset,n,bytes.size());
+    if (ReadingKernel::markup(kind==MD_TEXT_HTML,inside,inside && bytes.at(offset)=='<'))
+      heads.setBit(qsizetype(offset));
+  }
+public:
+  static QBitArray read(QStringView source) {
+    QBitArray result(source.size());
+    const auto raw=Markdown::ParserBytes::encode(source);
+    if (raw.size()>std::numeric_limits<MD_SIZE>::max()) return result;
+    TagEvents index(raw);
+    MD_PARSER parser{};
+    parser.flags=Markdown::readerFlags;
+    parser.enter_block=parser.leave_block=[](MD_BLOCKTYPE,void*,void*) { return 0; };
+    parser.enter_span=parser.leave_span=[](MD_SPANTYPE,void*,void*) { return 0; };
+    parser.text=[](MD_TEXTTYPE kind,const char *p,MD_SIZE n,void *self) {
+      static_cast<TagEvents *>(self)->observe(kind,p,n);
+      return 0;
+    };
+    if (md_parse(raw.constData(),MD_SIZE(raw.size()),&parser,&index)) return result;
+    qsizetype column=0;
+    for (qsizetype i=0;i<raw.size();++i) {
+      const auto c=static_cast<unsigned char>(raw.at(i));
+      if ((c&0xc0)==0x80) continue;
+      if (index.heads.testBit(i)) result.setBit(column);
+      column+=c>=0xf0 ? 2 : 1;
+    }
+    return result;
+  }
+};
+
+// Protect inline ruby before the HTML reader flattens <rt> into body text.
 // Leave the base in the normal Markdown pipeline for links, styles and fonts.
 QList<Annotation> prepare(QString &source, const QString &marker) {
   QList<Annotation> notes;
   if (!source.contains("<ruby", Qt::CaseInsensitive))
     return notes;
+  const auto tags=TagEvents::read(source);
   static const QRegularExpression token(
-      R"rx(\\.|`+([^`\n]*)`+|<!--.*?-->|<ruby\b([^>\n]*)>((?:(?!<ruby\b).)+?)</ruby\s*>|<[^<>\n]*>)rx",
+      R"rx(<ruby\b([^>\n]*)>((?:(?!<ruby\b).)+?)</ruby\s*>)rx",
       QRegularExpression::CaseInsensitiveOption);
   static const QRegularExpression pair(
       R"rx((?:<rb\s*>)?((?:[^<]|</?(?:span|a)\b[^>]*>)+?)(?:</rb\s*>)?(?:<rp>[^<]*</rp>)?<rt\b([^>]*)>)rx"
@@ -33,10 +76,10 @@ QList<Annotation> prepare(QString &source, const QString &marker) {
     if (!context.allowsMarkup(line) || !line.contains(u"<ruby", Qt::CaseInsensitive))
       continue;
     for (const auto &tag : token.globalMatch(line.toString())) {
-      if (!tag.hasCaptured(3))
-        continue;
-      const auto body = tag.captured(3);
-      const auto css = styleOf(tag.captured(2));
+      const auto at = line.data() - source.constData() + tag.capturedStart();
+      if (!tags.testBit(at)) continue;
+      const auto body = tag.captured(2);
+      const auto css = styleOf(tag.captured(1));
       const auto first = notes.size();
       QString replacement;
       qsizetype pos = 0;
@@ -57,7 +100,7 @@ QList<Annotation> prepare(QString &source, const QString &marker) {
         }
         auto base = m.captured(1);
         if (!css.isEmpty())
-          base = "<span style=\"" + Markdown::LinkText::attribute(css,true,false) + "\">" + base + "</span>";
+          base = "<span style=\"" + Markdown::styleAttribute({css}) + "\">" + base + "</span>";
         replacement += key + base + key;
         pos = m.capturedEnd();
       }
@@ -65,7 +108,6 @@ QList<Annotation> prepare(QString &source, const QString &marker) {
         notes.resize(first);
         continue;
       }
-      const auto at = line.data() - source.constData() + tag.capturedStart();
       output += QStringView(source).mid(copied, at - copied);
       output += replacement;
       copied = at + tag.capturedLength();
@@ -103,15 +145,20 @@ void restore(QTextDocument *doc, const QString &marker, const QList<Annotation> 
   edit.beginEditBlock();
   while (!(run = doc->find(token, run)).isNull()) {
     const auto key = run.selectedText();
-    const auto index = key.mid(marker.size()).chopped(marker.size()).toInt();
-    run.removeSelectedText();
+    bool ok=false;
+    const auto index = key.mid(marker.size()).chopped(marker.size()).toInt(&ok);
     auto end = doc->find(key, run);
-    if (end.isNull() || end.block() != run.block())
-      continue;
+    const bool valid=ok && index>=0 && index<notes.size();
+    const bool found=!end.isNull();
+    if (!ReadingKernel::attach(valid,found,found && end.block()==run.block(),
+                               run.selectionEnd(),found ? end.selectionStart() : 0)) continue;
+    // Do not consume the opener until both ends and the owner agree.
+    const int start=run.selectionStart(), count=end.selectionStart()-run.selectionEnd();
     end.removeSelectedText();
-    run.setPosition(end.position(), QTextCursor::KeepAnchor);
-    if (run.hasSelection() && index >= 0 && index < notes.size())
-      apply(run, notes.at(index));
+    run.removeSelectedText();
+    run.setPosition(start);
+    run.setPosition(start+count, QTextCursor::KeepAnchor);
+    apply(run, notes.at(index));
   }
   edit.endEditBlock();
 }
@@ -124,9 +171,14 @@ QString markup(QTextBlock::iterator &it, bool heading, bool pure, QStringList *o
   // Mixed styles within a single reading must stay inside its base.
   QString plain;
   bool uniform = outerCss && !pure && !format.isAnchor();
-  for (auto next = it; !next.atEnd() && next.fragment().charFormat().property(Group) == id; ++next) {
+  bool first=true;
+  for (auto next = it; !next.atEnd(); ++next) {
     const auto part = next.fragment();
     const auto cf = part.charFormat();
+    if (!first && !ReadingKernel::continues(id.isValid(),cf.property(Group)==id,
+          cf.hasProperty(Reading),cf.property(Reading)==format.property(Reading),
+          cf.property(Style)==format.property(Style))) break;
+    first=false;
     QStringList css;
     auto text = Markdown::spanContent(part, heading, {}, Markdown::linked(cf) || cf.fontItalic() || cf.fontStrikeOut() ||
                                        (!heading && cf.fontWeight() >= QFont::Bold), css, pure);
@@ -144,9 +196,35 @@ QString markup(QTextBlock::iterator &it, bool heading, bool pure, QStringList *o
   else if (outerCss)
     outerCss->clear();
   const auto css = format.stringProperty(Style);
-  const auto attr = pure || css.isEmpty() ? QString() : " style=\"" + Markdown::LinkText::attribute(css,true,false) + "\"";
+  const auto attr = pure || css.isEmpty() ? QString() : " style=\"" + Markdown::styleAttribute({css}) + "\"";
   return "<ruby>" + label + "<rt" + attr + ">" +
          Markdown::LinkText::encode(format.stringProperty(Reading)) + "</rt></ruby>";
+}
+
+// The clipboard is HTML, not Markdown embedded in HTML. Keep the
+// native reading and base together without internal style directives.
+static QString clipboardRuby(QTextBlock::iterator &it) {
+  const auto start=it.fragment().position();
+  const auto first=it.fragment().charFormat();
+  const auto id=first.property(Group);
+  QString label;
+  for (auto next=it;!next.atEnd();++next) {
+    const auto part=next.fragment();
+    const auto f=part.charFormat();
+    if (part.position()!=start &&
+        !ReadingKernel::continues(id.isValid(),f.property(Group)==id,
+            f.hasProperty(Reading),f.property(Reading)==first.property(Reading),
+            f.property(Style)==first.property(Style))) break;
+    auto text=part.text().toHtmlEscaped();
+    if (f.fontWeight()>=QFont::Bold) text="<strong>"+text+"</strong>";
+    if (f.fontItalic()) text="<em>"+text+"</em>";
+    if (f.fontStrikeOut()) text="<del>"+text+"</del>";
+    if (Markdown::linked(f))
+      text="<a href=\""+f.anchorHref().toHtmlEscaped()+"\" title=\""+f.toolTip().toHtmlEscaped()+"\">"+text+"</a>";
+    label+=text;
+    it=next;
+  }
+  return "<ruby>"+label+"<rt>"+first.stringProperty(Reading).toHtmlEscaped()+"</rt></ruby>";
 }
 
 // Let Qt write the rest of the document, including tables and lists. Only
@@ -159,7 +237,7 @@ QString toHtml(const QTextDocument *doc, bool fragment) {
       const auto first = it.fragment();
       if (!first.charFormat().hasProperty(Reading))
         continue;
-      auto html = markup(it, b.blockFormat().headingLevel() > 0, false);
+      auto html = fragment ? clipboardRuby(it) : markup(it, b.blockFormat().headingLevel() > 0, false);
       replacements.append({first.position(), it.fragment().position() + it.fragment().length(), html});
     }
   }
@@ -170,10 +248,11 @@ QString toHtml(const QTextDocument *doc, bool fragment) {
     return exportHtml(doc);
   auto copy = Markdown::snapshotDocument(doc);
   QTextCursor cursor(copy.get());
-  QString marker = QChar(0xe003);
-  const auto raw = doc->toRawText();
-  while (raw.contains(marker))
-    marker += QChar(0xe004);
+  // The final replacement scans HTML, including attributes and links.
+  Markdown::MarkupToken reserve(Markdown::MarkupToken::Role::RubyHtml);
+  reserve.observe(doc->toRawText());
+  reserve.observe(exportHtml(doc));
+  const auto marker=reserve.token();
   for (auto i = replacements.size(); i-- > 0;) {
     const auto &change = replacements.at(i);
     cursor.setPosition(change.start);

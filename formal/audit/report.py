@@ -13,7 +13,7 @@ import shutil
 import subprocess
 
 HERE = Path(__file__).resolve().parent
-ROOT = "BodyProjection.index_at_every_callback"
+ROOT = "SemanticProjection.at_every_action"
 
 
 def extract(out, modules):

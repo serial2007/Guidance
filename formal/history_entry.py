@@ -459,7 +459,7 @@ def reload_program(editor, stack):
     expect(op, "operator=")
     expect(raw, "this.sourceHistory.replayReload")
     returned(unique(strip(callback)["inner"][-1]["inner"]), ("this.replayReload", "target", "redo"))
-    guard, point, body, source, move_body, move_source, drop_body, drop_source, install, view, resume, notify, ok = \
+    guard, point, body, source, move_body, move_source, drop_body, drop_source, install, resume, notify, ok = \
         editor["replayReload"]
     deny = lower(early(guard, False), {"this.loading": "loading", ("this.isReadOnly",): "locked",
                  ("this.editingInlineContent",): "inlineEdit", "this.contentDirty": "dirty"})
@@ -481,10 +481,7 @@ def reload_program(editor, stack):
     raw_text = ((arrow("target", "raw"), "get"),)
     rich = ((arrow("target", "version"), "rich"),)
     expect(install, ("this.installReload", raw_text, rich, arrow("target", "ending"),
-           arrow("target", "file"), ("&", arrow("target", "version"))))
-    visible, restore = view["inner"]
-    expect(visible, ("==", (arrow("target", "view"), "raw"), ("this.inSource",)))
-    expect(restore, ("this.restoreView", arrow("target", "view"), "default"))
+           arrow("target", "file"), ("&", arrow("target", "version")), ("&",arrow("target","view")), "default"))
     expect(resume, ("this.resumeReload", ("move", "body"), ("move", "raw")))
     checked(list(map(expr, notify["inner"])) == [("this.edited.operator bool",),
             ("operator()", "this.edited", raw_text, rich)], "reload notification")

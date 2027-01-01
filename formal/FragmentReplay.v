@@ -65,8 +65,8 @@ Definition step (v:View) (src dst:list Entry) :=
    | Some data=>match decode data with
      | None=>None
      | Some bs=>
-       let i:=nativeCaret (snap target) (length data) in
-       Some (shown bs next (version target) (provenance target) i i,
+       let '(i,j):=nativeCaret (snap target) (length data) in
+       Some (shown bs next (version target) (provenance target) i j,
              leftStack,rightStack)
      end
    end
@@ -74,11 +74,11 @@ Definition step (v:View) (src dst:list Entry) :=
 
 Definition endpoint (pre:Blocks) h t (opposite:Blocks) a p pair root identity :=
  entry (saved (length pre) h t (S (length opposite)) a p) pair root identity.
-Definition place pre h t post a p :=
- Nat.min (Nat.min a p) (length (tape (pre++h::t++post))-1).
+Definition place pre h t post p :=
+ Nat.min p (length (tape (pre++h::t++post))-1).
 Definition installed pre h t post a p landing root identity :=
- let i:=place pre h t post a p in
- shown (pre++h::t++post) landing root identity i i.
+ let i:=place pre h t post a in let j:=place pre h t post p in
+ shown (pre++h::t++post) landing root identity i j.
 
 Theorem restore_step pre h t live rest post a p x y pair root identity current index src dst :
  let v:=shown (pre++live::rest++post) (requireSide pair) current index x y in
@@ -101,7 +101,7 @@ Qed.
 
 (* The redo uses only the output of the first actual step. Both the
    view and the returned stack carry the original, unrounded endpoints
-   until the native cursor is collapsed at the destination. *)
+   and each destination clamps its own anchor and focus independently. *)
 Definition undoThenRedo v src dst :=
  match step v src dst with
  | None=>None
@@ -110,12 +110,12 @@ Definition undoThenRedo v src dst :=
 Theorem paired_round_trip pre h t live rest post a p x y pair root identity current index src dst :
  let v:=shown (pre++live::rest++post) (requireSide pair) current index x y in
  let target:=endpoint pre h t rest a p pair root identity in
- let i:=place pre h t post a p in
+ let i:=place pre h t post a in let j:=place pre h t post p in
  undoThenRedo v (target::src) dst=
    Some (installed pre live rest post x y (requireSide pair) current index,
-         dst,endpoint pre h t rest i i pair root identity::src).
+         dst,endpoint pre h t rest i j pair root identity::src).
 Proof.
- intros v target i. unfold undoThenRedo,v,target.
+ intros v target i j. unfold undoThenRedo,v,target.
  rewrite restore_step. cbv zeta.
  unfold installed at 1. cbv zeta.
  change (restoreSide pair) with (requireSide (invertStops pair)).

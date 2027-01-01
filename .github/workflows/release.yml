@@ -1,0 +1,145 @@
+name: Publish Arch Linux release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+-[0-9]+'
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build the tagged commit as an unprivileged Arch user
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/dist"
+          git archive HEAD | docker run --rm -i \
+            --env GITHUB_REF_NAME --env CMAKE_BUILD_PARALLEL_LEVEL=2 \
+            --env SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" \
+            --volume "$PWD/.github/scripts/package-arch.sh:/package-arch.sh:ro" \
+            --volume "$RUNNER_TEMP/dist:/out" \
+            archlinux:base-devel bash /package-arch.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: arch-x86_64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dist/*.pkg.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # Never check out or execute project code in the job with write access.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          path: dist
+          merge-multiple: true
+      - name: Verify the tag, stage both files, then publish
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          [[ $tag =~ ^v[0-9]+-[0-9]+$ ]]
+          pkg="guidance-${tag#v}-x86_64.pkg.tar.zst"
+          [[ -f $pkg && -s $pkg && ! -L $pkg ]]
+          sha256sum "$pkg" > "$pkg.sha256"
+          api="repos/$GH_REPO"
+          title="Guidance ${tag#v}"
+          marker="<!-- guidance-arch $GITHUB_SHA -->"
+
+          check_tag() {
+            local ref kind sha
+            ref=$(gh api "$api/git/ref/tags/$tag" --jq '.object')
+            kind=$(jq -r .type <<< "$ref")
+            sha=$(jq -r .sha <<< "$ref")
+            while [[ $kind == tag ]]; do
+              ref=$(gh api "$api/git/tags/$sha" --jq '.object')
+              kind=$(jq -r .type <<< "$ref")
+              sha=$(jq -r .sha <<< "$ref")
+            done
+            [[ $kind == commit && $sha == "$GITHUB_SHA" ]] || {
+              echo "::error::The release tag no longer points to the built commit."
+              exit 1
+            }
+          }
+
+          # The list endpoint includes drafts for this token. A retry may
+          # resume our own draft but must never publish a maintainer's draft.
+          find_release() {
+            gh api --paginate "$api/releases?per_page=100" |
+              jq -sc --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] |
+                if length > 1 then error("Ambiguous release tag") else .[0] end'
+          }
+
+          check_tag
+          release=$(find_release)
+          if [[ $release == null ]]; then
+            gh release create "$tag" --draft --verify-tag --target "$GITHUB_SHA" \
+              --title "$title" --notes "$marker" --generate-notes
+            release=$(find_release)
+          fi
+          id=$(jq -er '.id' <<< "$release")
+          if ! jq -e --arg marker "$marker" \
+            '.author.login == "github-actions[bot]" and (.body | contains($marker))' \
+            <<< "$release" > /dev/null; then
+            echo "::error::Refusing to modify an unrelated release for $tag."
+            exit 1
+          fi
+          draft=$(jq -r .draft <<< "$release")
+          if [[ $draft == true ]]; then
+            for file in "$pkg" "$pkg.sha256"; do
+              if jq -e --arg f "$file" 'any(.assets[]; .name == $f)' <<< "$release" > /dev/null; then
+                continue
+              fi
+              gh api --silent --method POST \
+                "https://uploads.github.com/$api/releases/$id/assets?name=$file" \
+                -H 'Content-Type: application/octet-stream' --input "$file"
+            done
+            release=$(gh api "$api/releases/$id")
+            jq -e --arg tag "$tag" --arg marker "$marker" \
+              '.draft and .tag_name == $tag and (.body | contains($marker)) and (.assets | length == 2)' \
+              <<< "$release" > /dev/null
+          fi
+          for file in "$pkg" "$pkg.sha256"; do
+            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f 1)"
+            if ! jq -e --arg f "$file" --arg d "$digest" \
+              'any(.assets[]; .name == $f and .state == "uploaded" and .digest == $d)' \
+              <<< "$release" > /dev/null; then
+              echo "::error::Missing or different asset $file. No files were overwritten."
+              exit 1
+            fi
+          done
+          if [[ $draft == true ]]; then
+            check_tag
+            gh api --method PATCH "$api/releases/$id" -F draft=false --jq .html_url
+          else
+            echo "$tag already has both verified files."
+          fi

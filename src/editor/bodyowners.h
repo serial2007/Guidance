@@ -1,8 +1,10 @@
 #pragma once
 #include "document/sourceformat.h"
+#include "document/switchkernel.h"
 #include "document/formulasource.h"
 #include "document/fenceboundary.h"
 #include "document/markupkernel.h"
+#include "document/ruleownership.h"
 #include "document/tablecss.h"
 #include "editor/blocksummary.h"
 
@@ -219,6 +221,24 @@ private:
     lines.resize(checkpoint);
     return false;
   }
+  struct RuleRow { int lower; Slice source; };
+  QHash<int,Slice> rulers;
+  void bindRules(const QList<RuleRow> &rows,QStringView body,const QTextDocument *document) {
+    for (qsizetype i=0;i<rows.size();) {
+      const auto start=i;
+      const int lower=rows.at(i).lower;
+      while (i<rows.size() && rows.at(i).lower==lower) ++i;
+      QList<int> points;
+      for (int p=lower;p<body.size() && body[p]==u'\n';++p) {
+        const auto b=document->findBlock(p);
+        if (b.position()==p && b.length()==1 && Markdown::horizontalRule(b) && !QTextCursor(b).currentTable())
+          points.append(p);
+      }
+      if (!RuleKernel::aligned(i-start,points.size())) continue;
+      for (qsizetype k=0;k<points.size();++k)
+        rulers.insert(points.at(k),rows.at(start+k).source);
+    }
+  }
   // Record ordinal pairs only where every nonempty body line has exactly
   // one source row. The actual row is checked again at the insertion seam.
   // In particular, a repeated line cannot borrow an equal neighbour.
@@ -252,6 +272,7 @@ private:
       }
       return {};
     };
+    QList<RuleRow> candidates;
     int delimiter = 0;
     while (auto left = next(raw, x, true)) {
       const auto line = raw.sliced(left->first, left->last-left->first);
@@ -278,7 +299,12 @@ private:
       const int previous = delimiter;
       boundary.consume(delimiter);
       if (previous != delimiter) continue;
-      if (!delimiter && !display && silent) continue;
+      if (!delimiter && !display && silent) {
+        if (document && (Markdown::RuleOwnership::candidate(line) ||
+                         Markdown::RuleOwnership::candidate(SourceFormat::tablePayload(line))))
+          candidates.append(RuleRow{y,*left});
+        continue;
+      }
       if (!delimiter) {
         while (left->last<raw.size()) {
           const int past=references.displayEnd(left->last);
@@ -302,6 +328,7 @@ private:
       lines.append({*right, *left});
     }
     if (next(body, y)) rollback();
+    else if (!candidates.isEmpty()) bindRules(candidates,body,document);
   }
 public:
   // Compare at the original column, never by searching for an equal
@@ -349,6 +376,11 @@ public:
     return line && line->body.first==block.position() && line->body.last==block.position()+block.length()-1 &&
            references.skip(line->raw.first)==line->raw.last+1;
   }
+  std::optional<Slice> ruleAt(int oldPosition) const {
+    const auto it=rulers.constFind(oldPosition);
+    if (it==rulers.cend()) return {};
+    return it.value();
+  }
   int terminal() const { return terminalPoint; }
   // Projecting the caret after a final fence moves no existing owner.
   void setTerminal(int sourceEnd) { terminalPoint=sourceEnd; }
@@ -366,6 +398,16 @@ public:
     const auto it = std::lower_bound(lines.cbegin(), lines.cend(), body,
         [](const Line &line, int pos) { return line.body.last < pos; });
     if (it == lines.cend() || body < it->body.first) return {};
+    return *it;
+  }
+  // Reverse the same ordered binding, without assigning a hidden gap
+  // or a skipped reference definition to an equal-looking neighbour.
+  std::optional<Line> sourceLineAt(int raw) const {
+    if (raw<0) return {};
+    const auto it=std::lower_bound(lines.cbegin(),lines.cend(),raw,
+        [](const Line &line,int pos) { return line.raw.last<pos; });
+    if (it==lines.cend() || it->raw.first<0 || it->raw.last<0 ||
+        !SwitchKernel::contains(it->raw.first,it->raw.last,raw)) return {};
     return *it;
   }
   // Compute the two neighbours in pre-command coordinates. An empty
@@ -480,7 +522,8 @@ public:
     const auto tables = Markdown::tables(doc);
     lines.clear();
     edges.clear();
-    const auto *literal = blocks.any(Summary::Fence) ? doc : nullptr;
+    rulers.clear();
+    const auto *literal = blocks.any(Summary::Fence | Summary::Ruler) ? doc : nullptr;
     if (tables.isEmpty()) bindLines(source, body, literal);
     const bool lists = blocks.current(doc) && blocks.any(Summary::ListItem);
     if (!lists && tables.isEmpty()) {
@@ -556,7 +599,7 @@ public:
         if (ordinal>=0) {
           const int first=index.starts.at(index.tables.at(ordinal).first);
           const int limit=TableCss::attached(source,first).first;
-          map.sourceStart[edge]=qMin(map.sourceStart.at(edge),limit);
+          map.sourceStart[edge]=map.sourceStart.at(edge)<0 ? limit : qMin(map.sourceStart.at(edge),limit);
         }
       }
       oldStop=edge+run.length;

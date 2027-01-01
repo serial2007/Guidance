@@ -1,4 +1,4 @@
-(* Connect the actual QString::contains decisions to the character-level
+(* Connect the extracted per-unit protection decisions to the character-level
    conditions used by the outer-link proof. Other guarding observations
    may independently request quoting. *)
 From Corelib Require Import Lists.ListDef.
@@ -29,17 +29,7 @@ Proof.
  unfold codeInLabel,codeGuard. rewrite <-found. now destruct extra,(any labelRisk s).
 Qed.
 Lemma math_choice extra s : mathInLabel extra s=mathGuard extra s.
-Proof.
- unfold mathInLabel,mathGuard,mathRisk.
- rewrite (union (fun x=>orb (labelRisk x) (Nat.eqb x 36))
-                (fun x=>orb (orb (Nat.eqb x 10) (Nat.eqb x 13)) (Nat.eqb x 96))).
- rewrite (union labelRisk (fun x=>Nat.eqb x 36)).
- rewrite (union (fun x=>orb (Nat.eqb x 10) (Nat.eqb x 13)) (fun x=>Nat.eqb x 96)).
- rewrite (union (fun x=>Nat.eqb x 10) (fun x=>Nat.eqb x 13)).
- rewrite !occurs,<-found.
- now destruct extra,(any labelRisk s),(any (Nat.eqb 36) s),(any (Nat.eqb 10) s),
-    (any (Nat.eqb 13) s),(any (Nat.eqb 96) s).
-Qed.
+Proof. reflexivity. Qed.
 
 Definition guard p :=
  match p with

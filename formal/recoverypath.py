@@ -55,9 +55,9 @@ def slots(m):
     expect(issue["inner"][1],("=",("operator[]","out.sourceStart","b"),"token.anchor"))
     expect(x,("=","x",("+","a","1")))
     expect(y,("=","y",("+","b","1")))
-    missing=s[12]["inner"][-1]["inner"][-1]
-    expect(missing["inner"][0],("&&",("<","at","0"),("operator==",("out.plain.at","i"),"marker")))
-    expect(missing["inner"][1],("=","boundary",("-","1")))
+    missing=s[11]["inner"][-1]["inner"]
+    expect(missing[1]["inner"][0],("||",(">=","at","0"),("operator!=",("out.plain.at","i"),"10")))
+    checked(missing[1]["inner"][1]["kind"]=="ContinueStmt","no anchor assigned to an unpaired object")
     return """From Corelib Require Import Lists.ListDef.
 Require Import EditRender OwnerKernel OwnerPath CellSpellingProgram.
 (* The four placement fields are observed as canonical source values.
@@ -105,7 +105,7 @@ def fragments(m):
     expect(send["inner"][1],("out.insertText",((("fragment.text",),"mid"),("-","a",pos),("-","z","a")),
            ("fragment.charFormat",)))
     expect(init(row[6],"row"),("slice.begin",))
-    returned(row[7],((("rect","row","pure",False,"default"),"render"),"row","default"))
+    returned(row[7],((("rect","row","pure",False),"render"),"row","default"))
     route=m["liveGapSource"]
     empty=("if",("verbatim","first"),("rect",),
            ("isolateCellMarkup","this.markdown","left","right",("defaultValue","QString")))
@@ -168,18 +168,14 @@ def seams(m):
     expect(jump,('=','i','past'))
     checked(done['kind']=='ContinueStmt' and
             not any(x.get('name')=='codeSpans' for x in walk(no)),'no rejected pair')
-    gate,locate,both=m['codeSeam']
+    gate,parse,locate,both=m['codeSeam']
     checked(early(gate,False)==('||',('>=','left','right'),
               ('!',('joins',('source.first','left'),('source.sliced','right')))),'two raw edges')
-    first,end,past,parse,each,absent=init(locate,'atEdge')['inner'][-1]['inner']
-    expect(init(first,'first'),('+',('construct','int',((('source.first','at'),'lastIndexOf'),'10','default')),'1'))
-    expect(init(end,'end'),('source.indexOf','10','at','default'))
-    expect(init(past,'past'),('if',('<','end','0'),('construct','int',('source.size',)),('construct','int','end')))
-    expect(init(parse,'map'),('buildMarkdownCursorMap',
-         ((('source.sliced','first',('-','past','first')),'toString'),),'default','default','default'))
+    expect(init(parse,'map'),('buildMarkdownCursorMap',('source.toString',),True,'default','default'))
+    each,absent=init(locate,'atEdge')['inner'][-1]['inner']
     expect(each['inner'][1]['inner'][0]['inner'][-1],'map.codeSpans')
     checked(early(each['inner'][-1],True)==('==',('if','opener','span.first','span.past'),
-            ('-','at','first')),'row relative endpoint')
+            'at'),'absolute endpoint in same scope')
     returned(absent,False)
     returned(both,('&&',('operator()','atEdge','left',False),('operator()','atEdge','right',True)))
     empty,body=m['isolateCellMarkup'][0]['inner']

@@ -8,9 +8,11 @@ a per-line parser has independently recovered all the same spans.
 import json
 import re
 if __package__:
+    from .fastpath import none_of
     from .frames import methods, expect, init, early, returned
     from .viewport import editor_declaration, walk, expr, checked, unique, strip, ROOT
 else:
+    from fastpath import none_of
     from frames import methods, expect, init, early, returned
     from viewport import editor_declaration, walk, expr, checked, unique, strip, ROOT
 
@@ -31,11 +33,12 @@ def check_span(m):
         returned(done,"0")
     expect(m["InlineRows"][9]["inner"][0],("||",(">",("this.bytes.size",),("max",)),
            ("md_parse",("this.bytes.data",),("construct","MD_SIZE",("this.bytes.size",)),("&","parser"),"this")))
-    for event,op in ((close,"++"),(update,"--")):
+    for event,op in ((close,"append"),(update,"removeLast")):
         _,branch,done=event["inner"][-1]["inner"]
         expect(branch["inner"][0],("opaque","kind"))
         step=branch["inner"][1]
-        checked(step.get("opcode")==op and step["inner"][0].get("name")=="depth","paired opaque depth")
+        checked([n.get("name") for n in walk(step) if n.get("kind")=="MemberExpr"]==[op,"isolated"],
+                "opaque scopes must enter and leave in LIFO order")
         returned(done,"0")
     body,done=text["inner"][-1]["inner"]
     checked([x["referencedDecl"]["name"] for x in walk(body) if x.get("kind")=="DeclRefExpr"]
@@ -65,7 +68,7 @@ def check_span(m):
     _, scan, shift, result = m["damage"]
     row, label = scan["inner"][-1]["inner"]
     expect(init(row,"r"),("this.rows.at","i"))
-    expect(label,("result.setBit","i",("unfinishedLabel","r.brackets","r.fault")))
+    expect(label,("result.setBit","i",("unfinishedLabel","r.unresolved","r.fault")))
     expect(shift["inner"][1]["inner"][0]["inner"][-1],"this.spans")
     expect(shift["inner"][-1],("paired.append",("fields",("+","offset","span.first"),("+","offset","span.last"))))
     returned(result,"result")
@@ -83,7 +86,7 @@ def check_damage(m):
     expect(soft["inner"][0],("==","type","MD_TEXT_SOFTBR"))
     expect(soft["inner"][1],("=",(prev,"soft"),True))
     expect(emit,("=","this.emitted",True))
-    expect(opaque,("=","this.opaqueAtBreak",(">","this.depth","0")))
+    expect(opaque,("=","this.opaqueAtBreak",("this.nested",)))
     returned(stop,None)
     checked(early(calls[2],None)==("!",("addressed","offset","count",("this.bytes.size",))),
             "synthetic event has no source address")
@@ -91,19 +94,21 @@ def check_damage(m):
     expect(init(calls[6],"target"),("operator[]","this.rows","this.row"))
     checked(early(calls[8],None)==("!",("inRow","target.first","end","point")), "row half-open")
     gate, own = calls[9]["inner"]
-    expect(gate,("joinedBreak",("==","type","MD_TEXT_CODE"),(">","this.depth","0"),
+    expect(gate,("joinedBreak",("==","type","MD_TEXT_CODE"),("this.nested",),
                  ("syntaxBreak",(">=","this.previous","0"),"this.emitted","this.opaqueAtBreak")))
     expect(own["inner"][-1],("=",(("operator[]","this.rows","i"),"opaqueBreak"),True))
     expect(calls[12],("=","target.ink",True))
     expect(calls[15],("this.include",("fields","this.row","this.row")))
-    condition, mark=calls[16]["inner"]
-    expect(condition,("&&",("claimed",("==","type","MD_TEXT_CODE"),(">","this.depth","0")),
+    expect(calls[16],("=","target.past",("qMax","target.past",("qMin","end",("+","point","count")))))
+    condition, mark=calls[17]["inner"]
+    expect(condition,("&&",("claimed",("==","type","MD_TEXT_CODE"),("this.nested",)),
                       ("!",("this.literalBytes.isEmpty",))))
     first, fill=mark["inner"]
     expect(init(first,"first"),("-","point",("construct","int",("&&",(">","point","target.first"),
             ("==",("operator[]","this.bytes",("-","point","1")),"92")))))
     expect(fill,("this.literalBytes.fill",False,"first",("+","point","count")))
-    checked(early(calls[17],None)==("!=","type","MD_TEXT_NORMAL"), "only normal text can open punctuation")
+    checked(early(calls[18],None)==("||",("this.quotedEvent","type","point","count","end","target"),("!=","type","MD_TEXT_NORMAL")), "only normal text can open punctuation")
+    expect(init(calls[19],"part"),("this.bytes.sliced","point",("qMin",("construct","qsizetype","count"),("-","end","point"))))
     checked(literals(calls[20])==['"]:"'], "empty definition spelling")
     definition=strip(calls[20]["inner"][0])
     right=[]
@@ -132,10 +137,7 @@ def check_damage(m):
     expect(action["inner"][0],("=","this.fault",True))
     returned(action["inner"][1],None)
     expect(init(underscores,"underscores"),("part.count","95"))
-    _, left, right, skip, _, _, _, _, flag = scan["inner"][-1]["inner"]
-    checked(list(map(expr,left["inner"]))==[("==","c","91"),("++","this.brackets")], "opening bracket")
-    checked(list(map(expr,right["inner"]))==[("&&",("==","c","93"),"this.brackets"),
-            ("--","this.brackets")], "closing bracket")
+    _, skip, _, _, _, _, flag = scan["inner"][-1]["inner"]
     expect(skip["inner"][0],("!",("punctuation","c")))
     checked(skip["inner"][1]["kind"]=="ContinueStmt", "non-run")
     expect(flag["inner"][0],("unfinished","c",("-","i","start"),"underscores","left","right"))
@@ -144,22 +146,23 @@ def check_damage(m):
 
 def check_definitions(m, transform):
     _, scan, _ = m["continuations"]
-    checked(literals(scan)==['u"]:"','u"]("','u"]["'], "reference and destination fields")
+    checked(literals(scan)==['u"]:"'], "reference field")
     protect, _, first, flag, _, destination, batch, target=scan["inner"][-1]["inner"]
     expect(protect["inner"][1],("result.setBit","i"))
     expect(init(first,"start"),"i")
     expect(init(flag,"definition"),False)
     col=("operator[]","lines","n")
-    gate,probe=strip(init(destination,"target"))["inner"]
-    expect(gate,(">","start","0"))
-    name,edge,link,ref=strip(probe)["inner"]
-    expect(name,"targetContinuation")
-    expect(edge,(("operator[]","this.rows",("-","start","1")),"lineBreak"))
-    for node in (link,ref):
-        expect(strip(node)["inner"][0],(("operator[]","lines",("-","start","1")),"contains"))
-    condition, mark=batch["inner"][-1]["inner"]
+    expect(init(destination,"past"),("this.targetEnd","lines","start","i"))
+    start,_,limit,inc,body=batch["inner"]
+    expect(init(start,"n"),"start")
+    expect(limit,("<","n","i"))
+    expect(inc,("++","n"))
+    inside,branch=body["inner"]
+    expect(init(inside,"inside"),("&&",("<","n","past"),("||","preparing",("<",("+","n","1"),"past"))))
+    condition,mark=branch["inner"]
     expect(condition,("||",(("operator[]","this.rows","n"),"opaqueBreak"),("hiddenDefinition",(("operator[]","this.rows","n"),"ink"),
-                      ((((col,"trimmed"),),"isEmpty"),),("||","definition","target"))))
+                      ((((col,"trimmed"),),"isEmpty"),),("||",("&&","preparing","definition"),"inside"))))
+    expect(target["inner"][0],("&&","start",("<","start","past")))
     expect(mark,("result.setBit","n"))
     expect(target["inner"][1],("result.setBit",("-","start","1")))
     # A parsed definition must leave the preparation loop before the
@@ -170,7 +173,8 @@ def check_definitions(m, transform):
     op, dest, value=use["inner"]
     expect(op,"operator=")
     expect(dest,"inlineRows")
-    method, rows=strip(value)["inner"]
+    method,rows,preparing=strip(value)["inner"]
+    expect(preparing,True)
     checked(method.get("name")=="continuations","definition consumer")
     ctor=unique(n for n in walk(method) if n.get("kind")=="CXXConstructExpr" and
                 n["type"]["qualType"]=="Markdown::InlineRows")
@@ -185,12 +189,13 @@ def check_definitions(m, transform):
 
 
 def check_shield(m):
-    refs,copy,cells,_,bytes_,scan,unit,loop,result=m["shield"]
+    copy,cells,bypass,bytes_,scan,unit,loop,result=m["shield"]
     checked(list(map(expr,strip(init(scan,"scan"))["inner"]))==["raw",True],"capture projected bytes")
-    checked(literals(refs)==['u"]:"','u"]("'],"inspect reference definitions and link targets")
+    none_of(bypass,"syntax","hiddenMarker")
+    returned(bypass["inner"][1],"syntax")
     expect(cells["inner"][1]["inner"][0]["inner"][-1],("collect","source"))
     expect(cells["inner"][-1],("fill_n",("+",("syntax.begin",),"cell.start"),("cell.spelling.size",),"120"))
-    expect(init(bytes_,"raw"),("syntax.toUtf8",))
+    expect(init(bytes_,"raw"),("encode", "syntax"))
     expect(init(copy,"syntax"),"source")
     expect(init(unit,"unit"),"0")
     start,_,cond,step,body=loop["inner"]
@@ -206,26 +211,12 @@ def check_shield(m):
     expect(patch["inner"][1],("operator=",("operator[]","syntax","unit"),"120"))
     expect(bump,("+=","unit",("if",(">=","ch","240"),"2","1")))
     returned(result,"syntax")
-    _,_,origin,owner,_,tags,result=m["mathSyntax"]
-    expect(init(origin,"original"),"text")
-    expect(init(owner,"styles"),"original")
-    close,accept=tags["inner"][-1]["inner"][-2]["inner"][1]["inner"]
-    expect(init(close,"close"),("styles.close","stop"))
-    expect(accept["inner"][0],("close.hasMatch",))
-    expect(accept["inner"][1],("=","stop",("close.capturedEnd","default")))
-    start,_,cond,step,patch=tags["inner"][-1]["inner"][-1]["inner"]
-    expect(init(start,"i"),("tag.capturedStart","default"))
-    expect(cond,("<","i","stop"))
-    expect(step,("++","i"))
-    point=("operator[]","original","i")
-    expect(patch["inner"][0],("||",("operator==",point,"36"),("operator==",point,"92")))
-    expect(patch["inner"][1],("operator=",("operator[]","text","i"),"120"))
-    returned(result,"text")
+    returned(unique(m["mathSyntax"]),("apply",("move","text")))
 
 
 def extract_inline_scope(translate_header):
     hd="document/inlinescope.h"
-    m=methods(hd,"Markdown::InlineRows",{"damage":2,"continuations":1,"close":0,"include":1,"text":3,
+    m=methods(hd,"Markdown::InlineRows",{"damage":2,"continuations":2,"close":0,"include":1,"text":3,
               "InlineRows":2,"shield":1,"mathSyntax":1})
     m.update(methods(hd,"Markdown::InlineRows::Row",{"literal":1}))
     transform=editor_declaration("../document/sourceformat.cpp","SourceFormat::(anonymous namespace)::transform",
@@ -312,17 +303,20 @@ def check_cells(m, paragraphs):
     _,_,index,tables,_=m["collect"]
     expect(init(index,"index"),("blockSources","source"))
     loop=unique(tables["inner"][-1]["inner"])["inner"][-1]["inner"]
-    fields=loop[-1]
-    expect(fields["inner"][1]["inner"][0]["inner"][-1],("tableCells","line","table.columns"))
-    trim,field,split,skip,append=fields["inner"][-1]["inner"]
-    expect(trim,("trimCellPadding","line","a","z"))
-    expect(init(field,"field"),((("construct","QStringView","line"),"sliced"),"a",("-","z","a")))
-    expect(init(split,"at"),("separator","field"))
-    expect(skip["inner"][0],("<","at","0"))
+    skip,start,line,guard,fields=loop
+    expect(skip["inner"][0],("==","row",("+","table.first","1")))
+    expect(init(start,"start"),("index.starts.at","row"))
+    expect(init(line,"line"),("source.mid","start",("-",("-",("index.starts.at",("+","row","1")),"1"),"start")))
+    expect(guard["inner"][0],("!",("line.contains","opening","default")))
+    expect(fields["inner"][1]["inner"][0]["inner"][-1],("fields","line","table.columns"))
+    skip,field,split,append=fields["inner"][-1]["inner"]
+    expect(skip["inner"][0],("!",("part.literal",)))
     checked(skip["inner"][1]["kind"]=="ContinueStmt","only recognized code")
+    expect(init(field,"field"),((("construct","QStringView","line"),"sliced"),"part.first",("-","part.stop","part.first")))
+    expect(init(split,"at"),"part.separator")
     language=("field.sliced",("opening.size",),("-","at",("opening.size",)))
     code=("field.sliced",("+","at","2"),("-",("-",("-",("field.size",),("closing.size",)),"at"),"2"))
-    expect(append,("result.append",("fields",("+","start","a"),("field.toString",),
+    expect(append,("result.append",("fields",("+","start","part.first"),("field.toString",),
                                   ((language,"toString"),),((code,"toString"),))))
     quick,index,_,first,forward,last,result=paragraphs
     expect(quick["inner"][0],("!",("field.contains","cellBreak","default")))
@@ -362,8 +356,8 @@ def code_program():
         value=json.loads(unique(re.findall(r'static constexpr QStringView '+k+r'=u(".*");',code)))
         edges.append(value)
         decls.append("Definition code"+k.title()+" : Text := "+units(value)+".")
-    writer=editor_declaration("../document/markdown.h","Markdown::codeCellSource","FunctionDecl","codeCellSource")
-    _,_,_,_,lang,css,style,body,replacements,emit=unique(n for n in writer["inner"]
+    writer=editor_declaration("../document/markdown.h","Markdown::codeCellRange","FunctionDecl","codeCellRange")
+    lines,scan,lang,css,style,body,emit=unique(n for n in writer["inner"]
                                                if n.get("kind")=="CompoundStmt")["inner"]
     expect(init(lang,"lang"),("languageToken",((("b.blockFormat",),"stringProperty"),"BlockCodeLanguage")))
     expect(init(css,"css"),("fenceCss","b"))
@@ -372,7 +366,14 @@ def code_program():
     checked(marker=='" style="' and [json.loads(s) for s in literals(style)]==[marker],
             "code cell style wrapper")
     decls.append("Definition cellStyleMarker : Text := "+units(marker)+".")
-    expect(init(body,"body"),((("lines.join","10"),"toHtmlEscaped"),))
+    expect(scan["inner"][-1]["inner"][0]["inner"][0],("!",("sameCodeBlock","b","line")))
+    expect(init(body,"body"),("codeCellPayload",("lines.join","10")))
+    attr=unique(x for x in walk(style["inner"][1]) if x["kind"]=="CallExpr")
+    expect(attr,("attribute","css",True,False))
+    payload=editor_declaration("../document/markdown.h","Markdown::codeCellPayload","FunctionDecl","codeCellPayload")
+    content,replacements,ret=payload["inner"][-1]["inner"]
+    expect(init(content,"body"),("text.toHtmlEscaped",))
+    returned(ret,"body")
     checked([json.loads(s) for s in literals(emit)]==[edges[0],'">',edges[1]] and
             [n["referencedDecl"]["name"] for n in walk(emit) if n.get("kind")=="DeclRefExpr"]==
             ["operator+"]*4+["lang","body"],"writer and reader code wrappers")
@@ -440,4 +441,82 @@ Definition codeCell (s:Text) :=
   | _=>None end.
 Definition cellOpaque s := match codeCell s with Some _=>true|None=>false end.
 Definition paragraphMarker : Text := 38::35::120::50::48::50::57::59::[].
+"""
+
+
+def lower_target(m):
+    first,prior,head,gate,index,loop,locate,miss,_,target,edge,append,kind,close,stop,result=m["targetEnd"]
+    checked(early(first,"start")==("!","start"),"first row has no incoming edge")
+    expect(init(prior,"prior"),("this.rows.at",("-","start","1")))
+    expect(init(head,"head"),("lines.at",("-","start","1")))
+    test,skip=gate["inner"]
+    checked(test["opcode"]=="!" and literals(test)==['u"]("','u"]["'],"link and reference prefixes")
+    fn,hard,link,ref=strip(unique(test["inner"]))["inner"]
+    expect(fn,"targetContinuation")
+    expect(hard,"prior.lineBreak")
+    returned(skip,"start")
+    for node in (link,ref):
+        expect(strip(node)["inner"][0],"head.contains")
+    expect(init(index,"first"),"0")
+    begin,_,limit,inc,body=loop["inner"]
+    expect(init(begin,"p"),"prior.first")
+    expect(limit,("<","p","prior.past"))
+    expect(inc,("++","p"))
+    b,count=body["inner"]
+    expect(init(b,"b")["inner"][0],("operator[]","this.bytes","p"))
+    expect(count["inner"][0],("!=",("&","b","192"),"128"))
+    expect(count["inner"][1],("+=","first",("if",(">=","b","240"),"2","1")))
+    nxt=("+","first","1")
+    unit=("operator[]","head",nxt)
+    expect(locate["inner"][0],("&&",("<",nxt,("head.size",)),("||",
+           ("operator!=",("operator[]","head","first"),"93"),("&&",("operator!=",unit,"40"),("operator!=",unit,"91")))))
+    expect(locate["inner"][1],("++","first"))
+    checked(early(miss,"start")==(">=",nxt,("head.size",)),"hidden suffix only")
+    expect(init(target,"target"),("head.mid",nxt,"default"))
+    expect(init(edge,"edge"),("target.size",))
+    begin,_,limit,inc,put=append["inner"]
+    expect(init(begin,"n"),"start")
+    expect(limit,("<","n","stop"))
+    expect(inc,("++","n"))
+    expect(put,("operator+=","target",("operator+","10",("lines.at","n"))))
+    expect(init(kind,"kind"),("if",("operator==",("target.front",),"40"),"Target","Label"))
+    expect(init(close,"close"),("close","target","0","kind"))
+    checked(early(stop,"start")==("<","close","edge"),"only a cross-line closer")
+    returned(result,("+","start",((((("construct","QStringView","target"),"first"),"close"),"count"),"10","default")))
+    return target_program
+
+
+def extract_target():
+    m=methods("document/inlinescope.h","Markdown::InlineRows",{"targetEnd":3})
+    return lower_target(m)
+
+
+target_program="""From Corelib Require Import Lists.ListDef.
+Require Import EditRender InlineProgram SourceLex LocationLoop MathProgram ParserBytes.
+Require InlineScope.
+Fixpoint suffix (s:Text) :=
+ match s with
+ | []=>[]
+ | c::t=>if andb (Nat.eqb c 93) (orb (Nat.eqb (peek t) 40) (Nat.eqb (peek t) 91))
+         then t else suffix t
+ end.
+Definition following ls := flat_map (fun l:Text=>LF::l) ls.
+Definition targetKind (s:Text) := if Nat.eqb (peek s) 40 then Target else Label.
+Definition crossed head ls :=
+ let group:=head++following ls in
+ match close (targetKind head) 0 group with
+ | None=>0
+ | Some n=>if Nat.ltb n (length head) then 0 else breaks (firstn n group)
+ end.
+Definition incoming start lineBreak head before ls :=
+ let enabled:=targetContinuation lineBreak (InlineScope.hasPair 40 head) (InlineScope.hasPair 91 head) in
+ if andb (negb (Nat.eqb start 0)) enabled then
+ match suffix (skipn (advance before) head) with
+ | []=>start
+ | s=>start+crossed s ls
+ end else start.
+Definition preserve preparing n past :=
+ andb (Nat.ltb n past) (orb preparing (Nat.ltb (n+1) past)).
+Definition keep preparing n past ink blank definition opaqueBreak :=
+ orb opaqueBreak (hiddenDefinition ink blank (orb (andb preparing definition) (preserve preparing n past))).
 """

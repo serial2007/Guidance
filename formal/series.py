@@ -125,15 +125,19 @@ def grouping(m,state):
         ((("this.past.last",),"continues"),"block","local","oldCount","newCount","closed"):
           "(continues old rank local before after sealed)"})
     expect(save["inner"][0]["inner"][-1]["inner"][0],
-        ("this.past.append",("capture",("this.mirror.get",),"block",("+","pos","removed"),"pos",
+        ("this.past.append",("capture",("this.mirror.get",),"block","pos","pos",
                             "oldCount","newCount","closed")))
     expect(attach["inner"][0],("!",("this.past.isEmpty",)))
-    observed,size,main,others=attach["inner"][1]["inner"]
+    observed,size,rewind,main,others=attach["inner"][1]["inner"]
     expect(init(observed,"recorded"),(("this.past.last",),"recorded"))
     expect(init(size,"length"),("-",(arrow("this.doc","characterCount"),),"1"))
     expect(main,("recorded.record","input.receipt","length"))
     expect(others["inner"][1]["inner"][0]["inner"][-1],"input.extra")
-    expect(others["inner"][-1],("recorded.record","item","length"))
+    expect(rewind["inner"][1]["inner"][0]["inner"][-1],"input.extra")
+    expect(rewind["inner"][-1],("+=","length",("-","item.removed","item.added")))
+    advance,issue=others["inner"][-1]["inner"]
+    expect(advance,("+=","length",("-","item.added","item.removed")))
+    expect(issue,("recorded.record","item","length"))
     expect(reset,("this.serialized.reset",))
     expect(clear,("this.future.clear",))
     expect(m["record"][22],("=","this.newCommand",("||","this.automatic","this.projecting")))
@@ -153,7 +157,19 @@ def series(m,state,ranges):
     return ("""From Corelib Require Import Lists.ListDef.
 Require Import EditRender Transfer RefHistoryProgram.
 Import LocalLists.
-""" + projection(m)+admission(m,state)+grouping(m,state)+receipts(ranges,m))
+""" + projection(m)+admission(m,state)+grouping(m,state)+receipts(ranges,m)+"""
+(* before and after are different coordinates when a later, earlier
+   cut shifts the seam. StepRanges uses only the evolving before. *)
+Definition Receipt := (nat*nat*nat*nat)%type.
+Fixpoint rewindLengths (extra:list Receipt) n:=
+ match extra with []=>n | (_,d,_,k)::t=>rewindLengths t (n+d-k) end.
+Fixpoint recordRest {A} (items:list Receipt) n (saved:option (list (option A))):=
+ match items with []=>saved | (j,d,_,k)::t=>
+ let size:=n+k-d in recordRest t size (recordCut saved j d k size) end.
+Definition recordGroup {A} (item:Receipt) extra total (saved:option (list (option A))) :=
+ let '(j,d,_,k):=item in let size:=rewindLengths extra total in
+ recordRest extra size (recordCut saved j d k size).
+""")
 
 
 def extract_series():

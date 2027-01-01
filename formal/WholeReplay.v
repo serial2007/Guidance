@@ -70,13 +70,14 @@ Definition replayWhole v src dst :=
    match decode data with
    | None=>None
    | Some d=>let state:=fragment entry0 in
-     let pos:=Nat.min (Nat.min (selectionStart state) (selectionEnd state)) (length data-1) in
-     Some (shown d next (root entry0) (originId entry0) pos pos,remaining,moved)
+     let place:=fun i=>Nat.min i (length data-1) in
+     Some (shown d next (root entry0) (originId entry0)
+       (place (selectionStart state)) (place (selectionEnd state)),remaining,moved)
    end
  end.
-Definition caret h t a p := Nat.min (Nat.min a p) (length (tape (h::t))-1).
+Definition caret h t p := Nat.min p (length (tape (h::t))-1).
 Definition project h t a p position version id :=
- let i:=caret h t a p in shown (h::t) position version id i i.
+ shown (h::t) position version id (caret h t a) (caret h t p).
 
 Theorem whole_step h t new rows_ a p x y n m pair savedId nowId old current src dst :
  let v:=shown (new::rows_) (requireSide pair) current nowId x y in
@@ -100,12 +101,12 @@ Definition wholeCycle v src dst :=
 Theorem whole_roundtrip h t new rows_ a p x y n m pair savedId nowId old current src dst :
  let v:=shown (new::rows_) (requireSide pair) current nowId x y in
  let undo:=make h t a p n m pair old savedId in
- let i:=caret h t a p in
+ let i:=caret h t a in let j:=caret h t p in
  wholeCycle v (undo::src) dst=
  Some (project new rows_ x y (requireSide pair) current nowId,dst,
-       make h t i i n m pair old savedId::src).
+       make h t i j n m pair old savedId::src).
 Proof.
- intros v undo i. unfold wholeCycle,v,undo. rewrite whole_step.
+ intros v undo i j. unfold wholeCycle,v,undo. rewrite whole_step.
  unfold project at 1. cbv zeta. change (restoreSide pair) with (requireSide (invertStops pair)).
  rewrite whole_step,flip_twice. reflexivity.
 Qed.

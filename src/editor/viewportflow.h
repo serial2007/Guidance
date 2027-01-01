@@ -9,6 +9,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QPainter>
 #include <QTextList>
+#include <cmath>
 #include <memory>
 #include <numeric>
 #include <functional>
@@ -659,7 +660,28 @@ public:
     // of the next logical block, not the previous block's final glyph.
     return start + p;
   }
-  void draw(QPainter *p, const QPalette &palette, QPointF at, const QRectF &clip,
+private:
+  QRectF cutBand(QRectF box, qreal first, qreal last) const {
+    if (cutTop) box.setTop(qMax(box.top(),first));
+    if (cutBottom) box.setBottom(qMin(box.bottom(),last));
+    return box;
+  }
+  QRectF paintBand(const QTransform &device, const QRectF &clip, qreal first, qreal last) const {
+    if (device.type()>QTransform::TxScale || !device.isInvertible() || device.m22()<=0)
+      return cutBand(clip,first,last);
+    // Round dirty edges outwards, but quantize each shared table edge
+    // once in device space. An empty intersection must not be normalized
+    // into a positive rectangle by the inverse transform.
+    auto pixels=QRectF(device.mapRect(clip).toAlignedRect());
+    if (cutTop || cutBottom) {
+      const auto edge=[&device](qreal y) { return std::round(device.map(QPointF(0,y)).y()); };
+      pixels=cutBand(pixels,edge(first),edge(last));
+      if (pixels.isEmpty()) return {};
+    }
+    return device.inverted().mapRect(pixels);
+  }
+public:
+  void draw(QPainter *p, const QPalette &palette, QPointF at, qreal past, const QRectF &clip,
             const QList<QAbstractTextDocumentLayout::Selection> &ranges, int cursor,
             Render::Images *images) const {
     QAbstractTextDocumentLayout::PaintContext context;
@@ -680,15 +702,7 @@ public:
       context.selections.append({c, range.format});
     }
     if (clip.isEmpty()) return;
-    // A dirty rectangle covers every device pixel it touches. Rounding
-    // its far edge to the nearest pixel can drop the final row or column.
-    // Apply table seams afterwards so neighbouring leaves never overlap.
-    auto band = clip;
-    const auto device = p->deviceTransform();
-    if (device.type() <= QTransform::TxScale && device.isInvertible())
-      band = device.inverted().mapRect(QRectF(device.mapRect(clip).toAlignedRect()));
-    if (cutTop) band.setTop(qMax(band.top(), at.y()));
-    if (cutBottom) band.setBottom(qMin(band.bottom(), at.y()+advance));
+    const auto band=paintBand(p->deviceTransform(),clip,at.y(),past);
     if (band.isEmpty()) return;
     context.clip = band.translated(-offset);
     p->save();
@@ -1198,7 +1212,7 @@ public:
     if (!current())
       return;
     for (int i = visible.span.first; i < visible.span.end; ++i)
-      visible.piece(i)->draw(p, palette, {0, local(i)}, clip, ranges, cursor, images);
+      visible.piece(i)->draw(p, palette, {0, local(i)}, local(i+1), clip, ranges, cursor, images);
   }
 };
 static_assert(ViewportFlow::lineTarget(-3.75, 15, 20) == -5. &&

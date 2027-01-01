@@ -216,7 +216,8 @@ Definition choice m (separate force:bool) source :=
       | Some answer=>answer | None=>(true,protectedTex source) end.
 Definition spell m separate force source :=
   let '(d,payload):=choice m separate force source in candidate d m payload.
-Definition formulaText m s := spell m false false s.
+Definition authored m separate cell label s := spell m separate (collisions cell label s) s.
+Definition formulaText m s := authored m false false false s.
 """
 
 
@@ -238,20 +239,32 @@ def payload_program(m,marker):
             ('&&',('&&',('>',('value.size',),('prefix.size',)),('value.startsWith','prefix','default')),
              ('value.endsWith','58')),'one layer of payload quoting')
     returned(ordinary,('value.toString',))
-    gate=strip(m['needsProtection'][0]['inner'][0])
-    expect(gate['inner'][1],("&&","label",("||",("||",("||",
-        ("source.contains","91","default"),("source.contains","93","default")),
-        ("source.contains","92","default")),("source.contains","36","default"))))
-    for _ in range(7):
-        checked(gate['opcode']=='||','extra reasons for a protected spelling')
-        gate=strip(gate['inner'][0])
-    expect(gate,('||',('||',('source.isEmpty',),('operator!=',('source.trimmed',),'source')),
-                 ('source.startsWith','prefix','default')))
+    gate,loop,done=m["needsProtection"]
+    checked(early(gate,True)==('||',('||',('source.isEmpty',),('operator!=',('source.trimmed',),'source')),
+                 ('source.startsWith','prefix','default')),"ordinary payload")
+    start,_,end,inc,body=loop["inner"]
+    expect(init(start,"i"),"0")
+    expect(end,("<","i",("source.size",)))
+    expect(inc,("++","i"))
+    unit,next_,risk=body["inner"]
+    def char(i): return ((("operator[]","source",i),"unicode"),)
+    expect(init(unit,"c"),char("i"))
+    step=("+","i","1")
+    expect(init(next_,"next"),("if",("<",step,("source.size",)),char(step),"0"))
+    checked(early(risk,True)==("conflict","c","next",("alpha","next"),"cell","label"),"contextual guard")
+    returned(done,False)
     import json
     prefix='::'.join(str(c) for c in json.loads(marker.removeprefix('u')).encode('ascii'))
     return '''From Corelib Require Import Lists.ListDef.
 Require Import EditRender SourceLex LinkWireProgram.
+Require FormulaGuard HtmlKernel.
 Definition prefix:Text := %s::[].
+Fixpoint collisions (cell label:bool) (s:Text) :=
+ match s with
+ | []=>false
+ | c::rest=>let next:=match rest with []=>0 | v::_=>v end in
+   orb (FormulaGuard.conflict c next (HtmlKernel.alpha next) cell label) (collisions cell label rest)
+ end.
 Definition protectedTex s := prefix++attribute false false s++[58].
 Definition needsProtection s force :=
  orb (orb (orb (isEmpty s) (negb (same (trim s) s))) (starts prefix s)) force.
@@ -267,3 +280,62 @@ def extract_payload():
     declaration=editor_declaration("../document/formulasource.h","Formula::Payload::prefix","VarDecl","prefix")
     marker,=[x['value'] for x in walk(declaration) if x.get('kind')=='StringLiteral']
     return payload_program(m,marker)
+
+
+def continuation_program(s):
+    start,result,cover,base,copy,case,all_,body,fast,_,_,pending,trim,parse,ranges,more,done=s
+    checked(early(start,("fields","line","fieldDefault"))==("&&",("==","incoming","None"),
+            ("!",("mayHaveFormula","line"))),"a display continuation cannot take the ordinary fast path")
+    expect(init(result,"result"),("fields","line","fieldDefault"))
+    op,paint=init(cover,"cover")["inner"][-1]["inner"][0]["inner"]
+    expect(op,(">","end","start"))
+    expect(paint,("fill_n",("+",("result.text.data",),"start"),("-","end","start"),("construct","QChar","120")))
+    expect(init(base,"first"),"0")
+    expect(init(copy,"projection"),("defaultValue","QString"))
+    expect(case["inner"][0],("!=","incoming","None"))
+    blank,mask,syntax,find,miss,stop,hide=case["inner"][1]["inner"]
+    checked(early(blank,("fields","line","fieldDefault"))==((("line.trimmed",),"isEmpty"),),"empty row barrier")
+    expect(mask,("operator=","projection",("shield","line")))
+    expect(init(syntax,"syntax"),("mathSyntax","projection"))
+    expect(init(find,"end"),("close","syntax","0",("==","incoming","Dollars"),True))
+    expect(miss["inner"][0],("<","end","0"))
+    whole,carry,ret=miss["inner"][1]["inner"]
+    expect(whole,("operator()","cover","0",("line.size",)))
+    expect(carry,("=","result.next","incoming"))
+    returned(ret,"result")
+    expect(stop,("=","first",("+","end","2")))
+    expect(hide,("operator()","cover","0","first"))
+    checked(early(all_,"result")==("==","first",("line.size",)),"nothing follows the closer")
+    expect(init(body,"body"),("if","first",("line.mid","first","default"),"line"))
+    checked(early(fast,"result")==("!",("mayHaveFormula","body")),"no new opener")
+    expect(init(pending,"open"),("-","1"))
+    expect(trim["inner"][0],"first")
+    expect(trim["inner"][1],("operator=","projection",("projection.mid","first","default")))
+    expect(parse,("maskMarkdown","body","ranges","ignored","nullptr",("&","open"),
+           ("if","first",("&","projection"),"nullptr")))
+    expect(ranges["inner"][-1],("operator()","cover",("+","first","item.start"),("+","first","item.end")))
+    expect(more["inner"][0],(">=","open","0"))
+    fill,kind=more["inner"][1]["inner"]
+    expect(fill,("operator()","cover",("+","first","open"),("line.size",)))
+    expect(kind,("=","result.next",("if",("operator==",("body.at","open"),"36"),"Dollars","Brackets")))
+    returned(done,"result")
+    return """From Corelib Require Import Lists.ListDef.
+Require Import EditRender SourceLex MathProgram.
+Inductive Result := Barrier | Carry | Resume (first:nat) (body projection:Text).
+Definition resume dollars line projection syntax :=
+ if blank line then Barrier else
+ match closeAt dollars true syntax with
+ | None=>Carry
+ | Some n=>let first:=n+2 in Resume first (skipn first line) (skipn first projection)
+ end.
+Definition issue first (item:Span):=(first+MathProgram.first item,first+stop item).
+"""
+
+
+def extract_continuation():
+    if __package__:
+        from .viewport import editor_declaration
+    else:
+        from viewport import editor_declaration
+    f=editor_declaration("../document/formulasource.h","Formula::syntax","FunctionDecl","syntax",definition=True)
+    return continuation_program(f['inner'][-1]['inner'])

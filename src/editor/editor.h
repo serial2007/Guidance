@@ -1,7 +1,10 @@
 #pragma once
+#include "document/columnbinding.h"
+#include "editor/switchmapping.h"
 #include "app/desktoplaunch.h"
 #include "document/delimiterkernel.h"
 #include "document/markupkernel.h"
+#include "document/markuptoken.h"
 #include "document/location.h"
 #include "document/typingkernel.h"
 #include "document/repairkernel.h"
@@ -10,11 +13,13 @@
 #include "editor/documentprogress.h"
 #include "editor/blocksummary.h"
 #include "editor/bodyowners.h"
+#include "editor/paragraphcommand.h"
 #include "editor/editedblocks.h"
 #include "editor/tableprojection.h"
 #include "editor/cursorcontext.h"
 #include "editor/draftlines.h"
 #include "editor/externalrows.h"
+#include "editor/reloadmapping.h"
 #include "editor/dictionarypanel.h"
 #include "editor/formulapanel.h"
 #include "editor/formattoolbar.h"
@@ -601,9 +606,13 @@ private:
   // A wrapped paragraph can correspond to one unwrapped source line.
   // Keep the precise inverse until the document or that coordinate changes.
   struct SwitchPositions {
-    std::weak_ptr<OutlinePair> pair;
-    int bodyRevision;
+    QPointer<const QTextDocument> body, source;
+    int bodyRevision, sourceRevision;
     ViewPosition before, after;
+    bool matches(bool raw, const QTextDocument *rich, const QTextDocument *plain) const {
+      return SwitchKernel::returning(before.raw==raw,body==rich,source==plain,
+                                     bodyRevision==rich->revision(),sourceRevision==plain->revision());
+    }
   };
   std::optional<SwitchPositions> lastSwitch;
   struct OutlineItem final : QTreeWidgetItem {
@@ -2232,18 +2241,7 @@ private:
     auto textRun=[&](int from,int end,int dest,int stop) {
       const auto a=QStringView(base.plain).sliced(from,end-from);
       const auto b=QStringView(out.plain).sliced(dest,stop-dest);
-      int x=0,y=0;
-      for (const auto &change:TextDiff::changes(a,b)) {
-        while (x<change.before && y<change.after)
-          out.sourceStart[dest+y++]=base.sourceStart.at(from+x++);
-        x=change.before+change.removed;
-        y=change.after+change.added;
-      }
-      while (x<a.size() && y<b.size()) {
-        out.sourceStart[dest+y]=base.sourceStart.at(from+x);
-        ++x;
-        ++y;
-      }
+      SourceFormat::ColumnBinding::assign(a,b,base.sourceStart,out.sourceStart,from,dest);
     };
     const QChar marker=QChar::ObjectReplacementCharacter;
     const bool paired=base.plain.count(marker)==out.plain.count(marker);
@@ -2270,14 +2268,19 @@ private:
       x=a+1;
       y=b+1;
     }
-    // Unknown columns can receive a text boundary, never an object
-    // anchor or a cut inside a compound spelling.
-    int boundary=int(markdown.size());
-    for (auto i=out.sourceStart.size(); i>0;) {
-      auto &at=out.sourceStart[--i];
-      if (at<0 && out.plain.at(i)==marker) boundary=-1;
-      else if (at<0) at=boundary;
-      else boundary=out.token(at).first-1;
+    // A navigation hint is not a grant. In particular "the character
+    // before the next token" may be a closing bracket or a URL. Only
+    // a physical LF at a known paragraph edge supplies a missing LF.
+    for (int i=0;i<out.sourceStart.size();++i) {
+      auto &at=out.sourceStart[i];
+      if (at>=0 || out.plain.at(i)!=u'\n') continue;
+      const auto line=bodyOwners.lineAt(i);
+      if (!line) continue;
+      const int end=line->raw.last;
+      const bool inside=end>=0 && end<markdown.size();
+      if (ColumnKernel::physicalBreak(inside,out.plain.at(i).unicode(),
+                                    inside ? markdown.at(end).unicode() : 0,line->body.last==i))
+        at=end;
     }
     if (bodyBasis && sameSnapshot(bodyBasis->text(),markdown))
       bodyOwners.constrainFrameStarts(markdown,bodyBaseline.visible.runs,out);
@@ -2295,7 +2298,8 @@ private:
       // the real paragraphs, including the final one. Never count blank
       // rows inside a fence twice or assign a character to a missing LF.
       auto sameUnit = [](QChar body, QChar plain) {
-        return body == plain || (body == u' ' && plain == u'\n');
+        return SwitchKernel::translated(body==plain,plain==u'\n',
+                                        body==u' ' || body==QChar::LineSeparator);
       };
       if (bodyText.size() == map.plain.size()) {
         aligned = std::equal(bodyText.cbegin(), bodyText.cend(), map.plain.cbegin(), sameUnit);
@@ -2412,6 +2416,12 @@ private:
     }
     return -1;
   }
+  bool hasNavigationPair() const {
+    return bodyBasis && SwitchKernel::snapshot(contentDirty,projectedDraft,
+        sourceMatchesSnapshot || sameSnapshot(sourceEdits.text,markdown),sameSnapshot(bodyBasis->text(),markdown),
+        bodyBaseline.visible.text.size()==page->document()->characterCount()-1,
+        markdown.size()==source->document()->characterCount()-1);
+  }
   int pairedCellPoint(bool raw, const QTextCursor &from, bool paired) const {
     auto *table = raw ? nullptr : from.currentTable();
     if (!raw && !table) return -1;
@@ -2422,8 +2432,7 @@ private:
       if (raw) table = QTextCursor(page->document()->findBlockByNumber(rich)).currentTable();
       header = line;
     } else {
-      if (contentDirty || sourceChanged || !sourceMatchesSnapshot || !bodyBasis ||
-          !sameSnapshot(bodyBasis->text(), markdown)) return -1;
+      if (!hasNavigationPair()) return -1;
       if (raw) {
         const int edge = bodyOwners.originalFrameEdge(from.blockNumber());
         if (edge < 0 || edge+1 >= page->document()->characterCount()) return -1;
@@ -2439,7 +2448,7 @@ private:
     if (!raw && !cell.isValid()) return -1;
     const int row = raw ? qMax(0, from.blockNumber()-header-1) : cell.row();
     if (row >= table->rows()) return -1;
-    const auto line = source->document()->findBlockByNumber(header+row+int(row > 0));
+    const auto line = raw ? from.block() : source->document()->findBlockByNumber(header+row+int(row > 0));
     if (!line.isValid()) return -1;
     const auto text = line.text();
     auto cells = SourceFormat::tableCells(text,table->columns());
@@ -2450,25 +2459,54 @@ private:
     while (raw && column+1 < cells.size() && from.positionInBlock() > cells.at(column).second) ++column;
     const auto owner = table->cellAt(row, column);
     if (!owner.isValid() || owner.rowSpan() != 1 || owner.columnSpan() != 1) return -1;
+    // Divider widths need not match header widths. Use this row's column.
+    if (raw && from.blockNumber()==header+1) return owner.firstPosition();
     auto [start, end] = cells.at(column);
     SourceFormat::trimCellPadding(text, start, end);
     const auto map = buildMarkdownCursorMap(text.mid(start,end-start), false, false, true);
     const int bodyStart = owner.firstPosition();
     const int rawStart = line.position()+start;
-    if (map.plain.size() != owner.lastPosition()-bodyStart)
-      return raw ? bodyStart : rawStart;
-    if (raw)
-      return bodyStart + plainOffsetForSource(map, qMax(0, from.position()-rawStart));
-    return rawStart + map.sourceStart.value(from.position()-bodyStart, end-start);
+    const auto body=EditHistory::captureUnits(page->document(),bodyStart,owner.lastPosition()-bodyStart);
+    const int local=raw ? qBound(0,from.position()-rawStart,end-start) : from.position()-bodyStart;
+    const int peer=Logical::SwitchMapping::column(raw,local,end-start,map,body);
+    return peer<0 ? -1 : (raw ? bodyStart : rawStart)+peer;
+  }
+  // A bound row outranks a global context search. It remains an
+  // occurrence even when an identical paragraph exists in another section.
+  int pairedLinePoint(bool raw, const QTextCursor &from) const {
+    const auto &visible=bodyBaseline.visible.text;
+    if (!hasNavigationPair()) return -1;
+    const auto line=raw ? bodyOwners.sourceLineAt(from.position()) : bodyOwners.lineAt(from.position());
+    if (!line) return -1;
+    const auto a=line->raw, b=line->body;
+    if (a.first<0 || b.first<0 || a.last<a.first || b.last<b.first ||
+        a.last>markdown.size() || b.last>visible.size()) return -1;
+    const auto src=QStringView(markdown).sliced(a.first,a.last-a.first);
+    const auto rich=QStringView(visible).sliced(b.first,b.last-b.first);
+    const int at=from.position()-(raw ? a.first : b.first);
+    const int base=raw ? b.first : a.first;
+    if (src==rich) return base+at;
+    if (line->fence) return -1;
+    const auto map=buildMarkdownCursorMap(src.toString());
+    const int peer=Logical::SwitchMapping::column(raw,at,a.last-a.first,map,rich);
+    return peer<0 ? -1 : base+peer;
   }
   int pairedPoint(bool raw, const QTextCursor &from) const {
     const bool paired = draft.current(page->document(), source->document()) && !draft.changed();
     if (paired) {
-      const int at = draft.caret(raw, from, [](const QString &line) { return buildMarkdownCursorMap(line); });
+      const int at = draft.caret(raw, from, [](const QString &line) { return buildMarkdownCursorMap(line); },
+                                 Logical::DraftLines::CaretUse::Navigation);
       if (at >= 0) return at;
     }
     const int cell = pairedCellPoint(raw, from, paired);
-    return cell >= 0 ? cell : pairedSectionPoint(raw, from);
+    if (cell>=0) return cell;
+    const int line=pairedLinePoint(raw,from);
+    if (line>=0) return line;
+    if (paired) {
+      const int gap=draft.blankPoint(raw,from);
+      if (gap>=0) return gap;
+    }
+    return pairedSectionPoint(raw,from);
   }
   void prepareDraft() {
     pairedHistory = {};
@@ -2512,7 +2550,7 @@ private:
   static std::optional<Logical::DraftLines::Patch> emphasisPatch(
       const QTextBlock &live, const QTextBlock &peer, Logical::DraftLines::Range range) {
     const auto original = peer.text(), plain = live.text();
-    if (!literalParagraph(live, original)) return {};
+    if (!Markdown::bodyLine(live) || !literalParagraph(live, original)) return {};
     const auto map = buildMarkdownCursorMap(original);
     if (map.plain != plain) return {};
     const int p = range.start, n = range.removed;
@@ -2599,17 +2637,9 @@ private:
       const auto b = doc.begin();
       if (doc.blockCount() != 1 || b.text() != text || !literalParagraph(b, md))
         return false;
-      if (Markdown::bodyLine(live))
-        return Markdown::bodyLine(b);
-      // A source edit sees the old body, a body edit the new one. Neither
-      // can change the existing marker, indentation, style or heading level.
-      if ((live.text() != after && live.text() != before) ||
-          live.blockFormat().headingLevel() != b.blockFormat().headingLevel() ||
-          bool(live.textList()) != bool(b.textList()))
-        return false;
-      return !b.textList() || (live.blockFormat().marker() == b.blockFormat().marker() &&
-          live.textList()->format().indent() == b.textList()->format().indent() &&
-          live.textList()->format().style() == b.textList()->format().style());
+      // Either side of a literal edit must carry the same complete
+      // block role. The text alone never witnesses a structural edit.
+      return (live.text()==before || live.text()==after) && sameBlockRole(live,b);
     };
     if (!parse(old, original, before) || !parse(next, candidate, after))
       return false;
@@ -2692,7 +2722,7 @@ private:
       const auto restored = tables.front()->cellAt(int(row != header), cell.column());
       const auto other = restored.firstCursorPosition().block();
       if (!other.isValid() || other != restored.lastCursorPosition().block() || other.text() != live ||
-          !sameInlineContent(b, other)) continue;
+          !sameParagraphRole(b,other) || !sameInlineContent(b,other)) continue;
       return Logical::DraftLines::Patch{{}, offset, r.removed, inserted, row, b.position()+r.start};
     }
     return {};
@@ -4926,11 +4956,15 @@ private:
         page->history.markSerialized(SourceEdit::Edit::version(committed));
       if (c.isNull() || c.document()!=page->document() || inSource()) return;
     }
+    const auto command=code ? ParagraphEdit{} : prepareParagraph(c);
+    if (c.isNull() || c.document()!=page->document() || inSource()) return;
+    const UndoHistory::SelectionScope selectionScope(&page->history,c);
     const auto input = Formatting::textInputFormat(page);
     const auto intent = page->inputRange.bind(Formatting::paragraphRange(c));
     c.beginEditBlock();
     const auto insertion=changeBlockStyle(c, code, lang, input);
     c.endEditBlock();
+    finishParagraph(command);
     finishBlockStyle(c, code, insertion);
   }
   struct BlockInsertion {
@@ -5190,6 +5224,9 @@ private:
       return;
     }
     using Mark = QTextBlockFormat::MarkerType;
+    const auto command=prepareParagraph(c);
+    if (c.isNull() || c.document()!=page->document() || inSource()) return;
+    const UndoHistory::SelectionScope selectionScope(&page->history,c);
     const auto current = selectionTaskMarker(c);
     QTextBlockFormat change;
     change.setMarker(current == Mark::Unchecked ? Mark::Checked
@@ -5209,6 +5246,7 @@ private:
       line.mergeBlockFormat(change);
     }
     c.endEditBlock();
+    finishParagraph(command);
     syncListButtons();
     page->setFocus();
   }
@@ -5390,7 +5428,7 @@ private:
                        initial.isNull(), true);
   }
   void editFormula(const QTextCursor &target) {
-    const auto f = target.charFormat();
+    const auto f = FormulaPanel::selectedFormula(target);
     if (!target.hasSelection() || !FormulaMeta::isFormula(f) || page->isReadOnly())
       return;
     page->clearImageSelection();
@@ -5410,7 +5448,7 @@ private:
       const bool isDisplay = mode->currentIndex() == 1;
       const auto targetCursor = dialog.target();
       const auto tex = dialog.inserting() || targetCursor.isNull()
-          ? src : FormulaMeta::typesetDraft(targetCursor.charFormat(), src);
+          ? src : FormulaMeta::typesetDraft(FormulaPanel::selectedFormula(targetCursor), src);
       const QString svg = Formula::mathjaxSvg(tex, isDisplay);
       if (svg.isEmpty()) {
         QMessageBox::warning(&dialog, "下载图片", "无法渲染公式。");
@@ -5463,11 +5501,13 @@ private:
     auto c = formulaPanel->target();
     const bool create = formulaPanel->inserting();
     const bool display = formulaPanel->input->display();
+    const auto draft = EditHistory::captureUnits(formulaPanel->input->document());
     const auto current = [&] {
       if (!self) return false;
       c = formulaPanel->target();
-      return DraftKernel::authorized(ticket==formulaPanel->ticket(),
-          !c.isNull() && (create || (c.hasSelection() && FormulaMeta::isFormula(c.charFormat()))),
+      return DraftKernel::authorized(DraftKernel::sameDraft(ticket==formulaPanel->ticket(),
+          draft==EditHistory::captureUnits(formulaPanel->input->document()),display==formulaPanel->input->display()),
+          !c.isNull() && (create || formulaPanel->ownsFormula(c)),
           !formulaPanel->publishing(),!page->isReadOnly(),!inSource());
     };
     if (!current()) {
@@ -5480,14 +5520,16 @@ private:
       formulaPanel->dismiss();
       return true;
     }
-    const auto draft = EditHistory::captureUnits(formulaPanel->input->document());
     if (paired && (!display || !draft.endsWith(u'$'))) return false;
-    const auto src = (paired ? draft.chopped(1) : draft).trimmed();
-    const auto old = create && !c.hasSelection() ? Formatting::textInputFormat(page) : c.charFormat();
+    // Keep the authored units. Only rendering and the empty check
+    // normalize whitespace. A typed closing key is not part of TeX.
+    const auto src = paired ? draft.chopped(1) : draft;
+    const auto old = create ? (c.hasSelection() ? c.charFormat() : Formatting::textInputFormat(page))
+                            : FormulaPanel::selectedFormula(c);
     const auto input = create ? old : Formatting::resumeProse(c, old);
     const bool wasDisplay = !create && old.boolProperty(FormulaMeta::Display);
-    const bool changed = accept && !src.isEmpty() && (create || display != wasDisplay ||
-                         src != old.stringProperty(FormulaMeta::Source));
+    const bool changed=DraftKernel::submit(accept,src.trimmed().isEmpty(),create,
+                       display!=wasDisplay,src!=old.stringProperty(FormulaMeta::Source));
     QTextImageFormat next;
     if (changed) {
       const double zoom = currentZoomFactor();
@@ -5496,7 +5538,7 @@ private:
         size = baseSize > 0.1 ? baseSize : 11.0;
       // Commit the complete TeX now. Only the display metrics depend on the TeX renderer.
       auto *doc = page->document();
-      const auto tex = create ? src : FormulaMeta::typesetDraft(old, src);
+      const auto tex = create ? src.trimmed() : FormulaMeta::typesetDraft(old, src.trimmed());
       Formula::prefetchMarkdownFormulas({{tex, display}}, doc, formulaReflow(doc),
                                         Formula::RenderRequest::Edit);
       next = Formula::makeFormat(tex, display, size, zoom, doc);
@@ -5774,15 +5816,56 @@ private:
       strike->setChecked(f.fontStrikeOut());
     }
   }
+  using ParagraphEdit=std::optional<Logical::ParagraphCommand>;
+  ParagraphEdit prepareParagraph(const QTextCursor &cursor) {
+    if (loading || inSource() || page->linkPage || cursor.isNull() || cursor.hasComplexSelection() ||
+        cursor.document()!=page->document() || cursor.currentTable()) return {};
+    // Settle preceding typing before granting the structural command.
+    // A projected source peer must not later win over this new format.
+    if (contentDirty) flushContent(false);
+    if (cursor.isNull() || cursor.document()!=page->document() || inSource() || contentDirty ||
+        pendingSection || projectedDraft || !bodyRepresents(markdown,html) ||
+        !bodyBaseline.visible.intact() || bodyBaseline.visible.text.size()!=page->document()->characterCount()-1)
+      return {};
+    auto command=Logical::ParagraphCommand::bind(cursor,markdown,bodyOwners);
+    if (command) page->history.markSerialized(SourceEdit::Edit::version(committed));
+    return command;
+  }
+  void finishParagraph(const ParagraphEdit &command) {
+    if (!command || !command->current(page->document(),markdown)) return;
+    auto *doc=page->document();
+    const auto revision=doc->revision();
+    auto wire=command->spelling(page->pureMarkdown);
+    // A menu can reapply the current style. Only retain an old spelling
+    // when its complete role, run styles and object payloads still agree.
+    const auto old=markdown.mid(command->cut.first,command->cut.last-command->cut.first);
+    if (command->cut.first<command->cut.last && old!=wire &&
+        replaysOwner(command->first,command->last,old)) wire=old;
+    const auto rich=html.isEmpty() ? QString() : RichDocument::write(doc);
+    if (!command->current(page->document(),markdown) || revision!=doc->revision()) return;
+    if (!publishSlice(command->cut.first,command->cut.last,wire,rich)) return;
+    draft.invalidate();
+    lastSwitch.reset();
+    pairedHistory={};
+    sourceMatchesSnapshot=false;
+    deferBodyExport();
+    page->history.markSerialized(SourceEdit::Edit::version(committed));
+    contentDirty=false;
+    if (edited) edited(serializedText(markdown),html);
+  }
   void heading(int level) {
     auto original = page->textCursor();
     if (Formatting::protectedBlocks(original))
       return;
     auto c = original;
+    const auto command=prepareParagraph(c);
+    if (c.isNull() || c.document()!=page->document() || inSource()) return;
+    const UndoHistory::SelectionScope selectionScope(&page->history,c);
     const auto intent = page->inputRange.bind(Formatting::paragraphRange(c));
     c.beginEditBlock();
     changeHeading(c, level);
     c.endEditBlock();
+    finishParagraph(command);
     finishHeading(original);
   }
   void changeHeading(const QTextCursor &c, int level) {
@@ -5838,6 +5921,10 @@ private:
       syncListButtons();
       return;
     }
+    const auto command=prepareParagraph(c);
+    if (c.isNull() || c.document()!=page->document() || inSource()) return;
+    const UndoHistory::SelectionScope selectionScope(&page->history,c);
+    const auto intent=page->inputRange.bind(Formatting::paragraphRange(c));
     const auto first = c.document()->findBlock(c.selectionStart());
     const auto last = c.document()->findBlock(qMax(c.selectionStart(), c.selectionEnd() - 1));
     const bool remove = toggle && selectionListKind(c) == type && !first.text().startsWith('\t');
@@ -5880,6 +5967,7 @@ private:
     }
     c.endEditBlock();
     page->history.setUndoSelection(anchor, position);
+    finishParagraph(command);
     page->reflowLayout();
     page->setFocus();
   }
@@ -6316,6 +6404,9 @@ private:
       return false;
     if (prefix == "---")
       return insertRule(c);
+    const auto command=fence ? ParagraphEdit{} : prepareParagraph(c);
+    if (c.isNull() || c.document()!=page->document() || inSource() ||
+        c.block().text().left(c.positionInBlock())!=prefix) return false;
     const int undoPos = c.position();
     const auto input = fence ? Formatting::textInputFormat(page) : QTextCharFormat();
     const auto intent = page->inputRange.bind(Formatting::paragraphRange(c));
@@ -6347,6 +6438,7 @@ private:
         finishBlockStyle(c, fence, insertion);
     }
     page->history.setUndoMarkup(undoPos - prefix.size(), undoPos);
+    finishParagraph(command);
     if (match.hasCaptured("tabs") || prefix.startsWith('#'))
       page->reflowLayout();
     return true;
@@ -6360,6 +6452,8 @@ private:
       if (literalMarkup(c.block(), i))
         return false;
     using Mark = QTextBlockFormat::MarkerType;
+    const auto command=prepareParagraph(c);
+    if (c.isNull() || c.document()!=page->document() || inSource()) return false;
     const int undoStart = c.block().position();
     c.insertText("]");
     const int undoPos = c.position();
@@ -6380,6 +6474,7 @@ private:
     page->history.setUndoMarkup(undoStart, undoPos);
     page->setTextCursor(c);
     applyListMarkerFonts(c.block());
+    finishParagraph(command);
     taskSeparatorPending = true;
     return true;
   }
@@ -7503,9 +7598,11 @@ public:
       QTextDocument fragment;
       QMimeData mime;
       fragment.setBaseUrl(page->clipboardBase(html, &mime, url));
-      Markdown::readHtml(fragment,WritingPage::webImages(html));
+      Markdown::WebFormula math;
+      Markdown::readHtml(fragment,math.prepare(WritingPage::webImages(html)));
       Markdown::flattenNestedTables(&fragment);
       WritingPage::normalizeWebLinks(fragment, true);
+      math.restore(fragment,page->document(),true);
       if (!page->preparePastedImages(sourceTarget, fragment)) {
         error.clear();
         return false;
@@ -8246,7 +8343,7 @@ public:
       QTextCursor reading;
       qreal readingY = saved.y;
       std::optional<int> readingX;
-      bool start = !saved.top;
+      bool start = SwitchKernel::atOrigin(!saved.top,!saved.left);
       if (!replacing) {
         const auto sourceText = raw || sourceChanged ? markdown : sourceBaseline;
         if (raw) {
@@ -8271,8 +8368,9 @@ public:
         auto *target = raw ? source->document() : page->document();
         const int last = target->characterCount()-1;
         auto map = [&](int pos) {
+          if (pos<0 || pos>=origin->characterCount()) return -1;
           QTextCursor from(origin);
-          from.setPosition(qBound(0, pos, origin->characterCount()-1));
+          from.setPosition(pos);
           const int paired = pairedPoint(!raw, from);
           if (paired >= 0) return qMin(last, paired);
           // The live draft may be newer than the last committed Markdown.
@@ -8283,9 +8381,7 @@ public:
                                  : nav.toBody(plainOffsetForSource(nav.map, pos));
           return qBound(0, mapped, last);
         };
-        const bool returning = previous && previous->before.raw == raw &&
-            previous->pair.lock() == outlinePair &&
-            previous->bodyRevision == page->document()->revision();
+        const bool returning = previous && previous->matches(raw,page->document(),source->document());
         const bool sameCursor = returning && saved.sameCursor(previous->after);
         int focus = sameCursor ? previous->before.position : projected >= 0 ? projected : map(saved.position);
         int anchor = sameCursor ? previous->before.anchor : saved.anchor == saved.position ? focus : map(saved.anchor);
@@ -8295,20 +8391,24 @@ public:
           if (saved.anchor == origin->characterCount()-1) anchor = last;
           if (saved.position == origin->characterCount()-1) focus = last;
         }
+        focus=qBound(0,focus,last);
+        anchor=anchor<0 ? focus : qMin(last,anchor);
+        if (SwitchKernel::flipped(saved.anchor<saved.position,saved.position<saved.anchor,anchor,focus))
+          qSwap(anchor,focus);
         QTextCursor cursor(target);
-        cursor.setPosition(anchor < 0 ? focus : anchor);
+        cursor.setPosition(anchor);
         cursor.setPosition(focus, QTextCursor::KeepAnchor);
-        const bool sameLine = returning && saved.first == previous->after.first &&
-                              saved.top == previous->after.top && saved.y == previous->after.y;
+        const bool sameLine = previous && SwitchKernel::reuseEdge(returning,
+            saved.first==previous->after.first,saved.top==previous->after.top,
+            saved.left==previous->after.left,saved.y==previous->after.y);
         if (sameLine) {
           readingY = previous->before.y;
-          if (sameCursor && saved.left == previous->after.left)
-            readingX = previous->before.left;
-          start = !previous->before.top;
+          readingX = previous->before.left;
+          start = SwitchKernel::atOrigin(!previous->before.top,!previous->before.left);
         }
         const int edge = sameLine ? previous->before.first : start ? 0 :
                          saved.first == saved.position ? focus : map(saved.first);
-        if (edge >= 0) {
+        if (edge >= 0 && edge<=last) {
           reading = QTextCursor(target);
           reading.setPosition(edge);
         }
@@ -8345,13 +8445,16 @@ public:
         }
         if (readingX)
           (raw ? source->viewpoint() : page->viewpoint()).scrollAcross(*readingX);
+        else if (raw)
+          source->viewpoint().alignReadingColumn(reading,source->contentOrigin().x());
       }
       if (!replacing && (followFocus || reading.isNull())) {
         if (raw) Rendering::Viewpoint::followFocus(*source);
         else Rendering::Viewpoint::followFocus(*page);
       }
       if (!reading.isNull())
-        lastSwitch = SwitchPositions{outlinePair, page->document()->revision(), saved, viewPosition()};
+        lastSwitch = SwitchPositions{page->document(),source->document(),page->document()->revision(),
+                                     source->document()->revision(),saved,viewPosition()};
       loading = replacing;
       if (switching) switching->set(100);
       office->refreshCursorStatus();
@@ -9062,7 +9165,9 @@ private:
     const auto owner = bodyOwners.item(g.before);
     if (!owner || !previous.textList() || previous.position()+previous.length()-1 != g.start) return {};
     const auto line = markdown.mid(owner->first, owner->last-owner->first);
-    static const QRegularExpression list(R"(^([ \t]*)([-+*]|\d{1,9}[.)])([ \t]+)(?:\[[xX ]\]([ \t]+))?)");
+    static const QRegularExpression list(
+        QStringLiteral(R"(^([ \t]*)([-+*]|)") + ListMarkers::orderedPattern() +
+        QStringLiteral(R"()([ \t]+)(?:\[[xX ]\]([ \t]+))?)"));
     const auto prefix = list.match(line);
     if (!prefix.hasMatch() || buildMarkdownCursorMap(line).plain != previous.text()) return {};
     QString output;
@@ -9074,10 +9179,10 @@ private:
       const auto payload = writtenInline(b, b.position(), b.position()+b.length()-1, {}, 0);
       if (!payload) return {};
       auto marker = prefix.captured(2);
-      if (marker.front().isDigit()) {
-        const auto number = b.textList()->itemText(b);
-        if (number.isEmpty() || !number.front().isDigit()) return {};
-        marker = number;
+      if (marker.size()>1) {
+        const auto number=Markdown::BlockWriter::orderedToken(b);
+        if (number.isEmpty()) return {};
+        marker=number;
       }
       output += u'\n' + prefix.captured(1) + marker + prefix.captured(3);
       using Marker = QTextBlockFormat::MarkerType;
@@ -9290,6 +9395,13 @@ private:
     if (!owner || owner->last <= owner->first) return {};
     const auto old = QStringView(base.text).sliced(start, end-start);
     const auto raw = markdown.mid(owner->first, owner->last-owner->first);
+    // Typing the first payload after creating a list leaves no old
+    // glyph from which to recover the marker. Its bound item still owns
+    // the complete prefix and must emit it together with the payload.
+    if (block.textList() && old.isEmpty() && !g.removed && g.before==start &&
+        g.start==block.position() && g.length==block.length()-1 && bodyOwners.item(end))
+      return Written{g.before,0,g.length,owner->first,owner->last,
+                     Markdown::writeOwner(block,block,page->pureMarkdown)};
     const auto map = buildMarkdownCursorMap(raw);
     if (map.plain != old || old.isEmpty() || !bodyOwners.objectColumns(map,raw,start)) return {};
     const auto live = block.text();
@@ -9329,7 +9441,7 @@ private:
         QTextDocument parsed;
         parsed.setLayoutEnabled(false);
         Markdown::read(&parsed,QString(raw).replace(from,to-from,replacement));
-        if (parsed.blockCount()==1 && parsed.begin().text()==live && sameInlineContent(block,parsed.begin()))
+        if (parsed.blockCount()==1 && sameOwner(block,block,parsed.begin(),parsed.lastBlock()))
           return Written{g.before,g.removed,g.length,owner->first+from,owner->first+to,replacement};
       }
     }
@@ -9352,7 +9464,10 @@ private:
     }
     // Verify the changed row only, including other authored runs. Literal
     // unstyled rows cannot open syntax with ordinary letters or CJK text.
-    const bool plain = raw == old && Markdown::bodyLine(block) && !block.textList() &&
+    const bool plain = raw == old && Markdown::bodyLine(block) && literalParagraph(block,raw) &&
+        !block.blockFormat().indent() && block.blockFormat().marker()==QTextBlockFormat::MarkerType::NoMarker &&
+        !block.blockFormat().boolProperty(BlockMeta::HardBreak) &&
+        block.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage).isEmpty() &&
         !old.contains(u'*') && !old.contains(u'_') && !old.contains(u'~') &&
         !old.contains(u'[') && !old.contains(u'&') && !old.contains(u'<') &&
         !old.contains(u'$') && !old.contains(QChar(96)) && !old.contains(u'\\');
@@ -9369,11 +9484,7 @@ private:
       check.setLayoutEnabled(false);
       check.setUndoRedoEnabled(false);
       Markdown::read(&check, next);
-      const auto row = check.begin();
-      if (check.blockCount() != 1 || row.text() != live || bool(row.textList()) != bool(block.textList()) ||
-          row.blockFormat().headingLevel() != block.blockFormat().headingLevel() ||
-          row.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) != block.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ||
-          !sameInlineContent(block, row)) return {};
+      if (check.blockCount()!=1 || !sameOwner(block,block,check.begin(),check.lastBlock())) return {};
     }
     return Written{g.before, g.removed, g.length, owner->first+at, owner->first+at+g.removed, value.toString()};
   }
@@ -9432,13 +9543,13 @@ private:
       return false;
     // Only two complete, independently owned spans can collide here.
     // Do not insert markup into literal code when erasing its contents.
+    // An isolated row loses the active container, literal repairs
+    // and reference declarations. Use one immutable observation for
+    // both edges. This path runs only on a deletion joining two ticks.
+    const auto map=buildMarkdownCursorMap(source.toString(),true);
     const auto atEdge=[&](int at, bool opener) {
-      const int first=int(source.first(at).lastIndexOf(u'\n'))+1;
-      const auto end=source.indexOf(u'\n',at);
-      const int past=end<0 ? int(source.size()) : int(end);
-      const auto map=buildMarkdownCursorMap(source.sliced(first,past-first).toString());
       for (const auto &span:map.codeSpans)
-        if ((opener ? span.first : span.past)==at-first) return true;
+        if ((opener ? span.first : span.past)==at) return true;
       return false;
     };
     return atEdge(left,false) && atEdge(right,true);
@@ -9478,7 +9589,18 @@ private:
     const auto alignment = pure || !whole ? QChar() : Markdown::columnAlignment(table).at(cell.column());
     QString result;
     for (auto block = first; block.isValid(); block = block.next()) {
-      if (block != first) result += "&#x2029;";
+      if (block!=first)
+        result+=!whole && Markdown::sameCodeBlock(block.previous(),block) ? "&#10;" : "&#x2029;";
+      if (Markdown::code(block)) {
+        if (whole) result+=Markdown::takeCellCode(block,last);
+        else {
+          const int left=qMax(from,block.position())-block.position();
+          const int right=qMin(stop,block.position()+block.length()-1)-block.position();
+          result+=Markdown::codeCellPayload(block.text().mid(left,right-left));
+        }
+        if (block==last) break;
+        continue;
+      }
       if (Markdown::sourceLine(block)) {
         const auto text = block.text();
         const int left = qMax(from,block.position())-block.position();
@@ -9493,9 +9615,16 @@ private:
       QString marker;
       QStringList literals;
       if (protect) {
-        marker = QChar(0xe007);
-        const auto original = block.text();
-        while (original.contains(marker)) marker += QChar(0xe008);
+        Markdown::MarkupToken reserve(Markdown::MarkupToken::Role::Cell);
+        reserve.observe(block.text());
+        // A formula, link target or annotation may supply characters
+        // that are not in the block's object-replacement text.
+        for (auto it=block.begin();!it.atEnd();++it) {
+          const auto properties=it.fragment().charFormat().properties();
+          for (const auto &v:properties)
+            if (v.metaType().id()==QMetaType::QString) reserve.observe(v.toString());
+        }
+        marker=reserve.token();
       }
       for (auto it = block.begin(); !it.atEnd(); ++it) {
         const auto frag = it.fragment();
@@ -9538,9 +9667,68 @@ private:
     return result;
   }
 
+  // An empty rule paragraph is one visible LF, even if the source owns
+  // indentation, a container prefix and an arbitrary number of marks.
+  // Use the frozen pre-edit rank. Repeated glyphs are not identifiers.
+  std::optional<Written> writeRules(const BodyGap &g,const QTextBlock &first) const {
+    if (!RuleKernel::deletion(g.removed,g.length,g.start,first.position(),
+                              QTextCursor(first).currentTable()!=nullptr)) return {};
+    const auto &base=bodyBaseline.visible;
+    const int from=g.before+g.removed;
+    if (from>base.text.size() || (g.start && base.original(g.start-1)!=g.before-1) ||
+        (g.start==base.runs.covered() ? from!=base.text.size() : base.original(g.start)!=from)) return {};
+    int begin=-1, end=-1;
+    for (int i=g.before;i<from;++i) {
+      if (base.text.at(i)!=u'\n') return {};
+      const auto row=bodyOwners.ruleAt(i);
+      if (!row || row->first<0 || row->last<=row->first || row->last>markdown.size()) return {};
+      if (begin<0) begin=row->first;
+      else {
+        if (end>=row->first) return {};
+        for (int j=end;j<row->first;++j) if (markdown.at(j)!=u'\n') return {};
+      }
+      end=row->last;
+    }
+    int low=begin, high=end;
+    while (low && markdown.at(low-1)==u'\n') --low;
+    while (high<markdown.size() && markdown.at(high)==u'\n') ++high;
+    const bool following=high<markdown.size();
+    const int left=low ? int(RuleKernel::extra(begin-low)) : begin;
+    const int right=int(RuleKernel::extra(high-end));
+    int terminal=0;
+    if (!following) {
+      // EOF is owned by the surviving block kind. A table exit and a
+      // trailing rule may both have supplied implicit caret paragraphs.
+      int blanks=0;
+      for (auto b=first;b.isValid();b=b.next()) {
+        if (b.length()!=1 || !Markdown::bodyLine(b)) return {};
+        ++blanks;
+      }
+      auto prior=first.previous();
+      while (prior.isValid() && prior.length()==1 && Markdown::bodyLine(prior)) {
+        ++blanks;
+        prior=prior.previous();
+      }
+      const bool frame=prior.isValid() && QTextCursor(prior).currentTable();
+      if (frame) {
+        // An explicit table continuation must not survive at EOF.
+        const auto marker=SourceFormat::tableContinuation;
+        if (low>marker.size() && QStringView(markdown).first(low).endsWith(marker) &&
+            markdown.at(low-marker.size()-1)==u'\n')
+          low-=int(marker.size())+1;
+      }
+      const auto kind=frame ? Markdown::BlockKind::Table :
+          prior.isValid() ? Markdown::blockKind(prior) :
+          low ? Markdown::BlockKind::Body : Markdown::BlockKind::Start;
+      terminal=Markdown::BlockBoundary::end(kind).lineFeeds(blanks);
+    }
+    const auto gap=RuleKernel::separation(low>0);
+    return Written{g.before,g.removed,0,low,high,QString(following ? left+right+gap : terminal,u'\n')};
+  }
   // A body receipt can remove structural breaks and then grow when
   // typing continues before save. Bind both sides to retained positions.
   std::optional<Written> writeBreaks(const BodyGap &g,const QTextBlock &first) const {
+    if (auto rules=writeRules(g,first)) return rules;
     if (!g.start || !g.before || first.position()!=g.start || QTextCursor(first).currentTable()) return {};
     const auto &base=bodyBaseline.visible;
     const int from=g.before+g.removed;
@@ -10531,6 +10719,8 @@ private:
       const auto a = it.fragment(), d = jt.fragment();
       const auto f = a.charFormat(), g = d.charFormat();
       if (FormulaMeta::isFormula(f)!=FormulaMeta::isFormula(g)) return false;
+      if (!page->pureMarkdown && !Markdown::code(b) &&
+          Markdown::inlineCss(f)!=Markdown::inlineCss(g)) return false;
       if (FormulaMeta::isFormula(f)) {
         if (f.stringProperty(FormulaMeta::Source) != g.stringProperty(FormulaMeta::Source) ||
             f.boolProperty(FormulaMeta::Display) != g.boolProperty(FormulaMeta::Display) ||
@@ -10564,7 +10754,7 @@ private:
   }
   // Compare the actual authorship of each corresponding block. In
   // particular, equal U+FFFC columns say nothing about their payloads.
-  static bool sameBlockRole(const QTextBlock &a, const QTextBlock &b) {
+  static bool sameParagraphRole(const QTextBlock &a, const QTextBlock &b) {
     const auto f=a.blockFormat(), g=b.blockFormat();
     if (Markdown::sourceLine(a)!=Markdown::sourceLine(b) || Markdown::code(a)!=Markdown::code(b) ||
         Markdown::horizontalRule(a)!=Markdown::horizontalRule(b) ||
@@ -10573,8 +10763,16 @@ private:
         f.intProperty(QTextFormat::BlockQuoteLevel)!=g.intProperty(QTextFormat::BlockQuoteLevel) ||
         f.stringProperty(QTextFormat::BlockCodeLanguage)!=g.stringProperty(QTextFormat::BlockCodeLanguage) ||
         Markdown::paragraphStyle(a)!=Markdown::paragraphStyle(b)) return false;
-    if (a.textList() && (a.textList()->format().style()!=b.textList()->format().style() ||
-                         a.textList()->format().indent()!=b.textList()->format().indent())) return false;
+    if (f.indent()!=g.indent()) return false;
+    if (a.textList() && !SemanticKernel::list(
+          ListMarkers::sameStyle(a.textList()->format(),b.textList()->format()),
+          Markdown::BlockWriter::listPrefix(a)==Markdown::BlockWriter::listPrefix(b))) return false;
+    return true;
+  }
+  // A cell sample deliberately projects its source row to row 0 or 1.
+  // Full owners must additionally agree on the original table coordinates.
+  static bool sameBlockRole(const QTextBlock &a, const QTextBlock &b) {
+    if (!sameParagraphRole(a,b)) return false;
     auto *left=QTextCursor(a).currentTable(), *right=QTextCursor(b).currentTable();
     if (!left || !right) return left==right;
     const auto x=left->cellAt(a.position()), y=right->cellAt(b.position());
@@ -10864,7 +11062,7 @@ private:
       const auto field = cell->cellAt(after);
       if (field.isValid() && ScopeKernel::inside(after,after+added,field.firstPosition(),field.lastPosition())) {
         auto value = serializeCellSlice(cell,field,after,after+added,page->pureMarkdown,CellSpelling::Entity);
-        if (!Markdown::sourceLine(first))
+        if (!Markdown::verbatim(first))
           value = isolateCellMarkup(source,left,right,std::move(value));
         return splice(left,right,value);
       }
@@ -11544,9 +11742,7 @@ public:
       const bool noTables = Markdown::tables(page->document()).isEmpty();
       QList<CellOwner> owners;
       const auto cells = noTables ? std::optional<MarkdownCursorMap>() : tableTextMap(text, owners);
-      const auto map = cells ? *cells :
-          noTables && !bodyBaseline.visible.text.contains(QChar::ObjectReplacementCharacter)
-            ? buildMarkdownCursorMap(markdown,true) : documentCursorMap();
+      const auto map = cells ? *cells : documentCursorMap();
       progress.set(1);
       if (uneditedBody) {
         bodyBaseline.exported = exportBody(uneditedBody().get(), uneditedOrigins);
@@ -11975,42 +12171,34 @@ private:
     office->refreshCursorStatus();
     scheduleDictionary();
   }
-  static void relocateView(ViewPosition &saved, int base, const QString &before, const QString &after) {
-    const int limit = qMin(before.size(), after.size());
-    int prefix = 0, suffix = 0;
-    while (prefix < limit && before[prefix] == after[prefix])
-      ++prefix;
-    while (suffix < limit - prefix && before[before.size() - suffix - 1] == after[after.size() - suffix - 1])
-      ++suffix;
-    auto relocate = [&](int pos) -> int {
-      // An append keeps the caret at the old line end on its left.
-      // Positions in later paragraphs must still follow the inserted text.
-      if (pos < prefix || (pos == prefix && prefix == before.size()))
-        return pos;
-      if (pos >= before.size() - suffix)
-        return pos + after.size() - before.size();
-      // Edits on both sides: follow a unique unchanged passage if it survived.
-      const int start = qMax(0, pos - 48);
-      const auto context = QStringView(before).mid(start, pos - start + 48);
-      const auto match = after.indexOf(context);
-      if (!context.isEmpty() && match >= 0 && after.indexOf(context, match + 1) < 0)
-        return match + pos - start;
-      return qMin<qsizetype>(pos, after.size() - suffix);
-    };
-    for (auto *where : {&saved.anchor, &saved.position, &saved.first})
-      if (*where >= base) *where = base + relocate(*where-base);
+  static void relocateView(ViewPosition &saved,int base,QStringView before,QStringView after) {
+    Logical::ReloadMapping::move(saved.anchor,saved.position,saved.first,base,before,after);
+  }
+  bool sameReload(const QString &body,const QString &rich,const QString &ending,bool file,bool sameOwner) const {
+    if (!sameOwner || loading || page->linkPage || contentDirty || editingInlineContent() || rich!=html)
+      return false;
+    return ReloadKernel::reuse(sameOwner,true,!file || page->pureMarkdown==fileMarkdownMode(body,rich),
+        ending.isEmpty() || ending==lineEndingName(),rich==html,serializedText(markdown)==body);
   }
   // A clean disk snapshot is a load, never a user edit. The two live
   // documents keep their layouts and the same Viewpoint in both access modes.
   bool reloadRows(const QString &body, const QString &rich, const QString &ending, bool file,
-                  ViewPosition saved, const SourceEdit::Version *version) {
+                  ViewPosition &saved, const SourceEdit::Version *version) {
     auto *doc = page->document(), *raw = source->document();
     if (loading || contentDirty || projectedDraft || pendingSection || sourceChanged || editingInlineContent() ||
         page->linkPage || !rich.isEmpty() || !html.isEmpty() || (file && page->pureMarkdown != fileMarkdownMode(body, rich)) ||
-        (!sourceLoaded && !indexedSource) || !sourceMatchesSnapshot || !sameSnapshot(sourceBaseline, markdown) ||
-        !sameSnapshot(baselineMarkdown, markdown) || !bodyLoaded || !page->viewpoint().windowed() ||
-        !(indexedSource ? draft.prepared(doc) : draft.current(doc, raw)) ||
-        draft.changed() || bodyBaseline.visible.text.size() != doc->characterCount()-1)
+        !bodyLoaded || bodyBaseline.visible.text.size() != doc->characterCount()-1)
+      return false;
+    // A small page may not have needed its source view yet. Bind its
+    // immutable row index without creating or switching to the widget.
+    if (!sourceLoaded && !indexedSource && !sourceVisited && !saved.raw && bodyRepresents(markdown,html)) {
+      QScopedValueRollback<bool> guard(loading,true);
+      prepareSource(markdown);
+      prepareDraft();
+    }
+    if ((!sourceLoaded && !indexedSource) || !sourceMatchesSnapshot || !sameSnapshot(sourceBaseline, markdown) ||
+        !sameSnapshot(baselineMarkdown, markdown) || (saved.raw && indexedSource) ||
+        !(indexedSource ? draft.prepared(doc) : draft.current(doc, raw)) || draft.changed())
       return false;
     const QString normalized = version ? version->text() : RawCode::normalized(body);
     const auto before = QStringView(markdown).split(u'\n'), after = QStringView(normalized).split(u'\n');
@@ -12101,7 +12289,6 @@ private:
     deferBodyExport(visible);
     updateOutline();
     finishLoad();
-    restoreView(saved);
     return true;
   }
   // Both panes share a single immutable spelling, including mixed line
@@ -12112,23 +12299,37 @@ private:
         UndoHistory::Reload{SourceEdit::Edit::version(committed), serializedText(markdown), lineEndingName(), viewPosition(), file});
   }
   void installReload(const QString &body, const QString &rich, const QString &ending, bool file,
-                     const SourceEdit::Version *version = nullptr) {
-    DocumentProgress::Scope progress("正在重新加载文档…", 3, this);
-    auto saved = viewPosition();
-    if (reloadRows(body, rich, ending, file, saved, version)) return;
-    progress.set(1);
-    auto contents = [&] { return (saved.raw ? source->document() : page->document())->toRawText(); };
-    const auto before = contents();
-    if (file) {
-      loading = true;
-      setPureMarkdownMode(fileMarkdownMode(body, rich));
+                     const SourceEdit::Version *version = nullptr, const ViewPosition *exact = nullptr,
+                     bool sameOwner = true) {
+    const bool visible=inSource() ? Rendering::Viewpoint::focusVisible(*source)
+                                  : Rendering::Viewpoint::focusVisible(*page);
+    auto saved=viewPosition();
+    lastSwitch.reset();
+    if (!sameOwner || !reloadRows(body,rich,ending,file,saved,version)) {
+      DocumentProgress::Scope progress("正在重新加载文档…",3,this);
+      progress.set(1);
+      // Keep frame markers distinct. A Qt paragraph break is one LF in
+      // the text diff, as it is for unchanged row and piece reuse.
+      auto contents=[&] { return EditHistory::captureUnits(saved.raw ? source->document() : page->document()); };
+      const auto before=contents();
+      if (file) {
+        loading=true;
+        setPureMarkdownMode(fileMarkdownMode(body,rich));
+      }
+      loadDocument(body,rich,ending,{},true,version);
+      progress.set(2);
+      relocateView(saved,0,before,contents());
     }
-    loadDocument(body, rich, ending, {}, true, version);
-    progress.set(2);
-    // Raw text preserves the document's UTF-16 offsets, including objects and table cells.
-    const auto after = contents();
-    relocateView(saved, 0, before, after);
+    if (exact && exact->raw==inSource()) {
+      restoreView(*exact);
+      return;
+    }
     restoreView(saved);
+    // A reader may have deliberately scrolled away from the caret.
+    if (visible) {
+      if (saved.raw) Rendering::Viewpoint::followFocus(*source);
+      else Rendering::Viewpoint::followFocus(*page);
+    }
   }
   void resumeReload(UndoHistory::Stack body, UndoHistory::Stack raw) {
     page->history.resume(page, std::move(body), false);
@@ -12143,8 +12344,8 @@ private:
     const bool rawMoved = raw.transferReload(redo, target, inverse);
     if (!bodyMoved) body = {};
     if (!rawMoved) raw = {};
-    installReload(target->raw.get(), target->version.rich(), target->ending, target->file, &target->version);
-    if (target->view.raw == inSource()) restoreView(target->view);
+    installReload(target->raw.get(), target->version.rich(), target->ending, target->file,
+                  &target->version, &target->view);
     resumeReload(std::move(body), std::move(raw));
     if (edited) edited(target->raw.get(), target->version.rich());
     return true;
@@ -12159,10 +12360,9 @@ public:
     const auto version=SourceEdit::Edit::version(writer.committed);
     const auto ending=writer.lineEndingName();
     if (sameSnapshot(version.text(),markdown) && sameSnapshot(version.rich(),html) &&
-        ending==lineEndingName()) return true;
+        ending==lineEndingName() && sameSnapshot(writer.originalEndings,originalEndings)) return true;
     const auto wire=writer.serializedText(version.text());
-    if (markdown==version.text() && html==version.rich() && ending==lineEndingName() &&
-        serializedText(markdown)==wire) {
+    if (sameReload(wire,version.rich(),ending,file,true)) {
       SourceEdit::Edit::reload(SourceEdit::Edit::Host{}, committed,version.text(),version.rich(),&version,!originalEndings.isNull());
       return true;
     }
@@ -12170,14 +12370,13 @@ public:
     return true;
   }
   void reloadView(const QString &body, const QString &rich, const QString &ending, bool file = false,
-                  bool remember = true) {
-    if (!remember || page->linkPage || contentDirty || editingInlineContent()) {
-      installReload(body, rich, ending, file);
+                  bool remember = true, bool sameOwner = true) {
+    if (sameReload(body,rich,ending,file,sameOwner)) return;
+    if (!sameOwner || !remember || page->linkPage || contentDirty || editingInlineContent()) {
+      installReload(body,rich,ending,file,nullptr,nullptr,sameOwner);
       return;
     }
     const auto previous = reloadPoint(file);
-    if (previous->raw.get() == body && previous->version.rich() == rich &&
-        (ending.isEmpty() || ending == previous->ending)) return;
     auto rendered = page->history.take(page->textCursor());
     auto raw = sourceHistory.take(source->textCursor());
     rendered.checkpointReload(previous);

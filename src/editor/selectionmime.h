@@ -1,5 +1,6 @@
 #pragma once
 #include "document/clipboardkernel.h"
+#include "editor/publictext.h"
 #include "document/markdown.h"
 #include <QBuffer>
 #include <QImageReader>
@@ -83,7 +84,7 @@ class Selection final : public QMimeData {
       format.clearProperty(ImageMeta::Original);
       cursor.setCharFormat(format);
     }
-    if (withText && !append("正文.md",Markdown::write(&fragment,false).toUtf8())) return;
+    if (withText && !append("正文.md",PublicText::write(fragment).toUtf8())) return;
     directory=std::move(temp);
     setUrls(urls);
   }

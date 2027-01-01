@@ -52,16 +52,17 @@ Definition escapedWidth (s:Text) :=
 Fixpoint findText (pattern s:Text) : option nat :=
  match s with []=>None | _::rest=>
  if starts pattern s then Some 0 else bump 1 (findText pattern rest) end.
+(* An HTML attribute quote closes at the next matching quote. Backslashes
+   have escape semantics inside CSS, not in the surrounding HTML. *)
 Fixpoint findUnquoted (close quote:nat) (s:Text) : option nat :=
  match s with
  | []=>None
  | c::rest=>
+   if andb (Nat.eqb c LF) (headIs (Nat.eqb LF) rest) then None else
    if (Nat.eqb quote 0) then
      if Nat.eqb c close then Some 0
      else if Nat.eqb c 60 then None
      else bump 1 (findUnquoted close (if ScopeProgram.quoted c then c else 0) rest)
-   else if Nat.eqb c 92 then match rest with
-        []=>None | _::tail=>bump 2 (findUnquoted close quote tail) end
    else bump 1 (findUnquoted close (if Nat.eqb c quote then 0 else quote) rest)
  end.
 (* The opening bracket was consumed. A backslash only quotes its peer. *)

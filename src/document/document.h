@@ -8,18 +8,24 @@
 // which have no reliable HTML round trip (notably code fences and task
 // markers).
 namespace RichDocument {
-inline QString blockTextHash(const QTextBlock &block) {
-  QByteArray data = block.text().toUtf8();
-  data.append("\n--images--");
+// A Qt format boundary can split or join any number of identical
+// objects. The logical occurrence count must not depend on that split.
+inline QString blockTextHash(const QTextBlock &block,bool legacy=false) {
+  QCryptographicHash digest(QCryptographicHash::Sha1);
+  digest.addData(block.text().toUtf8());
+  digest.addData(QByteArrayView("\n--images--"));
   for (auto it = block.begin(); !it.atEnd(); ++it) {
-    const auto cf = it.fragment().charFormat();
-    if (!cf.isImageFormat())
-      continue;
-    data.append('\x1f');
-    data.append(cf.toImageFormat().name().toUtf8());
+    const auto frag=it.fragment();
+    const auto cf=frag.charFormat();
+    if (!cf.isImageFormat()) continue;
+    const auto name=cf.toImageFormat().name().toUtf8();
+    const int count=legacy ? 1 : frag.length();
+    for (int i=0;i<count;++i) {
+      digest.addData(QByteArrayView("\x1f"));
+      digest.addData(name);
+    }
   }
-  return QString::fromLatin1(
-      QCryptographicHash::hash(data, QCryptographicHash::Sha1).toHex());
+  return QString::fromLatin1(digest.result().toHex());
 }
 inline QString write(QTextDocument *doc) {
   if (doc->isEmpty() && Markdown::bodyLine(doc->begin()))
@@ -450,7 +456,12 @@ inline bool read(QTextDocument *doc, const QString &html) {
       f.clearProperty(QTextFormat::BlockAlignment);
       QTextCursor(b).setBlockFormat(f);
     }
-    blocksByHash[blockTextHash(b)].append(b.blockNumber());
+    const auto hash=blockTextHash(b);
+    blocksByHash[hash].append(b.blockNumber());
+    if (b.text().contains(QChar::ObjectReplacementCharacter)) {
+      const auto prior=blockTextHash(b,true);
+      if (prior!=hash) blocksByHash[prior].append(b.blockNumber());
+    }
   }
   QSet<int> usedBlocks;
   for (const auto &entry : blocks) {
@@ -460,13 +471,14 @@ inline bool read(QTextDocument *doc, const QString &html) {
         Markdown::restoreTableOptions(table, meta);
       continue;
     }
-    const int originalNumber = meta["block"].toInt();
+    const int originalNumber = meta["block"].toInt(-1);
+    if (originalNumber<0) continue;
     const QString wantedHash = meta["text"].toString();
     int blockNumber = originalNumber;
     auto candidate = doc->findBlockByNumber(originalNumber);
     if (!candidate.isValid() || usedBlocks.contains(originalNumber) ||
         (!wantedHash.isEmpty() &&
-         blockTextHash(candidate) != wantedHash)) {
+         blockTextHash(candidate) != wantedHash && blockTextHash(candidate,true) != wantedHash)) {
       const auto matches = blocksByHash.value(wantedHash);
       if (matches.isEmpty())
         continue;
@@ -647,16 +659,31 @@ inline bool read(QTextDocument *doc, const QString &html) {
       size.setFontPointSize(points);
       c.mergeCharFormat(size);
     }
-    for (auto run : meta["images"].toArray()) {
-      const auto range = run.toArray();
-      int start = range.at(0).toInt();
-      if (start < 0 || start >= b.length() - 1)
-        continue;
-      c.setPosition(b.position() + start);
-      c.setPosition(c.position() + 1, QTextCursor::KeepAnchor);
-      auto imageFormat = c.charFormat();
-      if (!imageFormat.isImageFormat())
-        continue;
+    // Both channels address the same UTF-16 object slots. A broken
+    // record or two competing claims must never default to slot zero.
+    const auto images=meta["images"].toArray(), formulas=meta["formulas"].toArray();
+    QSet<int> claimed,duplicates;
+    auto indexObjects=[&](const QJsonArray &records) {
+      for (const auto &record:records) {
+        const auto at=record.toArray().at(0).toInt(-1);
+        if (claimed.contains(at)) duplicates.insert(at);
+        claimed.insert(at);
+      }
+    };
+    indexObjects(images);
+    indexObjects(formulas);
+    auto selectObject=[&](const QJsonArray &range) {
+      const int start=range.at(0).toInt(-1);
+      if (start<0 || start>=b.length()-1 || duplicates.contains(start) ||
+          doc->characterAt(b.position()+start)!=QChar::ObjectReplacementCharacter) return false;
+      c.setPosition(b.position()+start);
+      c.setPosition(c.position()+1,QTextCursor::KeepAnchor);
+      return c.charFormat().isImageFormat();
+    };
+    for (auto run : images) {
+      const auto range=run.toArray();
+      if (range.size()<3 || !selectObject(range)) continue;
+      auto imageFormat=c.charFormat();
       if (!range.at(1).toString().isEmpty())
         imageFormat.setProperty(ImageMeta::Original, range.at(1).toString());
       if (range.at(2).toDouble())
@@ -669,15 +696,9 @@ inline bool read(QTextDocument *doc, const QString &html) {
       }
       c.setCharFormat(imageFormat);
     }
-    for (auto run : meta["formulas"].toArray()) {
-      const auto range = run.toArray();
-      int start = range.at(0).toInt();
-      if (start < 0 || start >= b.length() - 1)
-        continue;
-      c.setPosition(b.position() + start);
-      c.setPosition(c.position() + 1, QTextCursor::KeepAnchor);
-      if (!c.charFormat().isImageFormat())
-        continue;
+    for (auto run : formulas) {
+      const auto range=run.toArray();
+      if (range.size()<6 || !range.at(1).isString() || !range.at(2).isBool() || !selectObject(range)) continue;
       auto imageFormat = c.charFormat().toImageFormat();
       const QString source = range.at(1).toString();
       const bool display = range.at(2).toBool();

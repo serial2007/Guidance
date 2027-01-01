@@ -37,17 +37,19 @@ Proof. unfold acceptDraft. split.
  - intro E. repeat match goal with H:andb _ _=true|-_=>apply andb_iff in H as [? ?] end. tauto.
  - intros [-> [-> [-> [-> [-> [-> [-> ->]]]]]]]. reflexivity. Qed.
 
-Record Root := root {node:nat;shift:nat;terminal:bool}.
+Record Root := root {node:nat;shift:nat;terminal:bool;terminalNote:nat}.
 Definition shared a b :=
  sameRoot (Nat.eqb (node a) (node b)) (Nat.eqb (shift a) (shift b))
-          (if terminal a then terminal b else negb (terminal b)).
+          (if terminal a then terminal b else negb (terminal b))
+          (Nat.eqb (terminalNote a) (terminalNote b)).
 Lemma same_snapshot a b : shared a b=true <-> a=b.
 Proof.
- destruct a as [u v t],b as [x y w]. unfold shared,sameRoot.
- cbn [node shift terminal]. split.
- - intros H. apply andb_iff in H as [H C]. apply andb_iff in H as [U V].
+ destruct a as [u v t m],b as [x y w n]. unfold shared,sameRoot.
+ cbn [node shift terminal terminalNote]. split.
+ - intros H. apply andb_iff in H as [H M]. apply eqb_true in M.
+   apply andb_iff in H as [H C]. apply andb_iff in H as [U V].
    apply eqb_true in U,V. subst. now destruct t,w.
- - intro H. injection H as A B C. subst. rewrite !self_equal. now destruct w.
+ - intro H. injection H as A B C D. subst. rewrite !self_equal. now destruct w.
 Qed.
 Record Offer := staged {
  basis:Root; receiver:nat; generation:nat; beforeSize:nat;

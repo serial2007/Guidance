@@ -94,6 +94,7 @@ public:
       copy.setData("application/x-guidance-rich", rich);
     for (const auto &format : formats) {
       if ((!portable && format.startsWith("image/", Qt::CaseInsensitive)) || format == "application/x-guidance-base" ||
+          (format == "application/x-guidance-markdown" && !rich.isEmpty()) ||
           !format.compare("application/x-qt-windows-mime;value=\"PNG\"", Qt::CaseInsensitive) ||
           !format.compare("application/x-qt-windows-mime;value=\"HTML Format\"", Qt::CaseInsensitive)) {
         copy.setData(format, mime->data(format));

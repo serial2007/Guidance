@@ -162,9 +162,17 @@ public:
   };
   class Gap final {
     friend class OriginRuns;
-    std::weak_ptr<const void> revision;
-    Gap(const std::shared_ptr<const void> &root, int left, int taken, int pos, int count)
-        : revision(root), before(left), removed(taken), start(pos), length(count) {}
+    // A gap is a short-lived capability for the exact immutable view.
+    // A weak reference to a retired page must never equal an empty tree.
+    std::shared_ptr<const void> revision;
+    std::shared_ptr<const Writeback> tail;
+    int shift;
+    Gap(const OriginRuns &runs, int left, int taken, int pos, int count)
+        : revision(runs.root.node), tail(runs.endWriting), shift(runs.root.shift),
+          before(left), removed(taken), start(pos), length(count) {}
+    bool current(const OriginRuns &runs) const {
+      return revision == runs.root.node && shift == runs.root.shift && tail == runs.endWriting;
+    }
   public:
     const int before, removed, start, length;
   };
@@ -204,6 +212,9 @@ private:
   // A zero-width structural input has no leaf to annotate. This point
   // travels with the same immutable history endpoint as the run tree.
   bool editedEnd = false;
+  // The immutable right-hand owner of a deletion at EOF. There is
+  // no following character to carry a leaf attachment at this point.
+  std::shared_ptr<const Writeback> endWriting;
   static Tree leaf(QVector<Piece> entries);
   static Tree branch(QVector<Tree> children);
   static Tree build(const Run *runs, qsizetype size);
@@ -229,13 +240,14 @@ public:
   OriginRuns(std::initializer_list<Run> values) : root(build(values.begin(), values.size())) {}
   OriginRuns(const QList<Run> &values) : root(build(values.constData(), values.size())) {}
   bool isEmpty() const;
-  void clear() { root = {}; editedEnd = false; }
+  void clear() { root = {}; editedEnd = false; endWriting.reset(); }
   void noteTerminal(const Gap &gap) {
-    editedEnd = gap.revision.lock()==root.node && gap.start+gap.length==covered();
+    if (gap.current(*this)) editedEnd = gap.start+gap.length==covered();
   }
   bool terminalEdited() const { return editedEnd; }
   bool sameRoot(const OriginRuns &other) const {
-    return root.node == other.root.node && root.shift == other.root.shift && editedEnd == other.editedEnd;
+    return root.node == other.root.node && root.shift == other.root.shift &&
+           editedEnd == other.editedEnd && endWriting == other.endWriting;
   }
   void replace(int pos, int removed, int added);
   void replace(int pos, int removed, QString inserted);
@@ -457,10 +469,12 @@ static_assert(tableTaskPrefix(u"[ ]") == 3 && tableTaskPrefix(u"- [X]") == 5 &&
               !tableTaskPrefix(u"- [x]label") && !tableTaskPrefix(u"&#91;x&#93;"));
 // Markdown padding is horizontal ASCII whitespace. Other spaces, in
 // particular NBSP and U+3000, are authored content even in an empty cell.
+inline constexpr bool horizontalPadding(QChar c) {
+  return c==u' ' || c==u'\t';
+}
 inline void trimCellPadding(QStringView line, int &left, int &right) {
-  auto padding = [](QChar c) { return c == u' ' || c == u'\t'; };
-  while (left < right && padding(line.at(left))) ++left;
-  while (right > left && padding(line.at(right-1))) --right;
+  while (left < right && horizontalPadding(line.at(left))) ++left;
+  while (right > left && horizontalPadding(line.at(right-1))) --right;
 }
 inline bool trailingEmptyCell(QStringView line) {
   const auto text = tablePayload(line).trimmed();

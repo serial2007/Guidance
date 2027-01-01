@@ -78,18 +78,18 @@ Definition shapeCall (keys:Lookup F_UndoHistory_State_shape 0 Target)
  match keys id,tables frameId,a,p with
  | Some k,Some t,Offset x,Offset y=>Some (captureShape k t x y)
  | _,_,_,_=>None end.
-Theorem geometry_calls keys tables targets docs id frame key doc k d saved live a p sel same x y :
+Theorem geometry_calls keys tables targets docs id frame key doc k d saved live a p x y :
  keys id=Some k -> tables frame=Some saved -> targets key=Some k -> docs doc=Some d ->
  locate targets docs (key,(doc,tt))=Some live -> sameSlots k saved live ->
  exists s t back again inverse,
  shapeCall keys tables (id,(frame,(Offset a,(Offset p,tt))))=Some s /\
- shapeStep s d sel same x y=Some (t,back) /\
- shapeStep back (refreshed d t) false false 0 0=Some (again,inverse) /\
- sameData again live.
+ shapeStep s d x y=Some (t,back) /\
+ shapeStep back (refreshed d t) a p=Some (again,inverse) /\
+ sameData again live /\ start back=x /\ stop back=y /\ start inverse=a /\ stop inverse=p.
 Proof.
  intros K T A D L S. unfold locate in L. rewrite A,D in L.
  apply resolve_exact in L as [_ [_ F]]. unfold shapeCall. rewrite K,T.
- destruct (shape_roundtrip k saved live d a p sel same x y F S) as [b [c [i H]]].
+ destruct (shape_roundtrip k saved live d a p x y F S) as [b [c [i H]]].
  exists (captureShape k saved a p),(applyShape (captureShape k saved a p) live),b,c,i. split;[reflexivity|exact H].
 Qed.
 
@@ -182,7 +182,7 @@ Definition recordedArgs (owners:Lookup F_UndoHistory_record 0 (Extents*DocumentI
    let '(rank,l,r):=match recordScope e pos removed added with
      | InCell i take put=>(Offset i,take,put)
      | AllFrames take put=>(Negative 1,take,put) end in
-   Some (doc,(rank,(Offset (pos+removed),(Offset pos,(Offset l,(Offset r,(false,tt)))))))
+   Some (doc,(rank,(Offset pos,(Offset pos,(Offset l,(Offset r,(false,tt)))))))
  | _,_,_,_=>None end.
 Theorem record_capture_restore owners self doc read get docs h t live more state dest
      e pos removed added blocks ends next ends' prev left now right x y :
@@ -201,7 +201,7 @@ Proof.
  cbv zeta in H. rewrite Z in H. destruct H as [l [r M]];[tauto|].
  unfold recordedArgs. rewrite O,M. cbv zeta. intro G.
  exact (proj2 (full_calls read get docs doc state dest h t live more
-     (pos+removed) pos l r false R D G)).
+     pos pos l r false R D G)).
 Qed.
 Print Assumptions grouping_bounds.
 Print Assumptions extent_bound.

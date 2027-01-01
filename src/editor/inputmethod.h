@@ -14,26 +14,48 @@ namespace EditorInput {
 // caret moves. See InputStream.preedit_invariant.
 class Composition final {
   QTextCursor held;
+  QObject observer;
+  QMetaObject::Connection mutation;
+  void capture(const QTextCursor &cursor) {
+    held=cursor;
+    mutation=QObject::connect(held.document(),&QTextDocument::contentsChange,&observer,
+        [this](int,int removed,int added) {
+          if (TypingKernel::expireComposition(removed,added)) clear();
+        });
+  }
 public:
   enum class Step { Pass, Start, Commit, Cancel };
   bool active(const QTextCursor &cursor) const {
     return !held.isNull() && !cursor.isNull() &&
         TypingKernel::activeSelection(held.hasSelection(), held.document()==cursor.document(),
-                                      !cursor.hasSelection(), cursor.position()==held.selectionStart(),
-                                      !cursor.block().layout()->preeditAreaText().isEmpty());
+                                      !cursor.hasSelection(), cursor.position()==held.selectionStart());
   }
   QTextCursor logical(const QTextCursor &cursor) const {
     return active(cursor) ? held : cursor;
   }
-  void clear() { held = {}; }
+  // A layout can discard its preedit area before commit or cancel.
+  // Only logical movement or a content mutation revokes the selection.
+  template<class Host> void watch(Host *host) {
+    auto moved=[this,host] {
+      if (!held.isNull() && !active(host->textCursor())) clear();
+    };
+    QObject::connect(host,&Host::cursorPositionChanged,&observer,moved);
+    QObject::connect(host,&Host::selectionChanged,&observer,moved);
+  }
+  void clear() {
+    QObject::disconnect(mutation);
+    mutation={};
+    held={};
+  }
   Step advance(QTextCursor &cursor, bool writing, bool preview) {
     if (!active(cursor)) clear();
     if (TypingKernel::restoreSelection(!held.isNull(),writing,preview)) {
-      cursor = std::exchange(held,{});
+      cursor=held;
+      clear();
       return writing ? Step::Commit : Step::Cancel;
     }
     if (TypingKernel::suspendSelection(cursor.hasSelection(),writing,preview)) {
-      held = cursor;
+      capture(cursor);
       cursor.setPosition(cursor.selectionStart());
       return Step::Start;
     }

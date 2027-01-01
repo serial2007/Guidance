@@ -14,7 +14,7 @@ struct Summary {
     Unsupported = 2048, NonCode = 4096, ColorText = 8192, Colored = 16384,
     Highlighted = 32768, Explicit = 65536, DefaultSize = 131072, MixedFamily = 262144,
     NativeLayout = 524288, NonBody = 1048576, HasCharacters = 2097152, ListItem = 4194304,
-    Underlinable = 8388608, SourceLine = 16777216, SourceFence = 33554432, MayReference = 67108864
+    Underlinable = 8388608, SourceLine = 16777216, SourceFence = 33554432, MayReference = 67108864, Ruler = 134217728
   };
   unsigned every = ~0u, any = 0;
   int nonSpace = 0;
@@ -92,6 +92,7 @@ struct Summary {
     if (f.headingLevel()) s.any |= Heading;
     if (b.textList()) s.any |= ListItem;
     if (!Markdown::bodyLine(b)) s.any |= NonBody;
+    if (Markdown::horizontalRule(b)) s.any |= Ruler;
     if (b.length() > 1) s.any |= HasCharacters;
     const bool code = Markdown::verbatim(b);
     if (Markdown::sourceLine(b)) {

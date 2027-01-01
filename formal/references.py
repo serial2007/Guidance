@@ -12,7 +12,7 @@ else:
 
 def certifier(body):
     data,guard,_,flags,block,span,text,result=body
-    expect(init(data,"bytes"),("candidate.toUtf8",))
+    expect(init(data,"bytes"),("encode", "candidate"))
     checked(early(guard,False)==("||",("bytes.isEmpty",),(">",("bytes.size",),("max",))),"MD_SIZE")
     expect(flags,("=","parser.flags","readerFlags"))
     for step,names,value in (
@@ -37,14 +37,8 @@ def index(m):
     expect(init(before,"before"),("exchange","this.joined",("defaultValue","QHash<int, int>")))
     expect(init(emptySet,"empty"),("exchange","this.silent",("defaultValue","QSet<int>")))
     expect(empty,("this.definitions.clear",))
-    def no_marker(n,source):
-        n=strip(n)
-        checked(n.get("opcode")=="!","absent ]:")
-        fn,lit,flags=strip(unique(n["inner"]))["inner"]
-        expect(fn,source+".contains")
-        checked([i.get("value") for i in walk(lit) if i.get("kind")=="StringLiteral"]==['u"]:"'],"marker")
-        expect(flags,"default")
-    expect(guard["inner"][0],("&&",("!","hasRepair"),("operator==",("construct","QStringView","source"),"body")))
+    expect(guard["inner"][0],("&&",("&&",("!","hasRepair"),("operator==",("construct","QStringView","source"),"body")),
+                              ("!",("source.contains","91","default"))))
     returned(guard["inner"][1],None)
     expect(init(copy,"input"),"source")
     expect(clearStops,("this.displayStops.clear",))
@@ -73,15 +67,15 @@ def index(m):
     expect(cell["inner"][0],"range.cell")
     checked(cell["inner"][1]["kind"]=="ContinueStmt","preserve table frame")
     expect(fill,("fill_n",("+",("input.begin",),"range.first"),("-","range.end","range.first"),"32"))
-    expect(init(data,"bytes"),("input.toUtf8",))
+    expect(init(data,"bytes"),("encode", "input"))
     checked(list(map(expr,init(seen,"observed")["inner"]))==["bytes","default"],"same spelling")
     expect(init(rows,"rows"),("input.split","10","default","default"))
-    expect(init(continuations,"continued"),("observed.continuations","rows"))
+    expect(init(continuations,"continued"),("observed.continuations","rows",False))
     expect(init(pos,"pos"),"0")
     expect(init(loop["inner"][0],"i"),"0")
     more=("<","i",("rows.size",))
     expect(loop["inner"][2],more)
-    row,trim,ordinary,first,run,candidate,gate,ranges,save,sep=loop["inner"][-1]["inner"]
+    row,trim,ordinary,first,begin_,run,candidate,colon,gate,retry,miss,ranges,save,sep=loop["inner"][-1]["inner"]
     expect(init(row,"row"),("rows.at","i"))
     expect(init(trim,"trimmed"),((("construct","QStringView","row"),"trimmed"),))
     expect(ordinary["inner"][0],("||",("observed.visible","i"),("!",("trimmed.startsWith","91"))))
@@ -95,11 +89,26 @@ def index(m):
     expect(init(first,"first"),"pos")
     expect(init(candidate,"candidate"),((("construct","QStringView","source"),"sliced"),
                                         "first",("-",("-","pos","first"),"1")))
-    test,skip=gate["inner"]
-    test=strip(test)
-    checked(test.get("opcode")=="||" and skip["kind"]=="ContinueStmt","gate")
-    no_marker(test["inner"][0],"candidate")
-    expect(test["inner"][1],("!",("definitionsOnly","candidate")))
+    expect(init(begin_,"begin"),"i")
+    op,mark,left_,right_=init(colon,"colon")["inner"]
+    expect(op,"candidate.indexOf")
+    checked([n["value"] for n in walk(mark) if n.get("kind")=="StringLiteral"]==['u"]:"'],"definition marker")
+    expect(left_,"default")
+    expect(right_,"default")
+    expect(gate["inner"][0],("<","colon","0"))
+    checked(gate["inner"][1]["kind"]=="ContinueStmt","no candidate in hidden run")
+    extent=("+","colon","2")
+    checked(retry["kind"]=="WhileStmt","descending prefix search")
+    expect(retry["inner"][0],("&&",(">=",("candidate.size",),extent),("!",("definitionsOnly","candidate"))))
+    dec,width,trim=retry["inner"][1]["inner"]
+    expect(dec,("--","i"))
+    expect(width,("-=","pos",("+",("construct","int",((("rows.at","i"),"size"),)),"1")))
+    expect(trim,("operator=","candidate",("candidate.first",("qMax","0",("-",("-","pos","first"),"1")))))
+    expect(miss["inner"][0],("<",("candidate.size",),extent))
+    next_,offset,skip=miss["inner"][1]["inner"]
+    expect(next_,("=","i",("+","begin","1")))
+    expect(offset,("=","pos",("+",("+","first",("construct","int",("row.size",))),"1")))
+    checked(skip["kind"]=="ContinueStmt","a rejected head cannot skip later definitions")
     begin,_,test,_,body=ranges["inner"]
     expect(init(begin,"at"),"first")
     expect(test,("<","at","pos"))
@@ -191,7 +200,8 @@ def visibility(groups,rebase,size,blank):
     expect(init(classified,"classified"),("defaultValue","const Markdown::SourceLines"))
     expect(read,("read",("fragment.get",),("this.contextual",("source.mid","start",("-","last","start"))),
            ("defaultValue","const std::function<void (int)>"),("&","classified")))
-    expect(observed,("=","glyph",(">",(arrow("fragment","characterCount"),),"1")))
+    expect(observed,("=","glyph",("&&",(">",(arrow("fragment","characterCount"),),"1"),
+            ("!",("horizontalRule",(arrow("fragment","begin"),))))))
     expect(hide["inner"][0],("!","glyph"))
     start,_,bounds,_,body=hide["inner"][1]["inner"]
     expect(init(start,"at"),"start")
@@ -239,7 +249,7 @@ def owner(m):
              ("==",(body,"last"),("-",("+",("block.position",),("block.length",)),"1"))),
              ("==",("this.references.skip",(raw,"first")),("+",(raw,"last"),"1"))))
     scan=m["bindLines"]
-    expect(init(scan[5]["inner"][0],"left"),("operator()","next","raw","x",True))
+    expect(init(scan[6]["inner"][0],"left"),("operator()","next","raw","x",True))
     loop=init(scan[3],"next")["inner"][-1]["inner"][0]
     gate,branch=loop["inner"][1]["inner"][0]["inner"]
     expect(gate,"physical")
@@ -261,7 +271,7 @@ def owner(m):
                  ("operator==",("input.sliced","start",("-",("-","past","start"),"1")),("b.text",))),
             "only the exact held E row owns a visible interval")
     checked(resume["kind"]=="ContinueStmt","hidden row consumed a display rank")
-    rows=scan[5]["inner"][-1]["inner"]
+    rows=scan[6]["inner"][-1]["inner"]
     expect(init(rows[3],"silent"),("!",("this.references.hasPayload",arrow("left","first"))))
     expect(rows[4]["inner"][0],("&&",("&&","document",("!","delimiter")),
            ("||",("||","boundary.marker","display"),"silent")))
@@ -277,7 +287,7 @@ def owner(m):
     expect(move,("=","y","probe"))
     checked(resume["kind"]=="ContinueStmt","held row counted twice")
     expect(rows[9]["inner"][0],("&&",("&&",("!","delimiter"),("!","display")),"silent"))
-    checked(rows[9]["inner"][1]["kind"]=="ContinueStmt","invisible markup consumed a body row")
+    checked(rows[9]["inner"][1]["inner"][-1]["kind"]=="ContinueStmt","invisible markup consumed a body row")
     expect(init(rows[-4],"right"),("operator()","next","body","y","default"))
     expect(rows[-1],pair)
     gate,carry=rows[10]["inner"]
@@ -329,12 +339,15 @@ def inline_guard(call):
     return early(exclude,False)
 
 
-def extract_references():
+def check_binding():
     reader=editor_declaration("../document/sourceformat.cpp","SourceFormat::definitionsOnly",
                               "FunctionDecl","definitionsOnly",definition=True)
     certifier(reader["inner"][-1]["inner"])
     index(methods("document/sourceformat.cpp","SourceFormat::References",
                   {"bind":4,"skip":1,"contextual":1,"continuation":1,"displayEnd":1,"hasPayload":1,"adjacent":2}))
+
+def extract_references():
+    check_binding()
     owner(methods("editor/bodyowners.h","Logical::BodyOwners",
                   {"bindLines":5,"hides":1,"contextual":1,"bind":5,"adjacent":2}))
     closed=editor_declaration("undohistory.h","EditHistory::closedRun","FunctionDecl","closedRun",definition=True)
@@ -415,4 +428,68 @@ Fixpoint lookup {A} (xs:list A) i :=
   match xs,i with
   | [],_=>None | x::_,0=>Some x | _::rest,S n=>lookup rest n end.
 Definition externalRun (indexed object image:bool) :=
+"""
+
+
+def extract_search():
+    check_binding()
+    return search
+
+
+# The C++ loop shortens a view, never the document. Work in row counts
+# until accepting a prefix. ReferenceSelection proves the conversion
+# back to widths, including a missing final LF, and skipping markerless
+# runs or prefixes that no longer include the earliest ]: marker.
+search="""From Corelib Require Import Lists.ListDef.
+Require Import EditRender SourceLex SourceBlocks ReferenceProgram.
+Require InlineScope CallbackProgram ParserBytesProgram.
+
+Record Line := line { data:Text; ink:bool }.
+Definition invisible l:=andb (negb (ink l)) (negb (blank (data l))).
+Definition head l:=andb (negb (ink l)) (headIs (Nat.eqb 91) (leftTrim (data l))).
+Fixpoint limit ls :=
+ match ls with []=>0 | l::t=>if invisible l then S (limit t) else 0 end.
+Definition textOf ls:=physicalText (map data ls).
+Definition marker:=InlineScope.hasPair 58.
+Definition exactRun read s :=
+ let bs:=ParserBytesProgram.encode s in
+ let reply:=CallbackProgram.parse read bs in
+ observed s (marker s) (andb (negb (isEmpty bs)) (CallbackProgram.fits 32 (length bs)))
+          (CallbackProgram.ok reply) (map CallbackProgram.callback (CallbackProgram.delivered reply)).
+Definition offer read ls n:=exactRun read (textOf (firstn n ls)).
+Fixpoint longest read ls n :=
+ match n with
+ | 0=>0
+ | S m=>let r:=offer read ls n in
+   if hasMarker r then if accepted r then n else longest read ls m else 0 end.
+Definition select read ls :=
+ match ls with
+ | []=>0
+ | l::_=>if head l then longest read ls (limit ls) else 0
+ end.
+Fixpoint harvest read fuel ls :=
+ match fuel,ls with
+ | 0,_ | _,[]=>[]
+ | S n,l::t=>
+   if head l then
+    let k:=limit ls in
+    if marker (textOf (firstn k ls)) then
+      match longest read ls k with
+      | 0=>harvest read n t
+      | S m=>offer read ls (S m)::harvest read n (skipn m t) end
+    else harvest read n (skipn k ls)
+   else harvest read n t
+ end.
+Definition scan read ls:=harvest read (length ls) ls.
+Definition seen first es :=
+ any (fun r=>Nat.eqb (CallbackProgram.rowBegin r) first) es.
+Fixpoint rowsOf es first ls :=
+ match ls with
+ | []=>[]
+ | s::t=>line s (seen first es)::rowsOf es (first+length (ParserBytesProgram.encode s)+1) t
+ end.
+Definition prepare read raw :=
+ let bs:=ParserBytesProgram.encode raw in
+ rowsOf (CallbackProgram.collect read bs) 0 (physical raw).
+Definition declarations read raw := scan read (prepare read raw).
 """

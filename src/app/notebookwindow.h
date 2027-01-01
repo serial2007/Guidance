@@ -1883,7 +1883,7 @@ class NotebookWindow : public QMainWindow {
       text->setAssetDirectory(QFileInfo(QDir(dir), current).absolutePath(), true);
     if (active && pending.relocated.contains(active))
       text->reloadView(active->data(0, Body).toString(), active->data(0, Rich).toString(),
-                       active->data(0, LineEnding).toString(), false, false);
+                       active->data(0, LineEnding).toString(), false, false, false);
     if (concurrent) {
       refreshIndex(items, nextRevision);
     } else {
@@ -2771,7 +2771,7 @@ class NotebookWindow : public QMainWindow {
         if (file != activeFile() || before != revisions.value(file) || rich != active->data(0, Rich).toString() ||
             ending != active->data(0, LineEnding).toString())
           text->reloadView(active->data(0, Body).toString(), active->data(0, Rich).toString(),
-                           active->data(0, LineEnding).toString(), false, file == activeFile());
+                           active->data(0, LineEnding).toString(), false, file == activeFile(), file == activeFile());
       } else {
         text->load({}, {});
         text->setEnabled(false);

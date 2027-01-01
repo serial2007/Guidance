@@ -77,7 +77,7 @@ def projection(edit, history):
     expect(reference,("&","active"))
     expect(paint,("operator()","paint"))
     returned(result,"active.accepted")
-    consume,_,_,_,_,_,record,adoption,_,_,_=history["recordInput"]
+    consume,_,_,_,_,_,_,record,adoption,_,_,_=history["recordInput"]
     expect(init(consume,"delivery"),("exchange","this.issuedInput","nullptr"))
     gate, accept = adoption["inner"]
     count = ((("operator->","this.doc"),"characterCount"),)

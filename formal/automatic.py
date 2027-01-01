@@ -236,7 +236,7 @@ def triggers(m):
     code_owners()
     pending(m)
     # These three paths all delete [block start, point) in one edit block.
-    for name, i in (("typeBlockPrefix",13),("typeTask",8),("insertRule",4)):
+    for name, i in (("typeBlockPrefix",15),("typeTask",10),("insertRule",4)):
         intent, start, select, remove = m[name][i:i+4]
         expect(init(intent,"intent"), ("this.page.inputRange.bind", ("paragraphRange","c"),"default"))
         expect(start, ("c.beginEditBlock",))

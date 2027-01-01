@@ -1,7 +1,7 @@
-(* The unquoted spelling is chosen only once, at a complete link.
+(* The canonical writer never relies on the surrounding definition scope.
    Interpret the bracket pair structurally. The reader takes no decoded
    text, wrapping hint or desired label length. *)
-From Corelib Require Import Lists.ListDef.
+From Corelib Require Import Lists.ListDef Setoids.Setoid.
 Require Import EditRender NativeEdit Damage AuthoringProgram LinkLabel LabelProgram.
 
 Definition wrap (enclosed:bool) (core:Text) :=
@@ -27,63 +27,55 @@ Proof.
  rewrite L. exact R.
 Qed.
 
-Section Plain.
-Variable word digit:nat->bool.
-(* QChar::isLetterOrNumber excludes the Markdown syntax alphabet. *)
-Definition literal c := Nat.eqb c 38=false /\ unsafe c=false.
-Hypothesis alphanumeric : forall c,word c=true -> literal c.
-Lemma safe_unit p c n : keepUnit word digit p c n=true -> literal c.
+Require Import Operations StringEditor Rank Balance Bridge.
+Require AnchorGuard AnchorStream AnchorWireProgram.
+
+(* Direct readability is a property of the exact character transducer.
+   No QChar category oracle or global absence of definitions is needed. *)
+Fixpoint readable (s:Text):Prop :=
+ match s with []=>True | c::t=>labelUnit c=[c] /\ readable t end.
+Lemma readable_size s:length s<=length (writeLabel s).
 Proof.
- unfold keepUnit. destruct (word c) eqn:W;[intro;now apply alphanumeric|].
- destruct (Nat.eqb c 32) eqn:S.
- - apply eqb_true in S. subst. intro. now split.
- - destruct (Nat.eqb c 126) eqn:T;[|discriminate].
-   apply eqb_true in T. subst. intro. now split.
+ induction s as [|c t IH];[apply le_n|]. cbn [writeLabel length]. rewrite length_app.
+ change (1+length t<=length (labelUnit c)+length (writeLabel t)).
+ apply plus_both;[|exact IH]. pose proof (enough c) as N.
+ destruct (labelUnit c);[contradiction|apply le_n_S,le_0_n].
 Qed.
-Lemma literal_read s post : forall prev fuel, readable word digit prev s=true ->
- length s<fuel -> toClose fuel (s++93::post)=Some (s,post).
+Theorem transparent s : plainLabel s=s <-> readable s.
 Proof.
- induction s as [|c t IH];intros prev [|k] H L;try solve [inversion L];try reflexivity.
- all: cbn [readable] in H;apply andb_iff in H as [P H];
-   destruct (safe_unit _ _ _ P) as [A B];
-   assert (C:Nat.eqb c 93=false) by
-     (unfold unsafe in B;destruct (Nat.eqb c 91),(Nat.eqb c 93);try discriminate;reflexivity);
-   cbn [app toClose readAtom];rewrite C,A,B, (IH (Some c) k H (le_S_n _ _ L));reflexivity.
+ unfold plainLabel. induction s as [|c t IH];[split;[intros;exact I|reflexivity]|].
+ cbn [writeLabel readable]. split.
+ - intro E. pose proof (readable_size t) as K.
+   pose proof (enough c) as N. destruct (labelUnit c) as [|x [|y l]];[contradiction| |].
+   + injection E as -> T. now split;[|apply IH].
+   + apply (f_equal (@length nat)) in E. cbn [app length] in E. injection E as E.
+     rewrite length_app in E. exfalso. apply (@no_cycle (length t)).
+     rewrite (comm (length l)) in E. rewrite <-E at 2. apply le_n_S. exact (trans K (plus_left _ _)).
+ - intros [H T]. rewrite H. cbn [app]. f_equal. now apply IH.
 Qed.
-Lemma length_room (s post:Text) : length s<length (s++93::post).
-Proof. induction s;cbn;auto using le_n_S,le_0_n. Qed.
-Lemma direct independent wrapped core post :
- plainLabel word digit independent wrapped core=true ->
- readBounded (wrap wrapped core++93::40::post)=Some (wrap wrapped core,40::post).
+Theorem choice s post :
+ readBounded (plainLabel s++93::40::post)=Some (s,40::post).
+Proof. apply escaped. Qed.
+Lemma as_units s : forall pre,AnchorGuard.appendNative pre (map AnchorStream.Unit s)=pre++plainLabel s.
 Proof.
- intro P. unfold plainLabel in P. destruct (andb _ _) eqn:E;[discriminate|].
- destruct core as [|c t];[discriminate|].
- destruct wrapped.
- - change (readBounded (91::(((c::t)++[93])++93::40::post))=Some (wrap true (c::t),40::post)).
-   rewrite <-app_assoc.
-   change (match toClose (length ((c::t)++93::93::40::post))
-                       ((c::t)++93::93::40::post) with
-    | Some (r,93::rest)=>Some (wrap true r,rest)
-    | _=>None end = Some (wrap true (c::t),40::post)).
-   now rewrite (literal_read (c::t) (93::40::post) None _ P (length_room _ _)).
- - pose proof (literal_read (c::t) (40::post) None _ P (length_room (c::t) (40::post))) as R.
-   cbn [readable] in P. apply andb_iff in P as [H _].
-   destruct (safe_unit _ _ _ H) as [_ B]. unfold unsafe in B.
-   cbn [wrap app]. unfold readBounded.
-   destruct (Nat.eqb c 91);[discriminate|exact R].
+ unfold plainLabel. induction s as [|c t IH];intro pre.
+ - symmetry. apply ScopeBoundaries.append_nil.
+ - cbn [map AnchorGuard.appendNative writeLabel]. rewrite IH. unfold CodeStream.stitch.
+   assert (J:CodeSpanProgram.joins pre (labelUnit c)=false).
+   { rewrite CodeStream.join_edges. unfold CodePayload.begins.
+     destruct (AnchorUnit.unit_frame c) as [_ N]. destruct (labelUnit c) as [|x xs];[now destruct (CodePayload.ends pre)|].
+     cbn [SourceLex.any] in N. destruct (Nat.eqb x 96) eqn:D;[discriminate|].
+     unfold CodePayload.tick;cbn [SourceLex.headIs]. destruct (Nat.eqb 96 x) eqn:M.
+     - apply eqb_true in M. subst. discriminate.
+     - now destruct (CodePayload.ends pre). }
+   rewrite J. now rewrite app_assoc.
 Qed.
-Theorem choice target emptyStyle emptyLabel single marked quoted independent wrapped core post :
- let raw:=wrap wrapped core in
- let direct:=usePlain target emptyLabel emptyStyle single marked quoted
-                (plainLabel word digit independent wrapped core) in
- let wire:=if direct then raw else writeLabel raw in
- readBounded (wire++93::40::post)=Some (raw,40::post).
+Theorem in_any_scope refs url title s :
+ AnchorStream.decode refs (AnchorWireProgram.wrapLink (plainLabel s) url title)=
+ Some (url,title,map AnchorStream.expected (map AnchorStream.Unit s)).
 Proof.
- intros raw use wire. unfold wire. destruct use eqn:U;[|apply escaped].
- unfold usePlain in U. apply andb_iff in U as [_ P]. now apply direct with independent.
+ pose proof (AnchorGuard.round_trip refs url title (map AnchorStream.Unit s)) as T.
+ rewrite as_units in T. exact T.
 Qed.
-Theorem dependent_scope core : plainLabel word digit false true core=false.
-Proof. reflexivity. Qed.
-End Plain.
-Print Assumptions choice.
-Print Assumptions dependent_scope.
+Print Assumptions transparent.
+Print Assumptions in_any_scope.

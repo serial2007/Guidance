@@ -52,7 +52,7 @@ GUARD = {
     "else:spelling==CellSpelling::Normal":"escaped",
     "if:text==bodyBaseline.visible.text&&!page->pureMarkdown":"formatting",
     "if:!projected.exact&&bodyBaseline.exported!=markdown":"realign",
-    "if:markdown==version.text()&&html==version.rich()&&ending==lineEndingName()&&serializedText(markdown)==wire":"sameVersion",
+    "if:sameReload(wire,version.rich(),ending,file,true)":"sameVersion",
 }
 ARGUMENT = {
     "SourceEdit::Edit::Host{}":"Host",

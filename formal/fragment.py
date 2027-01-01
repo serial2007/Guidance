@@ -186,15 +186,14 @@ def transfer_program(history):
     restore=init(step[28],"restore")["inner"][-1]["inner"]
     expect(restore[5],("part.restore",("this.doc.operator QTextDocument *",)))
     expect(step[34]["inner"][-2],("restore","state"))
-    expect(step[39]["inner"][0],("state.geometry.operator bool",))
-    expect(unique(step[39]["inner"][-1]["inner"]),("c.setPosition",("qBound","0",
-           ("qMin","state.anchor","state.position"),"last"),"default"))
-    expect(step[40],("edit.setTextCursor","c"))
+    expect(step[39],("c.setPosition",("qBound","0","state.anchor","last"),"default"))
+    expect(step[40],("c.setPosition",("qBound","0","state.position","last"),"KeepAnchor"))
+    expect(step[41],("edit.setTextCursor","c"))
     return f"""
 Definition nativeInverse (doc:Blocks) s anchor pos :=
  nativeCapture doc {capture}.
 Definition nativeCaret s total :=
- Nat.min (Nat.min (savedAnchor s) (savedPoint s)) (total-1).
+ (Nat.min (savedAnchor s) (total-1), Nat.min (savedPoint s) (total-1)).
 """
 
 

@@ -4,62 +4,31 @@ of logical UTF-16 units. The first occurrence of */ terminates a comment.
 """
 if __package__:
     from .viewport import editor_declaration, checked, expr, unique, walk
+    from .fastpath import check_damage
     from .frames import methods, expect, init, returned, early
 else:
     from viewport import editor_declaration, checked, expr, unique, walk
+    from fastpath import check_damage
     from frames import methods, expect, init, returned, early
 
 
 def css_program(b):
-    stack, quote, loop, answer = b
-    expect(init(stack,"expected"), ("defaultValue","QString"))
-    expect(init(quote,"quote"), ("defaultValue","QChar"))
-    begin,_,cond,step,body = loop["inner"]
+    # CssCursor is shared between attribute validation, field splitting
+    # and the search for an actual stylesheet delimiter.
+    start,loop,answer=b
+    expect(init(start,"cursor"),("defaultValue","CssCursor"))
+    begin,_,cond,step,body=loop["inner"]
     expect(init(begin,"i"),"0")
-    size = ("value.size",)
-    expect(cond, ("<","i",size))
-    expect(step, ("++","i"))
-    char,record,choice = body["inner"]
-    condition,emit=record["inner"]
-    expect(condition,("&&",("&&",("&&","cuts",("quote.isNull",)),("expected.isEmpty",)),
-                        ("operator==","c","separator")))
-    expect(emit,("cuts.append","i"))
-    expect(init(char,"c"), ("operator[]","value","i"))
-    slash, skip, quoted = choice["inner"]
-    expect(slash, ("operator==","c","92"))
-    checked(early(unique(skip["inner"]),False)==("==",("++","i"),size),"escaped unit")
-    test, string, normal = quoted["inner"]
-    expect(test,("!",("quote.isNull",)))
-    close, reset, newline = unique(string["inner"])["inner"]
-    expect(close,("operator==","c","quote"))
-    expect(reset, ("operator=","quote",("defaultValue","QChar")))
-    checked(early(newline,False)==("operator==","c","10"),"unterminated string")
-    test, start, comment = normal["inner"]
-    expect(test, ("quoted",("c.unicode",)))
-    expect(start, ("operator=","quote","c"))
-    test, branch, bracket = comment["inner"]
-    nxt=("+","i","1")
-    expect(test, ("&&",("&&",("operator==","c","47"),("<",nxt,size)),
-                  ("operator==",("operator[]","value",nxt),"42")))
-    find,missing,jump=branch["inner"]
-    method,token,offset,default=init(find,"end")["inner"]
-    expect(method,"value.indexOf")
-    checked([n["value"] for n in walk(token) if n["kind"]=="StringLiteral"]==['u"*/"'] and
-            default["kind"]=="CXXDefaultArgExpr","first literal comment terminator")
-    expect(offset,("+","i","2"))
-    checked(early(missing,False)==("<","end","0"),"missing comment close")
-    expect(jump,("=","i",("+","end","1")))
-    declare,cond,push,pop=bracket["inner"]
-    expect(init(declare,"close"),("cssCloser",("c.unicode",)))
-    expect(cond,"close")
-    expect(push,("operator+=","expected",("construct","QChar",("construct","char16_t","close"))))
-    test,branch=pop["inner"]
-    expect(test,("cssEnd",("c.unicode",)))
-    reject,remove=branch["inner"]
-    checked(early(reject,False)==("||",("expected.isEmpty",),("operator!=",("expected.back",),"c")),
-            "popping the wrong closer")
-    expect(remove, ("expected.chop","1"))
-    returned(answer,("&&",("expected.isEmpty",),("quote.isNull",)))
+    expect(cond,("<","i",("value.size",)))
+    expect(step,("++","i"))
+    char,record,advance=body["inner"]
+    expect(init(char,"c"),("operator[]","value","i"))
+    expect(record["inner"][0],("&&",("&&","cuts",("cursor.closed",)),("operator==","c","separator")))
+    expect(record["inner"][1],("cuts.append","i"))
+    expect(advance,("cursor.advance","c"))
+    returned(answer,("cursor.closed",))
+    check_cursor(methods("document/cssbalance.h","Markdown::CssCursor",
+                         {"advance":1,"closed":0,"eligible":0}))
     return """From Corelib Require Import Lists.ListDef.
 Require Import EditRender ScopeProgram.
 Inductive CssState :=
@@ -139,6 +108,7 @@ def check_coordinates(m):
 
 def check_rows(m):
     b=m["damaged"]
+    check_damage(b)
     check_tags(b)
     span=b[13]["inner"][1]["inner"][0]["inner"][-1]["inner"]
     expect(span[2],("&&",("<","n",("lines.size",)),("<=","n",("+","table.first","table.rows"))))
@@ -216,7 +186,7 @@ def check_rows(m):
     expect(refresh["inner"][0],("&&","syntax",("!",("tagBreaks.isEmpty",))))
     expect(refresh["inner"][1],("operator=",("*","syntax"),("shield","source")))
     checked(done["kind"]=="ReturnStmt","return after fresh projection")
-    p=p[3:]
+    p=p[2:]
     expect(init(p[5],"copied"),"0")
     copy,before,after,lead,token,tail,save,move=p[6]["inner"][-1]["inner"]
     source=(("construct","QStringView","source"),"sliced")
@@ -262,15 +232,13 @@ def check_rows(m):
 
 
 def check_sheet(boundary,attachment):
-    pattern,probe,result=boundary["close"]
-    expect(init(probe,"token"),("edge.matchView","this.source","body","default","default"))
-    returned(result,("if",("ownsStyle",("token.hasCaptured","1"),False),"token",("rect",)))
-    # Regex tokenization is external. Require a first-token query and
-    # check that the table consumes exactly the verified closing extent.
+    # The scanner itself is lowered by htmlmask.py. The table must use
+    # the same exclusive end as the formula and repair paths.
+    checked(len(boundary["close"])==3,"bounded stylesheet scanner")
     expect(init(attachment[10],"close"),((("construct","Markdown::StyleBoundary","source"),"close"),
            ("+","start",("open.capturedEnd","default"))))
     checked(early(attachment[11],"none")==("||",("!",("close.hasMatch",)),
-          ("!=",("close.capturedEnd","default"),"end")),"no borrowing another stylesheet")
+          ("!=","close.past","end")),"no borrowing another stylesheet")
 
 
 def check_snapshot():
@@ -341,18 +309,11 @@ Definition fieldEdit text start before first removed value :=
 
 def check_tags(b):
     # Tags are matches in original input coordinates, not generated HTML.
-    units=b[14]["inner"][1]["inner"][2]["inner"][-1]["inner"][-1]["inner"][-1]["inner"]
-    expect(units[0],("trimCellPadding","raw","a","z"))
-    expect(init(units[1],"field"),((("construct","QStringView","raw"),"sliced"),"a",("-","z","a")))
-    expect(init(units[2],"code"),("owns","field"))
-    code,whole,children=units[3]["inner"]
-    expect(code,"code")
-    checked(expr(whole)[0]=="units.append" and expr(whole)[1][:6]==
-            ("fields",("+","row.first","a"),("+","row.first","z"),True,False,True),"opaque field")
-    expect(children["inner"][1]["inner"][0]["inner"][0],("cellParagraphs","field"))
-    entry=expr(children["inner"][-1])
-    checked(entry[0]=="units.append" and entry[1][:6]==("fields",("+",("+","row.first","a"),"p"),
-            ("+",("+","row.first","a"),"q"),False,False,True),"paragraph extent")
+    segments=b[14]["inner"][1]["inner"][2]["inner"][-1]["inner"][-1]["inner"]
+    expect(segments[1]["inner"][0]["inner"][-1],("fields","raw","row.columns"))
+    entry=expr(segments[-1])
+    checked(entry[0]=="units.append" and entry[1][:6]==("fields",("+","row.first","part.first"),
+            ("+","row.first","part.stop"),("part.literal",),False,True),"paragraph extent")
     emit,*math=b[17]["inner"][-1]["inner"]
     expect(emit["inner"][0],"formulas")
     expect(emit["inner"][1],("formulas.append",("fields","item.start","item.end","fieldDefault","fieldDefault")))
@@ -386,7 +347,7 @@ def check_tags(b):
     start,close,limit,loop,guard,end,flag,check,stop=tag[4]["inner"][1]["inner"]
     expect(init(start,"start"),("+","r.first",("m.capturedEnd","default")))
     expect(init(close,"close"),("styles.close","start"))
-    pos=("close.capturedEnd","default")
+    pos="close.past"
     expect(init(limit,"crosses"),("&&","r.table",(">",pos,"r.end")))
     begin,_,cond,advance,step=loop["inner"]
     expect(init(begin,"n"),("+","i","1"))
@@ -402,7 +363,7 @@ def check_tags(b):
     expect(flag,("=","r.stylesheet",True))
     css=check["inner"]
     expect(css[0],("!",("closedCss",((("construct","QStringView","lexical"),"sliced"),
-                 "start",("-",("close.capturedStart","default"),"start")))))
+                 "start",("-","close.first","start")))))
     loop=css[1]["inner"][0]["inner"]
     expect(init(loop[0],"n"),"i")
     nth=("operator[]","lines","n")
@@ -503,3 +464,56 @@ Fixpoint releaseTags (block:nat->bool) (stack:list (nat*nat)) (bad:list nat) :=
 Definition noteOpen barrier st (invalid:bool) name i :=
   if invalid then st else tagStep barrier st (OpenTag name i).
 """
+
+
+def check_cursor(m):
+    def is_mode(mode): return ("==","this.mode",mode)
+    def assign(mode): return ("=","this.mode",mode)
+    def state(node,mode):
+        expect(node["inner"][0],is_mode(mode))
+        return node["inner"][1]["inner"]
+    q=("!",("this.quote.isNull",))
+    returned(unique(m["eligible"]),("eligible",is_mode("Failed"),is_mode("Plain"),is_mode("Slash"),q))
+    returned(unique(m["closed"]),("closed",is_mode("Plain"),is_mode("Slash"),q,("this.expected.isEmpty",)))
+    failed,escape,comment,slash,normal=m["advance"]
+    checked(early(failed,None)==is_mode("Failed"),"failure is sticky")
+    reset,stop=state(escape,"Escape")
+    expect(reset,assign("Plain"))
+    returned(stop,None)
+    close,star,stop=state(comment,"Comment")
+    expect(close["inner"][0],("&&","this.star",("operator==","c","47")))
+    expect(close["inner"][1],assign("Plain"))
+    expect(star,("=","this.star",("operator==","c","42")))
+    returned(stop,None)
+    first,reset=state(slash,"Slash")
+    expect(first["inner"][0],("operator==","c","42"))
+    enter,clear,stop=first["inner"][1]["inner"]
+    expect(enter,assign("Comment"))
+    expect(clear,("=","this.star",False))
+    returned(stop,None)
+    expect(reset,assign("Plain"))
+    test,skip,quoted=normal["inner"]
+    expect(test,("operator==","c","92"))
+    expect(skip,assign("Escape"))
+    test,string,plain=quoted["inner"]
+    expect(test,q)
+    close,reset,line=unique(string["inner"])["inner"]
+    expect(close,("operator==","c","this.quote"))
+    expect(reset,("operator=","this.quote",("defaultValue","QChar")))
+    expect(line["inner"][0],("operator==","c","10"))
+    expect(line["inner"][1],assign("Failed"))
+    test,enter,slash=plain["inner"]
+    expect(test,("quoted",("c.unicode",)))
+    expect(enter,("operator=","this.quote","c"))
+    test,enter,group=slash["inner"]
+    expect(test,("operator==","c","47"))
+    expect(enter,assign("Slash"))
+    define,cond,push,pop=group["inner"]
+    expect(init(define,"close"),("cssCloser",("c.unicode",)))
+    expect(cond,"close")
+    expect(push,("operator+=","this.expected",("construct","QChar",("construct","char16_t","close"))))
+    expect(pop["inner"][0],("cssEnd",("c.unicode",)))
+    reject,fail,remove=unique(pop["inner"][1]["inner"])["inner"]
+    expect(reject,("||",("this.expected.isEmpty",),("operator!=",("this.expected.back",),"c")))
+    expect(fail,assign("Failed"))
+    expect(remove,("this.expected.chop","1"))

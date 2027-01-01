@@ -4,6 +4,7 @@
 #include "document/editversion.h"
 #include "editor/semanticlines.h"
 #include "editor/textunits.h"
+#include "editor/cellcuts.h"
 #include "editor/cursorhost.h"
 #include <QtWidgets>
 #include <algorithm>
@@ -553,6 +554,7 @@ private:
   };
   std::shared_ptr<const InputEpoch> inputEpoch = std::make_shared<InputEpoch>();
   InputState beforeInput;
+  const EditHistory::CellCuts *cellCuts = nullptr;
   struct ProjectionInput {
     const SourceFormat::Origins *destination;
     SourceEdit::PlannedInput plan;
@@ -968,11 +970,18 @@ private:
   bool resizing = false, resizeRecorded = false;
   int resizeAnchor = -1, resizePosition = -1;
   bool viewZoom = false, preediting = false, swappingLayout = false, projecting = false;
+  struct Directed {
+    QPointer<QTextDocument> document;
+    int anchor=0,focus=0;
+    quint64 initial=0;
+  } intended;
+  quint64 issued=0;
   struct Typing {
     int first = -1, erased = 0;
     // Text replacement can legitimately add several paragraphs. A broad
     // layout notification must not become the undo cursor's location.
     bool replacement = false;
+    int anchor=0,focus=0;
   };
   Typing typing;
   struct ListRestore {
@@ -1092,37 +1101,53 @@ private:
                                    : sourceLines.text(0, sourceLines.size());
           past.append({block, oldCount, newCount,
                        QTextDocumentFragment::fromPlainText(lines),
-                       {}, {}, pos + removed, pos, {}, origins});
+                       {}, {}, pos, pos, {}, origins});
         } else {
-          past.append(State::capture(mirror.get(), block, pos + removed, pos, oldCount, newCount, closed));
+          past.append(State::capture(mirror.get(), block, pos, pos, oldCount, newCount, closed));
           past.last().origins = origins;
           past.last().view = doc->documentLayout();
         }
-        if (typing.replacement && typing.first >= 0 && pos <= typing.first &&
-            pos+removed >= typing.first+typing.erased) {
-          past.last().anchor = typing.first+typing.erased;
-          past.last().position = typing.first;
+        // An unbound notification supplies only a fallback point. It
+        // never authorizes a selection of the entire damaged interval.
+        if (intended.document==doc) {
+          past.last().anchor=intended.anchor;
+          past.last().position=intended.focus;
+        } else if (typing.replacement && (typing.first<0 ||
+                   (pos<=typing.first && pos+removed>=typing.first+typing.erased))) {
+          past.last().anchor=typing.anchor;
+          past.last().position=typing.focus;
         }
         past.last().serialized = serialized;
         past.last().restoredStop = std::exchange(activeStop, -1);
         past.last().input = input;
         retainBasis(past.last());
+        ++issued;
         resizeRecorded = resizing;
         if (past.size() > undoLimit)
           past.removeFirst();
       }
       if (!past.isEmpty()) {
         auto &recorded = past.last().recorded;
-        const int length = doc->characterCount()-1;
+        int length = doc->characterCount()-1;
+        // Each receipt observes the length immediately after its own
+        // replacement. Later holes have not been removed at that point.
+        for (const auto &item:input.extra) length+=item.removed-item.added;
         recorded.record(input.receipt,length);
-        for (const auto &item : input.extra) recorded.record(item,length);
+        for (const auto &item:input.extra) {
+          length+=item.added-item.removed;
+          recorded.record(item,length);
+        }
       }
       serialized.reset();
       future.clear();
     }
     newCommand = automatic || projecting;
-    if (source || !automatic)
-      origins.replace(pos, removed, added);
+    if (source || !automatic) {
+      if (input.receipt) {
+        origins.replace(input.receipt->before,input.receipt->removed,input.receipt->added);
+        for (const auto &cut:input.extra) origins.replace(cut.before,cut.removed,cut.added);
+      } else origins.replace(pos,removed,added);
+    }
     if (local && source)
       syncSource(block, oldCount, newCount);
     else if (local && writableMirror(block, oldCount, newCount, nullptr, closed))
@@ -1143,6 +1168,22 @@ private:
   }
 
 public:
+  // Store positions, not a moving QTextCursor. Nested helpers inherit
+  // the initiating cursor even when they widen a structural replacement.
+  class SelectionScope final {
+    QPointer<UndoHistory> owner;
+    Directed previous;
+  public:
+    SelectionScope(UndoHistory *history,const QTextCursor &cursor) {
+      if (!history || cursor.isNull() || cursor.document()!=history->doc ||
+          history->intended.document==history->doc) return;
+      owner=history;
+      previous=history->intended;
+      history->intended={cursor.document(),cursor.anchor(),cursor.position(),history->issued};
+    }
+    SelectionScope(const SelectionScope &)=delete;
+    ~SelectionScope() { if (owner) owner->intended=previous; }
+  };
   SourceFormat::Origins origins;
   std::function<SourceFormat::OriginRuns()> inputRuns;
   std::function<void(const TextDiff::Change &)> inputRecorded;
@@ -1198,6 +1239,23 @@ public:
         gridRecorded && gridRecorded(runs, grid.resolve(doc), grid.row)) {
       beforeInput = {inputEpoch, runs, {}};
       return {pos, 0, pos, 0};
+    }
+    if (cellCuts && authored && !range.bound()) {
+      const auto *plan=std::exchange(cellCuts,nullptr);
+      auto changes=plan->observe(mirror.get(),doc,runs.covered(),pos,removed,added);
+      if (!changes.isEmpty()) {
+        // All coordinates are now in the evolving document. Keep each
+        // cell marker between cuts, even with identical neighbouring text.
+        for (const auto &cut:std::as_const(changes))
+          base.runs.replace(cut.before,cut.removed,QString{});
+        const auto first=changes.takeFirst();
+        beforeInput={inputEpoch,runs,first,{},changes};
+        if (inputRecorded) {
+          inputRecorded(first);
+          for (const auto &cut:std::as_const(changes)) inputRecorded(cut);
+        }
+        return draftChange(pos,removed,added);
+      }
     }
     QList<TextDiff::Change> extra;
     const auto receipt = range.recordNotification(base,doc->characterCount()-1,pos,removed,added,[this](int at, int count) {
@@ -1415,9 +1473,10 @@ public:
     return QScopedValueRollback<Typing>(typing, Typing{at, erased});
   }
   [[nodiscard]] auto expectReplacement(const QTextCursor &range) {
-    const bool valid = !range.isNull() && range.document() == doc && !range.hasComplexSelection();
-    return QScopedValueRollback<Typing>(typing, valid
-        ? Typing{range.selectionStart(), range.selectionEnd()-range.selectionStart(), true}
+    const bool valid=!range.isNull() && range.document()==doc;
+    return QScopedValueRollback<Typing>(typing,valid
+        ? Typing{range.hasComplexSelection() ? -1 : range.selectionStart(),
+                 range.selectionEnd()-range.selectionStart(),true,range.anchor(),range.position()}
         : Typing{});
   }
   // Qt may coalesce the last setFormats() damage with the next keystroke.
@@ -1548,6 +1607,9 @@ public:
       if (doc && !restoring)
         doc->clearUndoRedoStacks();
     });
+  }
+  [[nodiscard]] auto expectClear(const EditHistory::CellCuts &plan) {
+    return QScopedValueRollback<const EditHistory::CellCuts *>(cellCuts,&plan);
   }
   [[nodiscard]] auto expectGrid(QTextTable *table, int row) {
     GridTarget target;
@@ -1774,7 +1836,7 @@ public:
     return stack.isEmpty() ? -1 : stack.constLast().readingBase;
   }
   void setUndoSelection(int anchor, int pos, int readingBase = -1) {
-    if (!past.isEmpty()) {
+    if (!past.isEmpty() && (intended.document!=doc || intended.initial!=issued)) {
       past.last().anchor = anchor;
       past.last().position = pos;
       past.last().readingBase = readingBase;
@@ -1783,7 +1845,9 @@ public:
   void setUndoMarkup(int start, int end, int width = 0) {
     if (past.isEmpty())
       return;
-    setUndoSelection(end, end);
+    past.last().anchor=end;
+    past.last().position=end;
+    past.last().readingBase=-1;
     past.last().serialized.reset();
     past.last().literalStart = start;
     past.last().delimiterWidth = width;
@@ -1846,9 +1910,7 @@ public:
       if (target.geometry) {
         auto *table = target.geometry->target.resolve(doc);
         if (!table) return false;
-        const bool keep = cursor.hasSelection() || cursor.currentTable() == table;
-        inverse = State::shape(target.geometry->target, table, keep ? cursor.anchor() : target.anchor,
-                               keep ? cursor.position() : target.position);
+        inverse = State::shape(target.geometry->target, table, cursor.anchor(), cursor.position());
       } else {
         inverse = State::capture(doc, target.block, cursor.anchor(), cursor.position(),
                                  target.replaceCount, target.count, target.closed);
@@ -1963,12 +2025,8 @@ public:
     newCommand = true;
     QTextCursor c(doc);
     const int last = doc->characterCount() - 1;
-    if (state.geometry) {
-      c.setPosition(qBound(0, state.anchor, last));
-      c.setPosition(qBound(0, state.position, last), QTextCursor::KeepAnchor);
-    } else {
-      c.setPosition(qBound(0, qMin(state.anchor, state.position), last));
-    }
+    c.setPosition(qBound(0,state.anchor,last));
+    c.setPosition(qBound(0,state.position,last),QTextCursor::KeepAnchor);
     edit->setTextCursor(c);
     if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
       if (!c.hasSelection() && (state.typingFormat || state.literalStart >= 0)) {

@@ -80,14 +80,10 @@ def scopes(m):
     cond,columns,blank=fields["inner"]
     expect(cond,"grid")
     parts,=columns["inner"]
-    expect(parts["inner"][1]["inner"][0]["inner"][-1],("tableCells",("line.toString",),(tab,"columns")))
-    field,paragraphs=parts["inner"][-1]["inner"]
-    expect(init(field,"field"),("line.sliced","left",("-","right","left")))
-    expect(paragraphs["inner"][1]["inner"][0]["inner"][-1],("cellParagraphs","field"))
-    left,append=paragraphs["inner"][-1]["inner"]
-    expect(left,("<","a","z"))
-    base=("+","first","left")
-    expect(append,("this.spans.append",("fields",("+",base,"a"),("+",base,"z"),False)))
+    expect(parts["inner"][1]["inner"][0]["inner"][-1],("fields",("line.toString",),(tab,"columns")))
+    left,append=parts["inner"][-1]["inner"]
+    expect(left,("<","part.first","part.stop"))
+    expect(append,("this.spans.append",("fields",("+","first","part.first"),("+","first","part.stop"),("part.literal",))))
     expect(blank["inner"][0],("<","first","past"))
     expect(blank["inner"][1],("this.spans.append",("fields","first","past",True)))
 
@@ -263,25 +259,9 @@ def repair_path(m):
     condition,out=m["literal"][0]["inner"]
     expect(condition["inner"][0]["inner"][0],("||",("part.contains","36"),("part.contains","96")))
     expect(out["inner"][0],("=","this.fault",True))
-    escaped=m["text"][18]["inner"][1]["inner"][-1]["inner"][1]["inner"][0]
-    expect(escaped["inner"][0],("||",("==",("*","p"),"40"),("==",("*","p"),"91")))
-    guard,flag=unique(escaped["inner"][1]["inner"])["inner"]
-    expect(guard,("!",("this.pairedEscape","target.first","end","point")))
-    expect(flag,("=","target.fault",True))
-    prepare,result=m["pairedEscape"]
-    stack=prepare["inner"][1]["inner"][-1]["inner"][-1]["inner"][-1]
-    begin,push,ending=stack["inner"]
-    expect(begin,("||",("==","c","40"),("==","c","91")))
-    append,pair=strip(push)["inner"]
-    expect(append,"stack.append")
-    checked([expr(n) for n in strip(pair)["inner"]]==["i","c"],"decoded opening with its original address")
-    expect(ending["inner"][0],("&&",("||",("==","c","41"),("==","c","93")),("!",("stack.isEmpty",))))
-    pop,branch=ending["inner"][1]["inner"]
-    expect(init(pop,"open"),("stack.takeLast",))
-    expect(branch["inner"][0],("==","open.second",("if",("==","c","41"),"40","91")))
-    expect(branch["inner"][1],("this.literalPairs.setBit",("-","open.first","first")))
-    expect(branch["inner"][2],("stack.clear",))
-    returned(result,("this.literalPairs.testBit",("-","point","first")))
+    bypass=m["text"][18]
+    checked(early(bypass,None)==("||",("this.quotedEvent","type","point","count","end","target"),
+            ("!=","type","MD_TEXT_NORMAL")),"only literal callbacks can open syntax")
 
 
 def extract_math_scope():
@@ -300,7 +280,7 @@ def extract_math_scope():
     complete_group(definition("(anonymous namespace)::wholeFields"))
     rows=methods("document/markdownreader.cpp","Markdown::SourceLines",{"damaged":4})
     inline="document/inlinescope.h"
-    rows.update(methods(inline,"Markdown::InlineRows",{"pairedEscape":3,"text":3}))
+    rows.update(methods(inline,"Markdown::InlineRows",{"text":3}))
     rows.update(methods(inline,"Markdown::InlineRows::Row",{"literal":1}))
     repair_path(rows)
     return program
@@ -387,4 +367,28 @@ Fixpoint pairedTail (stack:Text) (s:Text) :=
 Definition mathFault (dollar display:bool) (suffix:Text) :=
   if dollar then true else negb (pairedTail [if display then 91 else 40] suffix).
 
+"""
+
+
+def extract_receipts():
+    # Projection of the successful item append. The caller supplies only
+    # a bounded slice of the original spelling and the aligned projection.
+    # The soundness of working at a suffix instead of absolute coordinates
+    # is a property of the resulting program (see FormulaReceipts.v).
+    mask=editor_declaration("../document/formulasource.h","Formula::maskMarkdown","FunctionDecl","maskMarkdown")
+    invocation(unique(n for n in mask["inner"] if n["kind"]=="CompoundStmt")["inner"])
+    return """From Corelib Require Import Lists.ListDef.
+Require Import EditRender SourceLex SourceMarkup InlineProgram MathKernel MathProgram.
+Record Receipt:=item { displayed:bool; payload:Text; width:nat }.
+Definition issue raw syntax :=
+ let unit:=peek syntax in let next:=peek (skipn 1 syntax) in
+ match leading unit next (openMath unit next) with
+ | MathStart=>
+   let d:=Nat.eqb unit 36 in let m:=displayMath unit next in let w:=mathWidth d m in
+   match closeAt d m (skipn w syntax) with
+   | None=>None
+   | Some n=>let value:=firstn n (skipn w raw) in
+      if blank value then None else Some (item m (decodePayload (trim value)) (w+n+w))
+   end
+ | _=>None end.
 """

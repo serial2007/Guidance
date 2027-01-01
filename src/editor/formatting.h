@@ -1637,7 +1637,7 @@ public:
     QString name = format.name();
     QString originalName = ImageFiles::original(format);
     const auto base = page->document()->baseUrl();
-    const auto originalPath = ImageFiles::localPath(base, originalName);
+    auto originalPath = ImageFiles::localPath(base, originalName);
     double initialAngle = format.property(ImageMeta::Rotation).toDouble();
     QImage originalImage;
     auto choose = [&] {
@@ -1661,8 +1661,17 @@ public:
     };
     if (editing) {
       originalImage = ImageFiles::read(originalPath);
-      if (originalImage.isNull())
-        originalImage = ImageFiles::read(ImageFiles::localPath(base, name));
+      if (originalImage.isNull()) {
+        const auto displayedPath = ImageFiles::localPath(base, name);
+        originalImage = ImageFiles::read(displayedPath);
+        if (!originalImage.isNull()) {
+          // The displayed file is already rotated. Its name, watcher
+          // and final read must all refer to this same new base.
+          originalName = name;
+          originalPath = displayedPath;
+          initialAngle = 0;
+        }
+      }
       image = originalImage;
     } else {
       if (image.isNull() && !choose())
@@ -1845,7 +1854,7 @@ public:
     if (rotated)
       finalImage = originalImage.transformed(QTransform().rotate(finalAngle),
                                              Qt::SmoothTransformation);
-    if (originalName.isEmpty())
+    if (originalName.isEmpty() || (rotated && !ImageMeta::RotationRecord::asset(originalName)))
       originalName = storeImage(originalImage);
     if (originalName.isEmpty()) {
       QMessageBox::warning(page, "图片", "无法保存图片。");

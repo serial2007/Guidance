@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/scrollguard.h"
+#include "document/selectiontrackkernel.h"
 #include "editor/sourcegrid.h"
 #include "document/logicalselection.h"
 #include "document/fenceboundary.h"
@@ -13,6 +14,7 @@
 #include "editor/textpointer.h"
 #include "editor/inputmethod.h"
 #include <QSignalBlocker>
+#include <QMouseEvent>
 #include <QCache>
 #include <QJsonArray>
 #include <QAbstractItemView>
@@ -421,11 +423,14 @@ public:
   // caret or an explicit reveal can request an additional measured band.
   bool prepareCaret(const QTextCursor &target, bool allowMotion, bool reveal = false) {
     if (trackHolds || target.isNull() || target.document() != document()) return false;
+    // Qt also reveals a selection in native layouts and in a resident
+    // band. Admission must precede both layout-dependent shortcuts.
+    if (SelectionTrackKernel::preserve(target.hasSelection(), reveal)) return false;
     const auto *layout = readLayout();
     if (!layout) return true;
     if (publishing() || layout->pendingEdit()) return false;
     if (!layout->blocks().contains(target.blockNumber())) {
-      if (!allowMotion || (target.hasSelection() && !reveal)) return false;
+      if (!allowMotion) return false;
       // Try the original anchor first after an interrupted installation.
       if (!layout->current()) reproject();
       if (!layout->blocks().contains(target.blockNumber()) &&
@@ -502,6 +507,24 @@ public:
   };
   [[nodiscard]] FixedTrack keepTrack() const { return FixedTrack(*this); }
 
+  // A hit on a partially clipped line may turn into a native request to
+  // reveal its entire caret. Decide using the physical pointer, before
+  // any wrapped-line adjustment. Outside the viewport Qt owns edge drag.
+  template<class Native> void pointerSelection(const QMouseEvent &event, Native native) const {
+    const bool left = event.type() == QEvent::MouseMove ? event.buttons().testFlag(Qt::LeftButton)
+                                                        : event.button() == Qt::LeftButton;
+    const auto point = event.position();
+    const auto size = area().viewport()->size();
+    const bool inside = point.x() >= 0 && point.x() < size.width() &&
+                        point.y() >= 0 && point.y() < size.height();
+    if (SelectionTrackKernel::holdPointer(left, inside)) {
+      const auto hold = keepTrack();
+      native();
+    } else {
+      native();
+    }
+  }
+
   // A rule is an empty structural paragraph. It has a hit box and can be
   // part of a selection, but it has no insertion stop. The reader supplies
   // an editable trailing block even when the source ends with a rule.
@@ -523,7 +546,11 @@ public:
   // visible row. A passive check must not materialize a distant body row.
   template<class Edit> static bool focusVisible(const Edit &view) {
     static_assert(std::is_base_of_v<CursorHost,Edit>);
-    return view.viewport()->rect().intersects(view.cursorRect());
+    auto edge=view.cursorRect();
+    if (edge.height()<=0) return false;
+    // Block-cursor selections report zero width even on a visible line.
+    edge.setWidth(qMax(1,edge.width()));
+    return view.viewport()->rect().intersects(edge);
   }
   // The destination has now been shown and its reading anchor installed.
   // Only a previously visible focus may displace that anchor. Prepare the
@@ -592,7 +619,12 @@ public:
   }
   int makeRoomBelow(int requested, int room) const {
     const auto before = offset().y();
-    if (requested > 0 && room > 0 && !publishing() && !pendingTrack() && !trackHolds)
+    // A deferred dictionary update may run after the selection signal
+    // or while a new drag is still collapsed at its anchor.
+    if (requested > 0 && room > 0 &&
+        SelectionTrackKernel::panelScroll(cursor().hasSelection(),
+            QGuiApplication::mouseButtons().testFlag(Qt::LeftButton), trackHolds != 0,
+            publishing(), pendingTrack().has_value()))
       scrollTo(before + qMin(room, requested));
     return offset().y() - before;
   }
@@ -801,6 +833,17 @@ public:
   template<class Measure> void withSourceRows(BlockRange range, Measure measure) const {
     if (measureSourceRows && range.first < range.end) measureSourceRows(range, measure);
     else measure();
+  }
+  // A wrapped body row may begin in the middle of a long source
+  // line. Once the source row is installed, align its column as well.
+  void alignReadingColumn(const QTextCursor &target, int x) const {
+    if (!followsGlyphX() || target.isNull() || target.document()!=document()) return;
+    const auto edge=caret(target);
+    if (edge.height()<=0 || edge.bottom()<0 || edge.top()>=area().viewport()->height()) return;
+    const qint64 column=qint64(offset().x())+edge.left();
+    // Keep structural prefixes visible when the character already fits.
+    const qint64 wanted=column<area().viewport()->width() ? 0 : column-x;
+    setHorizontalOffset(int(qBound(qint64(0),wanted,qint64(area().horizontalScrollBar()->maximum()))));
   }
   void alignSource(const QTextCursor &target, bool center) const {
     if (!source || target.isNull() || target.document() != document()) return;
@@ -1675,6 +1718,18 @@ protected:
     }
     return handled;
   }
+  void mousePressEvent(QMouseEvent *event) override {
+    surface.pointerSelection(*event, [&] { Base::mousePressEvent(event); });
+  }
+  void mouseDoubleClickEvent(QMouseEvent *event) override {
+    surface.pointerSelection(*event, [&] { Base::mouseDoubleClickEvent(event); });
+  }
+  void mouseMoveEvent(QMouseEvent *event) override {
+    surface.pointerSelection(*event, [&] { Base::mouseMoveEvent(event); });
+  }
+  void mouseReleaseEvent(QMouseEvent *event) override {
+    surface.pointerSelection(*event, [&] { Base::mouseReleaseEvent(event); });
+  }
   virtual bool canMoveCaret() const { return true; }
   virtual QFont inputMethodFont(const QFont &native) const { return native; }
   void keyPressEvent(QKeyEvent *event) override {
@@ -1693,6 +1748,7 @@ public:
   template<class... Args>
   explicit ViewportControl(Args &&...args) : ViewpointEdit<Base>(std::forward<Args>(args)...) {
     this->viewport()->setMouseTracking(true);
+    compositionSelection.watch(this);
   }
   const Viewpoint &viewpoint() const final { return surface; }
   QTextCursor inputCursor() const { return compositionSelection.logical(this->textCursor()); }

@@ -11,7 +11,7 @@ else:
 
 
 def held_binding(steps):
-    guard,work=steps[19]["inner"]
+    guard,work=steps[20]["inner"]
     expect(guard,("==",("this.index.tables.size",),("tables.size",)))
     loop=work["inner"][1]["inner"]
     expect(init(loop[0],"i"),"0")
@@ -39,7 +39,7 @@ def held_binding(steps):
     expect(finish["inner"][1],("=","grid.rows",("t.rows",)))
     expect(binding["inner"][0],("&&",("==",("t.rows",),"grid.rows"),("==",("t.columns",),"grid.columns")))
     expect(binding["inner"][1]["inner"][1],("this.frames.insert",("-",("t.firstPosition",),"1"),"i"))
-    second=steps[20]["inner"][1]["inner"][1]["inner"][-1]["inner"]
+    second=steps[21]["inner"][1]["inner"][1]["inner"][-1]["inner"]
     expect(second[-2],("=","x",("this.index.starts.at",("+",("+","grid.first","grid.rows"),"1"))))
 
 
@@ -113,7 +113,7 @@ def frame_grant(m):
     first,css,assign=accept["inner"][1]["inner"]
     expect(init(first,"first"),("this.index.starts.at",(("this.index.tables.at","ordinal"),"first")))
     expect(init(css,"limit"),(("attached","source","first"),"first"))
-    expect(assign,("=",("operator[]","map.sourceStart","edge"),("qMin",("map.sourceStart.at","edge"),"limit")))
+    expect(assign,("=",("operator[]","map.sourceStart","edge"),("if",("<",("map.sourceStart.at","edge"),"0"),"limit",("qMin",("map.sourceStart.at","edge"),"limit"))))
     expect(old,("=","oldStop",("+","edge","run.length")))
     expect(new,("=","newStop",("+","run.start","run.length")))
 
@@ -224,6 +224,8 @@ def grid_program(m):
     returned(t[57],True)
     return f"""
 Definition frameLimit (estimate attachment:nat) := Nat.min estimate attachment.
+Definition frameAnchor (estimate:option nat) attachment :=
+ match estimate with None=>attachment | Some p=>frameLimit p attachment end.
 Definition gridJoin (hasFrame touch:bool) (raw before:nat) := {join}.
 Definition gridCandidate (s:Text) (header raw:nat) (live:Text) :=
   selected s header (raw-header) ++ live.

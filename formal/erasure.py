@@ -21,7 +21,7 @@ def ingress(m):
             ("sourceLine","row"),("range.hasComplexSelection",)))
     # Both modifier families use the same selection before trying any
     # specialised deletion. Structural breaks take priority over either selection.
-    keys, erase = m["keyPressEvent"][12]["inner"]
+    keys, erase = m["keyPressEvent"][13]["inner"]
     expect(keys,("&&",("||",("operator==","lineMods","NoModifier"),
            ("operator==","lineMods","ControlModifier")),("||",("==",("event.key",),"Key_Backspace"),
            ("==",("event.key",),"Key_Delete"))))

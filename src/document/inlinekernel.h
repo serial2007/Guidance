@@ -53,6 +53,9 @@ constexpr bool targetContinuation(bool lineBreak, bool destination, bool referen
 constexpr bool hiddenMarker(Size ch) {
   return ch==60ULL || ch==96ULL || ch==36ULL || ch==92ULL;
 }
+constexpr bool mayDamage(Size ch) {
+  return hiddenMarker(ch) || punctuation(ch) || ch==91ULL || ch==93ULL || ch==124ULL;
+}
 constexpr bool hiddenDefinition(bool visible, bool blank, bool definition) {
   return !visible && !blank && definition;
 }

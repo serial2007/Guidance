@@ -34,7 +34,7 @@ def gaps(m):
     piece,pick=leaf["inner"]
     expect(init(piece,"piece"),("t.piece","n"))
     checked(early(pick,"piece")==("&&",("piece.retained",),
-            ("if","previous",("<","piece.start","at"),(">",("piece.end",),"at"))),"retained neighbours")
+            ("earlier","at","piece.start",("piece.end",),"previous")),"retained neighbours")
     returned(fail,("defaultValue","std::optional<OriginRuns::Run>"))
     gate,pair,start,end,left,right,deny,out=m["gapAt"]
     empty=("defaultValue","std::optional<OriginRuns::Gap>")
@@ -53,7 +53,7 @@ def gaps(m):
         bad=("||",bad,("<",k,"0"))
     checked(early(deny,empty)==("||",bad,("!",("bounds","start","end","at","left","right","originalLength"))),
             "nonnegative raw and live bounds")
-    returned(out,("rect","this.root.node","left",("-","right","left"),"start",("-","end","start")))
+    returned(out,("rect",("*","this"),"left",("-","right","left"),"start",("-","end","start")))
     d=m["describeBodyInput"]
     expect(init(d[0],"base"),"this.bodyBaseline.visible")
     checked(early(d[2],None)==("<","receipt.added","0"),"signed receipt")
@@ -116,7 +116,7 @@ def cuts(m):
             ("!=","removed","0"))),"whole token")
     returned(out,("construct","Cut",("fields","low","first","past","high")))
     expect(init(m["writeCell"][14],"cut"),("map.replacement","offset","g.removed",("construct","int",("original.size",))))
-    cut,accept=m["writeParagraph"][19]["inner"][1]["inner"]
+    cut,accept=m["writeParagraph"][20]["inner"][1]["inner"]
     expect(init(cut,"cut"),("map.replacement","offset","g.removed",("construct","int",("raw.size",))))
     copy,erase,replay=accept["inner"][1]["inner"]
     expect(init(copy,"next"),"raw")

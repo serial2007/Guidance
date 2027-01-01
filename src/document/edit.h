@@ -375,6 +375,17 @@ public:
       extra.clear();
       return {};
     }
+    // Only a consumed split owns two cuts. An unrelated notification
+    // may leave the split pending. Record the same order as runs.replace.
+    // The public after coordinate locates the deletion in the final view.
+    if (active && active->split && probe.active && !probe.active->split) {
+      const auto &plan = *active->split;
+      const int kept = receipt->removed - plan.deleted() - plan.erased();
+      const int written = receipt->added - kept;
+      const int seam = plan.start() < plan.target() ? plan.start() : plan.start() - plan.erased() + written;
+      extra.prepend({plan.target(),plan.erased(),plan.target(),written});
+      receipt = TextDiff::Change{plan.start(),plan.deleted(),seam,0};
+    }
     origins.runs = std::move(draft.runs);
     active = probe.active;
     return receipt;

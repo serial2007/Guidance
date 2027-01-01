@@ -37,9 +37,9 @@ Proof.
    rewrite B,At,F,N,C,!self_equal. destruct (targetRow k);[|reflexivity].
    apply le_bool in R. unfold Nat.ltb. now rewrite R.
 Qed.
-Theorem shape_rejected k data x y d selected same a p :
+Theorem shape_rejected k data x y d a p :
  (forall t,~fits k d t) ->
- shapeStep (geometry k data x y) d selected same a p=None.
+ shapeStep (geometry k data x y) d a p=None.
 Proof.
  intro H. unfold shapeStep. cbn [address]. destruct (resolveTarget _ _ _ _) eqn:E;[|reflexivity].
  apply resolve_exact in E as [_ [_ F]]. now destruct (H _ F).
@@ -159,28 +159,26 @@ Proof.
  intros [L [_ [F [N [C R]]]]]. unfold fits. cbn [refreshed blockCount atRank firstPosition].
  unfold applyShape,captureShape. cbn [address shapeData]. destruct (targetRow k);cbn in *;auto 8.
 Qed.
-Theorem shape_roundtrip k saved live d a p selected same x y :
+Theorem shape_roundtrip k saved live d a p x y :
  fits k d live -> sameSlots k saved live ->
  let s:=captureShape k saved a p in
  let t:=applyShape s live in
  exists back again inverse,
- shapeStep s d selected same x y=Some (t,back) /\
- shapeStep back (refreshed d t) false false 0 0=Some (again,inverse) /\
- sameData again live.
+ shapeStep s d x y=Some (t,back) /\
+ shapeStep back (refreshed d t) a p=Some (again,inverse) /\
+ sameData again live /\ start back=x /\ stop back=y /\ start inverse=a /\ stop inverse=p.
 Proof.
  intros F S s t.
  assert (R:resolveTarget k d true false=Some live) by (apply resolve_exact;auto).
  assert (Q:resolveTarget k (refreshed d t) true false=Some t).
  { apply resolve_exact. split;[reflexivity|]. split;[reflexivity|]. now apply remains_target. }
- set (u:=if orb selected same then x else a).
- set (v:=if orb selected same then y else p).
- exists (captureShape k live u v),(applyShape (captureShape k live u v) t),
-        (captureShape k t u v).
+ exists (captureShape k live x y),(applyShape (captureShape k live x y) t),
+        (captureShape k t a p).
  split.
  - unfold shapeStep. change (address s) with k. rewrite R. reflexivity.
  - split.
    + unfold shapeStep. cbn [captureShape address]. now rewrite Q.
-   + unfold sameData,t,s,applyShape,captureShape. cbn [address shapeData].
+   + split;[|repeat split]. unfold sameData,t,s,applyShape,captureShape. cbn [address shapeData].
      destruct (targetRow k) as [r|] eqn:A.
      * split;[reflexivity|]. split;[reflexivity|]. intros i j. apply row_inverse. exact (S r A).
      * destruct live as [[f h w style] id contents]. repeat split.

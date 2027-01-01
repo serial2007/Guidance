@@ -108,14 +108,11 @@ def geometry_program(shape,ctor,state,history):
     prepare=unique(n for n in walk(step[16]) if n.get("kind")=="LambdaExpr")["inner"][-1]["inner"]
     test,branch,_=prepare[2]["inner"]
     expect(test,("target.geometry.operator bool",))
-    fetch,fail,keep,save=branch["inner"]
+    fetch,fail,save=branch["inner"]
     owner=arrow("target.geometry","target")
     expect(init(fetch,"table"),((owner,"resolve"),("this.doc.operator QTextDocument *",)))
     checked(early(fail,False)==("!","table"),"inverse must acquire the actual target")
-    retained=lower(expr(init(keep,"keep")),{("cursor.hasSelection",):"selected",
-                          ("operator==",("cursor.currentTable",),"table"):"sameTable"})
-    expect(save,("=","inverse",("shape",owner,"table",("if","keep",("cursor.anchor",),"target.anchor"),
-                                 ("if","keep",("cursor.position",),"target.position"))))
+    expect(save,("=","inverse",("shape",owner,"table",("cursor.anchor",),("cursor.position",))))
     changed=lower(expr(unique(unique(history["gridChange"])["inner"])),{
        (">=","this.grid.block","0"):"bound",("==","removed","added"):"(Nat.eqb removed added)",
        "this.resizing":"resizing","this.restoring":"restoring","this.automatic":"automatic"})
@@ -160,11 +157,10 @@ Definition applyShape s t :=
  | None,TableStyle fmt=>setFrameStyle t fmt
  | Some r,Paddings xs=>setContents t (restoreRow xs r (cells t))
  | _,_=>t end.
-Definition shapeStep s d (selected sameTable:bool) a p :=
+Definition shapeStep s d a p :=
  match resolveTarget (address s) d true false with
  | None=>None
- | Some t=>let keep:={retained} in
-    let back:=captureShape (address s) t (if keep then a else start s) (if keep then p else stop s) in
+ | Some t=>let back:=captureShape (address s) t a p in
     Some (applyShape s t,back)
  end.
 """
@@ -243,7 +239,7 @@ def extent_program(edit,history):
     expect(init(rec[18],"closed"),False)
     expect(init(rec[20],"block"),("if","local",("after.blockNumber",),("-","1")))
     save=rec[21]["inner"][1]["inner"][0]["inner"][1]["inner"][0]["inner"][-1]["inner"][0]
-    expect(save,("this.past.append",("capture",("this.mirror.get",),"block",("+","pos","removed"),"pos",
+    expect(save,("this.past.append",("capture",("this.mirror.get",),"block","pos","pos",
                                       "oldCount","newCount","closed")))
     # A failed cell check may attempt closedRun, but its first cursor
     # is in a child frame and must fail the root-frame test.

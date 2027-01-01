@@ -15,9 +15,9 @@ else:
 
 def check_label_paths(literal,span,link_target):
     checked(early(literal[0],("encode","text"))=="label","quote raw labels before ordinary escapes")
-    expect(init(span[16],"htmlOnly"),("linked","f"))
-    expect(init(span[19],"payload"),("if",("combined.isNull",),("frag.text",),"combined"))
-    test,branch=span[20]["inner"]
+    expect(init(span[19],"htmlOnly"),("linked","f"))
+    expect(init(span[22],"payload"),("if",("combined.isNull",),("frag.text",),"combined"))
+    test,branch=span[23]["inner"]
     expect(test,"htmlOnly")
     body=branch["inner"]
     expect(init(body[0],"text"),("encode","payload"))
@@ -204,57 +204,17 @@ def extract_authoring():
     return authoring(m)
 
 
-def readable_label(plain,link):
-    wrap,deny,drop,empty,scan,yes=plain
-    expect(init(wrap,"wrapped"),("&&",("value.startsWith","91"),("value.endsWith","93")))
-    context=lower(early(deny,False),{"wrapped":"wrapped","independent":"independent"})
-    expect(drop["inner"][0],"wrapped")
-    expect(drop["inner"][1],("operator=","value",("value.sliced","1",("-",("value.size",),"2"))))
-    checked(early(empty,False)==("value.isEmpty",),"nonempty core")
-    begin,_,bound,inc,body=scan["inner"]
-    expect(init(begin,"i"),"0")
-    expect(bound,("<","i",("value.size",)))
-    expect(inc,("++","i"))
-    unit,word,number,bad=body["inner"]
-    expect(init(unit,"ch"),("value.at","i"))
-    for case in (word,number):
-        checked(case["inner"][1]["kind"]=="ContinueStmt","advance by one")
-    basic=lower(expr(word["inner"][0]),{("ch.isLetterOrNumber",):"(word c)",
-                                       ("operator==","ch","32"):"(Nat.eqb c 32)"})
-    numeric=lower(expr(number["inner"][0]),{("operator==","ch","126"):"(Nat.eqb c 126)",
-         (">","i","0"):"(present prev)",("<",("+","i","1"),("value.size",)):"(present next)",
-         ((("value.at",("-","i","1")),"isDigit"),):"(decimalAt digit prev)",
-         ((("value.at",("+","i","1")),"isDigit"),):"(decimalAt digit next)"})
-    returned(bad,False)
-    returned(yes,True)
-    guard,take,other=link[4]["inner"]
-    row=("this.runs.first",)
-    chosen=lower(expr(guard),{"this.inLink":"(negb emptyTarget)",("this.label.isEmpty",):"emptyLabel",
-        ("this.styled.isEmpty",):"emptyStyle",("==",("this.runs.size",),"1"):"one",
-        (row,"style"):"marks",(row,"quoted"):"quoted",
-        ("plain",(row,"text"),"this.independent"):"plain"})
-    copy,clear=take["inner"]
-    expect(copy,("operator=","this.label",("move",(row,"text"))))
-    expect(clear,("this.runs.clear",))
-    expect(unique(other["inner"]),("this.flush",))
-    return f"""From Corelib Require Import Lists.ListDef.
-Require Import EditRender.
-Definition present (x:option nat) := match x with None=>false|_=>true end.
-Definition decimalAt (digit:nat->bool) x := match x with None=>false |Some u=>digit u end.
-Definition keepUnit (word digit:nat->bool) prev c next :=
- orb {basic} {numeric}.
-Fixpoint readable word digit prev (s:Text) :=
- match s with []=>true | c::rest=>
-   let next:=match rest with []=>None|u::_=>Some u end in
-   andb (keepUnit word digit prev c next) (readable word digit (Some c) rest) end.
-Definition plainLabel word digit (independent wrapped:bool) (core:Text) :=
- if {context} then false else
- match core with []=>false|_=>readable word digit None core end.
-Definition usePlain (emptyTarget emptyLabel emptyStyle one marks quoted plain:bool) := {chosen}.
-"""
-
-
 def extract_readable_label():
-    plain=methods("document/linktext.h","Markdown::LinkText",{"plain":2})
-    writer=methods("document/markdownwriter.cpp","Markdown::(anonymous namespace)::InlineWriter",{"link":1})
-    return readable_label(plain["plain"],writer["link"])
+    writer=methods("document/markdownwriter.cpp","Markdown::(anonymous namespace)::InlineWriter",
+                   {"link":1,"flush":0,"output":0})
+    expect(writer["link"][4],("this.flush",))
+    returned(writer["output"][0],("if","this.inLink","this.label","this.result"))
+    plain,one,marked=writer["flush"][2]["inner"]
+    expect(plain,("&&",("==",("this.runs.size",),"1"),("!",(("this.runs.first",),"style"))))
+    expect(one,("appendRun",("this.output",),("literal",(("this.runs.first",),"text"),"this.cell",False,
+               ((("this.output",),"isEmpty"),),"this.inLink")))
+    # label_paths() checks the first return of literal() in AuthoringProgram.
+    return """From Corelib Require Import Lists.ListDef.
+Require Import EditRender AuthoringProgram.
+Definition plainLabel s:=writeLabel s.
+"""

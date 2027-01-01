@@ -12,6 +12,14 @@
 
 目前第 3 步在字符串模型里可以归纳。对实际 Qt 操作，前两步还不足以建立下一次调用所需的全部不变量。下文中“行”均指物理行或 Qt 块，不指屏幕自动折行。
 
+## 操作序列和属性
+
+[SemanticProjection.at_every_action](SemanticProjection.v) 在每个操作边界取得当前观察。上一份观察由同一序列前缀确定。一次命令可以有零次或多次通知。通知只观察正文单元，不能据此认定段落属性、对象和表格相同。即使通知遗漏或位置错误，局部旧拼写的复用条件仍然成立。
+
+[AuthoredFormat](AuthoredFormat.v) 将参与比较的属性保留为带存在标记和长度的字段，区分缺失和空载荷。[SemanticChange](SemanticChange.v) 比较覆盖每个位置的属性，允许格式片段重新分段。[StructuralIntent](StructuralIntent.v) 按命令前的归属取得原文范围。写入时独立解析该片段，不能直接把操作前的正文当成解析结果。发生冲突时使用现场输出，原文两翼和逆操作由切口定理约束。
+
+这些结论需要实际取得完整观察。字段值指 Qt 返回并按当前模式规范化的值。它们不能证明 Qt 总能报告用户意图，也不能替任意编码器证明输出保真。结构候选和通用输出恰好为同一串时，必须继续审查通用输出的生成。
+
 ## 普通通知序列
 
 [BodyProjection.index_at_every_callback](BodyProjection.v) 是普通通知序列的组合入口。每次回调都用此前各步的结果确定旧正文。区间内任何数量的位置都可以变化。Qt 必须如实报告受影响区间以外保持不变的正文。这里的结论对各个分支分别陈述，不能把最外层只有一个契约理解成整套编辑器只剩一个待证条件。
@@ -123,7 +131,7 @@
 3. [AnchorUnit.encoded_unit](AnchorUnit.v) 证明每个已编码文字单元恰好恢复原字符。外层解析器先读到自己拥有的标签、目标和标题，再把原始标签送入内部解析器。实体产生的字符不再参加词法分派。[complete_link](AnchorStream.v) 从整串链接进入这一过程，[unique_link](AnchorStream.v) 证明相同写出串不可能对应不同的目标、标题或标签内容。
 4. [AnchorSeries.replace_links](AnchorSeries.v) 对同一串中任意连续的完整链接作替换，重新读取整串后检查两翼不变，并验证逆操作恢复旧串。它的边界单位是已完成分组的链接。
 
-这里覆盖经逐字符转义的 Markdown 标签和无额外样式的内部对象。旧的可读标签简写仍由 [ReadableLabel](ReadableLabel.v) 单独约束。尚需把简写、HTML 样式链接、注音、跨行引用定义、Qt 实际片段分组和 MD4C 事件交付接入同一证明。源码菜单复用点击得到的区间，实际坐标命中仍是外部观察。图片载荷的旋转元数据仍以编码器收到的标题字段为界。
+普通标签共用 [ReadableLabel](ReadableLabel.v) 的编码。`in_any_scope` 允许任意引用环境。[HtmlSequence](HtmlSequence.v) 与 [ReadingWire](ReadingWire.v) 分别约束嵌套样式和注音，涉及真实回调、组合边界及仍需满足的前提见[本轮推导](PROGRESS.md)。源码菜单复用点击得到的区间，实际坐标命中仍是外部观察。
 
 ## 行内代码与围栏代码
 
@@ -145,7 +153,7 @@
 | [LinkText::encode](../src/document/linktext.h)、实体解码与后缀识别 | [encoded_label](ImageNumber.v) 证明任意说明文字与结构后缀可分，包括本身长得像尺寸的文字。正文和表格语法分开构造，实体解码出的竖线及分号不启动尺寸字段。 | 使用仓库的源字符串解码模型。MD4C 提供的文本事件是否保持这些边界需要独立核验。 |
 | [readLink](SourceMarkup.v)、[Location::close](../src/document/location.h) 与 [object_at_iff](ObjectBinding.v) | [encoded_occurrence](ImageSpelling.v) 求出左右方括号、目标右括号和对象完整范围，并证明任意替换及逆操作。任意第二份观察只有在数量、对应序号的对象键及切口一致时才能命中。 | [admitted](TargetCodec.v) 已对编码器生成的目标消除此语法前提。[image_round_trip](TargetCodec.v) 给出原始路径和标题。 |
 
-[同一对象的比较](RecoveryTotal.v) 还包含原图、旋转角和逻辑尺寸。实际图像标题与旋转信息分开存放。尚需接通旋转记录的百分号转换与第三方属性读取。若两份错误观察恰好一致，以上结论不保证能分辨用户原意。
+[同一对象的比较](RecoveryTotal.v) 还包含原图、旋转角和逻辑尺寸。实际图像标题与旋转信息分开存放。[ImageRecord](ImageRecord.v) 约束新写出记录的字段和转义。第三方旧记录及角度的十进制浮点接口另计。若两份错误观察恰好一致，以上结论不保证能分辨用户原意。
 
 ## 高亮范围和视觉行
 

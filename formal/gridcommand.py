@@ -80,7 +80,7 @@ def toolbar(body):
 
 
 def removal(body):
-    (point, grid, guard, cell, default, capture, choose, decide, remember,
+    (point, grid, guard, cell, default, capture, validate, choose, decide, remember,
      extent, start, last, bind, endpoints, clear, begin, apply, end, undo, show, _, _, done) = body
     expect(init(point,"c"), ("this.textCursor",))
     expect(init(grid,"table"), ("c.currentTable",))
@@ -92,6 +92,8 @@ def removal(body):
     select = ("c.hasComplexSelection",)
     expect(capture["inner"][0],select)
     expect(capture["inner"][1],("c.selectedTableCells",("&","row"),("&","rows"),("&","col"),("&","cols")))
+    checked(early(validate,False)==("||",("!",("axis","row","rows",("table.rows",))),
+            ("!",("axis","col","cols",("table.columns",)))),"validate before structural selection")
     expect(choose["inner"][0], ("==","target","Selection"))
     skip, fallback = choose["inner"][1]["inner"]
     checked(early(skip,False)==("!",select), "a text selection is not structural")
@@ -170,11 +172,16 @@ Definition removePart (attached locked complex:bool) target R C bounds :=
              else CutCols (left bounds) (width bounds)
   | Table=>if wholeGrid true false false fullRows fullCols then ClearGrid else Keep
   end.
+Require CellSelectionKernel.
+Definition validGrid R C b := andb (CellSelectionKernel.axis (top b) (height b) R)
+ (CellSelectionKernel.axis (left b) (width b) C).
+Definition checkedRemoval attached locked complex target R C b :=
+ if validGrid R C b then removePart attached locked complex target R C b else Keep.
 Definition press i (loading sourceMode attached locked complex:bool) R C r c selection :=
   if {blocked} then Keep else
   if Nat.ltb i {size} then
     if Nat.leb 4 i then
-      removePart attached locked complex (if Nat.eqb i 4 then Rows else
+      checkedRemoval attached locked complex (if Nat.eqb i 4 then Rows else
         if Nat.eqb i 5 then Columns else Table) R C (effective complex r c selection)
     else if attached then if Nat.ltb i 2 then AddRow (r+i) else AddCol (c+(i-2))
          else Keep

@@ -1,6 +1,6 @@
 # Guidance 直接编辑与屏幕更新核验
 
-[统一模型的推导和缺口](UNIFIED.md) 逐条列出单列删除的前提、多处写回的适用范围和仍需精化的 C++ 路径。运行 `python3 -B formal/check.py --audit /tmp/guidance-proof-audit` 可以导出全仓库证明依赖图。
+本轮覆盖范围见[写入证明的范围与依据](PROGRESS.md)。[统一模型的推导和缺口](UNIFIED.md) 逐条列出单列删除的前提、多处写回的适用范围和仍需精化的 C++ 路径。运行 `python3 -B formal/check.py --audit /tmp/guidance-proof-audit` 可以导出全仓库证明依赖图。
 
 [命题](STATEMENT.md) 以一次调用为单位，重开一致性是推论。最外层的源码、输入、剪贴板和历史端点都是有限字符串。每个字符位置对应一个 UTF-16 代码单元，字符串没有隐含的末尾段落标记。允许空串、损坏语法、重复字符串和未配对的代理单元。文件系统中的字节编码另有转换边界。
 
@@ -344,7 +344,7 @@ python3 -B formal/scope.py
 
 [LinkLabel.v](LinkLabel.v) 使用从 [LinkText::encode](../src/document/linktext.h) 取得的逐字符输出。独立读取器从左向右读十进制字符引用，不把解出的字面字符重新放回词法分析。atomic_label 允许任意后缀，label_is_not_structure 排除裸露的左右方括号、竖线和反斜杠。link_round_trip 在没有期望长度的条件下恢复整个文字并停在真正的闭括号。嵌入式和带样式的链接保留这条编码路径，标题、目标、代码片段和装饰标记有各自的生成步骤。定理只针对该文字通道，实际 MD4C、Qt、URL 和样式的组合仍须另行核对。
 
-[ReadableLabel.v](ReadableLabel.v) 的 choice 补充完整普通标签的路径。只有单个未装饰的完整文字运行可以直接拼写，数字间的单个波浪号由相邻数字判断。仅当独立导出且无引用定义风险时允许一对外层括号。局部导出和表格标签继续编码方括号。读者自行识别外括号、读取核心和最终边界，定理对任意后缀成立。字符分类假设是 Qt 的字母数字判定排除实体起始和结构符号。该结论只涉及链接文字通道，引用定义的全局解析和所有临近语法仍需分别验证。
+[ReadableLabel.v](ReadableLabel.v) 的 `transparent` 刻画原样输出的充要条件。整篇、局部和表格中的普通标签共用同一逐字符编码。外层方括号和字面波浪号不再依赖“全文没有引用定义”的猜测。`in_any_scope` 在任意引用环境中恢复标签、目标和标题。
 
 ## 局部片段、历史与已保存版本
 
@@ -353,7 +353,7 @@ python3 -B formal/scope.py
 [FragmentState.v](FragmentState.v) 将每个段落表示成一个带格式的头和任意多个带属性的 UTF-16 单元。头部保留段落格式和块初始字符格式。首段在逻辑序列中也有一个头，Qt 游标坐标对应其后的切口。因此，只有一个空段的选区可以没有任何文字，却仍须恢复这个头。这里将完整格式值作为不透明标识，同一文档内的对象索引不作为跨文档身份。
 
 - [FragmentRange.v](FragmentRange.v) 的 rank_window 从首段排名和段数导出两个 UTF-16 端点。captured_fragment 和 restore_fragment 证明空首段、空末段、重复文字和段落数变化都不会把相邻段落带入片段。
-- [FragmentReplay.v](FragmentReplay.v) 的 no_format_collapse 证明该编码可唯一解回原段落及属性。paired_round_trip 将恢复出的实际序列解码后交给反向步骤，证明正文、格式、原文版本、来源和临时位置恢复。选区遵循 C++ 折叠到较小端点并限界的规则，不主张保留原选区方向。
+- [FragmentReplay.v](FragmentReplay.v) 的 no_format_collapse 证明该编码可唯一解回原段落及属性。paired_round_trip 将恢复出的实际序列解码后交给反向步骤，证明正文、格式、原文版本、来源和临时位置恢复。锚点和光标分别限界，合法端点的方向由 [HistorySelection](HistorySelection.v) 保留。
 - [FragmentLiteral.v](FragmentLiteral.v) 验证撤销自动转换时只合并 Escaped 属性。成对标记要求两端宽度相同且非零，单边命令用零宽度参数代表整个标记范围。偏移不合法和没有标记的路径不执行相应合并。
 - [FragmentCalls.v](FragmentCalls.v) 直接接受由 NativeEntries 生成的实参类型。capture_restore 将快照句柄的内容绑定到上一次捕获的结果。selected_stack 从实际方向参数决定历史栈的角色。解释器返回 None 表示当前模型没有覆盖该调用。
 - [FragmentCommit.v](FragmentCommit.v) 把活动的已保存版本回调与 Edit::restore 连接。callback_exact 表明在缓冲区身份可靠的前提下，反向同步草稿的快捷路径只会复用内容和缓存相同的版本。dirty_iff 给出需要写入时因任一票据过期而保持未保存的条件。saved_fragment_commit 证明新鲜票据下，最终正文片段、目标源码和缓存对应同一历史端点，原始行尾基准留在宿主文档。
@@ -369,7 +369,7 @@ python3 -B formal/scope.py
 | EditHistory::normalizeExtent、extent、sameCellFormat、sameGroup 和 UndoHistory::record | [FrameRoute.v](FrameRoute.v) 在两个起点都是表格内非列表段落时验证相邻单元格的裁剪条件。contained_route 推出两个范围均在单元格内，坐标、跨度和逻辑属性相符。跨过末端或框架、行列不符时，crossing_requires_document 得到负段号路径。 |
 | EditHistory::extent、closedRun 的正文分支 | [RootRoute.v](RootRoute.v) 在规范化后以非列表正文开头的有效连续段上验证两次尝试。只要任一侧包含子框架，初次截取和重试都会拒绝局部替换。all_objects 给出含占位符时重试所允许的每个字符格式。此处以包含末端的段为最后一项，重试资格和组匹配任取。 |
 | State::ownsInitial、capture 和 restore | [CellReplay.v](CellReplay.v) 证明第一段保留活动单元格起始标记，格内后续段落恢复保存的段首格式。cell_roundtrip 需要起始标记一致。all_table_heads_is_wrong 说明将保护扩大到格内全部段落时为何丢失格式。 |
-| State::range、capture、park、fragment、restore 和 UndoHistory::step | [WholeReplay.v](WholeReplay.v) 证明负段号选取整篇，首段头单独复原，反向命令交换段数。whole_roundtrip 对任意非空段序列证明双向回放，按 C++ 规则把光标折叠到较小端点。payload_unique 排除仅按字符和外观合并对象。保留驻留片段的定理覆盖含子框架或对象的分支。 |
+| State::range、capture、park、fragment、restore 和 UndoHistory::step | [WholeReplay.v](WholeReplay.v) 证明负段号选取整篇，首段头单独复原，反向命令交换段数。whole_roundtrip 对任意非空段序列证明双向回放，按 C++ 规则独立恢复选区两端。payload_unique 排除仅按字符和外观合并对象。保留驻留片段的定理覆盖含子框架或对象的分支。 |
 | GridTarget::resolve、State::shape、GridState 构造与 restorePadding、restore | [GridHistory.v](GridHistory.v) 验证目标、几何逆操作和逐列扫描。行高只修改上、下内边距，区别属性缺席和零，保留宿主编号、正文和其余属性。反向恢复要求表格形状与合并单元格归属仍匹配。 |
 | 原生调用及保存回调 | [TableCalls.v](TableCalls.v) 使用 NativeEntries 生成的参数类型。record_capture_restore 从原始通知和两个端点计算捕获参数，绑定保存的句柄后证明完整恢复。geometry_calls 连接目标解析和双向几何操作。step_commit 用方向选择两栈，在缓冲区一致、版本有效和两个票据均新鲜时证明恢复的正文与提交的源版本来自同一端点。 |
 

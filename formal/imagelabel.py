@@ -123,8 +123,10 @@ def write(m):
     expect(wantW,("image.clearProperty","WantedWidth"))
     expect(wantH,("image.clearProperty","WantedHeight"))
     expect(init(image[4],"title"),("img.stringProperty","ImageTitle"))
-    checked(strings(image[7])==['"guidance:rotate="','";title="','";original="','"/"'],
-            "rotated title keeps the authored title and original path distinct")
+    expect(init(image[5],"angle"),"placement.angle")
+    expect(init(image[6],"rotated"),("&&",("!","pure"),("usable","angle","placement.original")))
+    expect(image[7]["inner"][0],"rotated")
+    expect(image[7]["inner"][1],("operator=","title",("write","angle","title","placement.original")))
     # Lower the three literal ranges from the nested concatenation.
     # Keep the destination producer distinct from the label writer.
     def split(node):

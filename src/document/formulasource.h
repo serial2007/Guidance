@@ -1,6 +1,8 @@
 #pragma once
 #include "document/fenceboundary.h"
 #include "document/mathkernel.h"
+#include "document/markuptoken.h"
+#include "document/formulaguard.h"
 #include "document/location.h"
 #include "document/linktext.h"
 #include "document/inlinescope.h"
@@ -30,12 +32,13 @@ struct Payload {
     return value.toString();
   }
   static bool needsProtection(QStringView source, bool cell, bool label) {
-    return source.isEmpty() || source.trimmed()!=source || source.startsWith(prefix) ||
-           source.contains(u'\r') || source.contains(u'\n') || source.contains(u'`') ||
-           source.contains(u"](") || source.contains(u"<!--") ||
-           (cell && source.contains(u'|')) ||
-           (label && (source.contains(u'[') || source.contains(u']') ||
-                      source.contains(u'\\') || source.contains(u'$')));
+    if (source.isEmpty() || source.trimmed()!=source || source.startsWith(prefix)) return true;
+    for (qsizetype i=0; i<source.size(); ++i) {
+      const auto c=source[i].unicode();
+      const auto next=i+1<source.size() ? source[i+1].unicode() : 0;
+      if (FormulaGuard::conflict(c,next,HtmlKernel::alpha(next),cell,label)) return true;
+    }
+    return false;
   }
 };
 
@@ -79,11 +82,9 @@ public:
       if (grid) {
         // Match the table reader, including TeX bars, escaped pipes and
         // optional outer pipes. A bare vertical bar is not a grid.
-        for (auto [left,right] : SourceFormat::tableCells(line.toString(),tables[table].columns)) {
-          const auto field=line.sliced(left,right-left);
-          for (auto [a,z]:SourceFormat::cellParagraphs(field))
-            if (a<z) spans.append({first+left+a,first+left+z,false});
-        }
+        for (const auto part:Markdown::CodeCell::fields(line.toString(),tables[table].columns))
+          if (part.first<part.stop)
+            spans.append({first+part.first,first+part.stop,part.literal()});
       } else if (first<past) spans.append({first,past,true});
     }
   }
@@ -118,9 +119,7 @@ public:
   }
 };
 
-inline QString formulaPlaceholder(int index,
-                                  const QString &prefix =
-                                      QStringLiteral("GuidanceFormulaToken")) {
+inline QString formulaPlaceholder(int index,const QString &prefix) {
   // A placeholder represents punctuation at both edges. A word would
   // fuse with '_' and '~' on either side before span recognition.
   return u':' + prefix + QString::number(index) + QStringLiteral("End:");
@@ -130,9 +129,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
                          QString &masked, QString *tokenPrefixOut = nullptr, int *openDisplay = nullptr,
                          const QString *shield = nullptr) {
   items.clear();
-  QString tokenPrefix = QStringLiteral("GuidanceFormulaToken");
-  while (source.contains(tokenPrefix))
-    tokenPrefix += QLatin1Char('X');
+  const auto tokenPrefix=Markdown::MarkupToken::reserve(Markdown::MarkupToken::Role::Math,source);
   if (tokenPrefixOut)
     *tokenPrefixOut = tokenPrefix;
   QString out;
@@ -185,10 +182,10 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
       // Consume adjacent padding only if it is the sole non-math text
       // on those physical lines. A field's edges are not line edges.
       int start=i, stop=after;
-      while (start && source.at(start-1)!=u'\n' && source.at(start-1).isSpace()) --start;
-      while (stop<source.size() && source.at(stop)!=u'\n' && source.at(stop).isSpace()) ++stop;
+      while (start && SourceFormat::horizontalPadding(source.at(start-1))) --start;
+      while (stop<source.size() && SourceFormat::horizontalPadding(source.at(stop))) ++stop;
       if ((!start || source.at(start-1)==u'\n') && (stop==source.size() || source.at(stop)==u'\n')) {
-        while (!out.isEmpty() && (out.endsWith(' ') || out.endsWith('\t'))) out.chop(1);
+        while (!out.isEmpty() && SourceFormat::horizontalPadding(out.back())) out.chop(1);
         i = stop;
       } else i = after;
     } else i = after;
@@ -216,9 +213,15 @@ inline Syntax syntax(const QString &line,Continuation incoming={}) {
     if (end>start) std::fill_n(result.text.data()+start,end-start,QChar(u'x'));
   };
   int first=0;
+  QString projection;
   if (incoming!=Continuation::None) {
     if (line.trimmed().isEmpty()) return {line};
-    const auto end=MathScope::close(line,0,incoming==Continuation::Dollars,true);
+    // A continuation is still subject to the same code, reference and
+    // HTML ownership as the opening line. Keep that projection across
+    // the closing seam instead of reparsing a detached suffix.
+    projection=Markdown::InlineRows::shield(line);
+    const auto syntax=Markdown::InlineRows::mathSyntax(projection);
+    const auto end=MathScope::close(syntax,0,incoming==Continuation::Dollars,true);
     if (end<0) {
       cover(0,line.size());
       result.next=incoming;
@@ -233,7 +236,8 @@ inline Syntax syntax(const QString &line,Continuation incoming={}) {
   QList<MarkdownSource> ranges;
   QString ignored;
   int open=-1;
-  maskMarkdown(body,ranges,ignored,nullptr,&open);
+  if (first) projection=projection.mid(first);
+  maskMarkdown(body,ranges,ignored,nullptr,&open,first ? &projection : nullptr);
   for (const auto &item:ranges) cover(first+item.start,first+item.end);
   if (open>=0) {
     cover(first+open,line.size());

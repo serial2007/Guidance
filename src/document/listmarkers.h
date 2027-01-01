@@ -1,5 +1,7 @@
 #pragma once
 #include "document/rawcode.h"
+#include "document/paragraphmarker.h"
+#include "document/sourceformat.h"
 #include <QRegularExpression>
 #include <QTextDocument>
 #include <QTextList>
@@ -63,43 +65,57 @@ inline int start(const Format &f) {
 #endif
 }
 
-// Feed Qt ordinary ordered lists. Temporary tokens identify only the extended
-// markers that Qt's CommonMark reader cannot represent on its own.
-inline QList<Format> prepare(QString &source, const QString &token) {
-  static const QRegularExpression extendedLine("(?m)^(?:\\t*| {1,3})(?:[a-zA-Z][.)]|[（(]?[0-9]{1,9}[、．）]|\\([0-9]{1,9}\\))[ \\t]");
-  if (!source.contains(extendedLine))
-    return {};
-  static const QRegularExpression prefix("^(\\t*| {1,3})(" + orderedPattern() + ")[ \\t]+");
-  QList<Format> styles;
-  QString fence;
-  auto lines = source.split('\n');
-  for (auto &line : lines) {
-    if (RawCode::fencedLine(QStringView(line).trimmed(), fence))
-      continue;
-    const auto m = prefix.match(line);
-    if (!m.hasMatch())
-      continue;
-    auto f = format(m.captured(2));
-    if (!extended(f))
-      continue;
-    line.replace(m.capturedStart(2), m.capturedEnd() - m.capturedStart(2),
-                 "1. " + token + QString::number(styles.size()) + token);
-    styles.append(f);
+// One prefix grammar for import, source ownership and later edits.
+inline std::pair<int,int> candidate(QStringView line) {
+  int at=0;
+  while (at<line.size() && line.at(at)==u'\t') ++at;
+  if (!at) while (at<3 && at<line.size() && line.at(at)==u' ') ++at;
+  return std::pair{at,Markdown::ParagraphMarker::extendedWidth(line.sliced(at))};
+}
+// Retain the exact surface form if the parser did not create an item.
+struct Prepared { Format format; QString marker; };
+inline QList<Prepared> prepare(QString &source, const QString &token) {
+  QList<Prepared> styles;
+  // Reject marker-free documents without allocating a list of lines.
+  bool found=false;
+  for (auto line:QStringView(source).tokenize(u'\n'))
+    if (candidate(line).second) { found=true; break; }
+  if (!found) return styles;
+  SourceFormat::InlineContext context;
+  auto lines=source.split(u'\n');
+  for (auto &line:lines) {
+    if (!context.allowsMarkup(line)) continue;
+    const auto [at,width]=candidate(line);
+    if (!width) continue;
+    int end=at+width;
+    while (end<line.size() && ParagraphKernel::pad(line.at(end).unicode())) ++end;
+    const auto style=format(line.mid(at,width));
+    const auto spelling=line.mid(at,end-at);
+    const auto replacement="1. " + token + QString::number(styles.size()) + token;
+    line.replace(at,end-at,replacement);
+    styles.append({style,spelling});
   }
-  source = lines.join('\n');
+  if (!styles.isEmpty()) source=lines.join(u'\n');
   return styles;
 }
-inline void restore(QTextDocument *doc, const QString &token, const QList<Format> &styles) {
-  if (styles.isEmpty())
-    return;
+inline void restore(QTextDocument *doc, const QString &token, const QList<Prepared> &styles) {
+  if (styles.isEmpty()) return;
   const QRegularExpression pattern(token + "(\\d+)" + token);
   QTextCursor c(doc);
   while (!(c = doc->find(pattern, c)).isNull()) {
-    auto f = styles.at(c.selectedText().mid(token.size()).chopped(token.size()).toInt());
+    bool valid=false;
+    const int index=c.selectedText().mid(token.size()).chopped(token.size()).toInt(&valid);
+    if (!valid || index<0 || index>=styles.size()) continue;
+    const auto &saved=styles.at(index);
+    auto f=saved.format;
     auto *native = c.currentList();
     c.removeSelectedText();
     if (!native || !c.atBlockStart()) {
-      c.insertText("1. ");
+      // A literal "1. " preceding the token was not consumed as a list.
+      const auto pos=c.positionInBlock();
+      if (pos>=3 && QStringView(c.block().text()).sliced(pos-3,3)==u"1. ")
+        c.setPosition(c.position()-3,QTextCursor::KeepAnchor);
+      c.insertText(saved.marker);
       continue;
     }
     f.setIndent(native->format().indent());

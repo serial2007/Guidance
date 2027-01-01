@@ -69,7 +69,7 @@ def extract_anchor():
     return anchor_program(m)
 
 
-def lower_guards(formula,code):
+def lower_guards(code):
     # For the linked branch, the path-independent guard and other
     # container checks may require additional quoting. Preserve every
     # relevant disjunct, including the exact order and character values.
@@ -93,18 +93,16 @@ def lower_guards(formula,code):
         checked((op,enabled)==('&&','label'),'in label')
         return member(tests_,name),tests
 
-    math,terms=guards(formula,'source',10)
     literal,_=guards(code,'text',10)
-    physical=[member(expr(t),'source') for t in terms[3:6]]
     return """From Corelib Require Import Lists.ListDef.
 Require Import EditRender SourceLex.
 Definition codeInLabel (extra:bool) (s:Text) := orb extra %s.
+Require FormulaGuard.
 Definition mathInLabel (extra:bool) (s:Text) :=
- orb (orb (orb (orb extra %s) %s) %s) %s.
-""" % (literal,*physical,math)
+ orb (any (fun c=>FormulaGuard.unitRisk c true) s) extra.
+""" % literal
 
 
 def extract_anchor_guard():
-    formula=methods('document/formulasource.h','Formula::Payload',{'needsProtection':3})
     code=methods('document/inlinecode.h','Markdown::InlineCode',{'needsProtection':3})
-    return lower_guards(formula['needsProtection'][0],code['needsProtection'][0])
+    return lower_guards(code['needsProtection'][0])

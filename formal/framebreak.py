@@ -59,6 +59,11 @@ Definition dispatchBlank size left right (back atStart priorBlank blank guarded 
 
 def separator_program(editor):
     s=editor["writeBreaks"]
+    proposal,valid,done=s[0]["inner"]
+    expect(init(proposal,"rules"),("this.writeRules","g","first"))
+    expect(valid,("rules.operator bool",))
+    returned(done,"rules")
+    s=s[1:]
     test,send=editor["describeBodyInput"][12]["inner"]
     expect(test,("!",("writing.operator bool",)))
     expect(send,("operator=","writing",("this.writeBreaks",("operator*","gap"),"first")))

@@ -48,7 +48,7 @@ Theorem frame_inverse old new grouped retryAllowed rank h tail first rows_
  | None=>wholeCycle (shown (first::rows_) (requireSide pair) current liveId x y)
      (make h tail a p n m pair saved oldId::src) dst=
    Some (project first rows_ x y (requireSide pair) current liveId,dst,
-         make h tail (caret h tail a p) (caret h tail a p) n m pair saved oldId::src)
+         make h tail (caret h tail a) (caret h tail p) n m pair saved oldId::src)
  end.
 Proof.
  intro E. rewrite root_to_table by exact E. apply whole_roundtrip.

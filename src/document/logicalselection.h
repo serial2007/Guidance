@@ -1,5 +1,6 @@
 #pragma once
 #include "document/logicalanchors.h"
+#include "document/cellselectionkernel.h"
 #include <QPointer>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -14,10 +15,11 @@ class Selection {
   int revision = 0;
   Endpoints points{};
   struct Rectangle {
-    const QTextTable *table = nullptr;
+    QPointer<const QTextTable> table;
     Span rows, columns;
     bool contains(const QTextTableCell &cell) const {
-      return cell.isValid() && rows.contains(cell.row()) && columns.contains(cell.column());
+      return cell.isValid() && CellSelectionKernel::owns(cell.row(),cell.column(),
+          rows.first,rows.end,columns.first,columns.end);
     }
   } cells;
 public:
@@ -30,17 +32,48 @@ public:
     revision = doc->revision();
     points = {cursor.anchor(), cursor.position()};
     if (cursor.hasComplexSelection()) {
-      int row, rows, col, cols;
+      int row=-1,rows=0,col=-1,cols=0;
       cursor.selectedTableCells(&row, &rows, &col, &cols);
-      cells = {cursor.currentTable(), {row, row+rows}, {col, col+cols}};
+      const auto *table=cursor.currentTable();
+      if (!table || !CellSelectionKernel::axis(row,rows,table->rows()) ||
+          !CellSelectionKernel::axis(col,cols,table->columns())) {
+        doc.clear();
+        return;
+      }
+      cells = {table, {row,row+rows}, {col,col+cols}};
     }
   }
   bool current(const QTextDocument *document) const {
     return doc && doc == document && revision == doc->revision() &&
-           points.valid(doc->characterCount()-1);
+           points.valid(doc->characterCount()-1) && (!cells.rows.end || !cells.table.isNull());
   }
   Endpoints endpoints() const { return points; }
-  bool rectangular() const { return cells.table; }
+  bool rectangular() const { return cells.rows.end>0; }
+  // A cell owns its paragraphs and its objects, never its enclosing
+  // frame markers. Empty cells issue no edit; a merged cell issues once.
+  QList<Span> cellCuts() const {
+    QList<Span> result;
+    if (!rectangular() || !current(doc)) return result;
+    int previous=0;
+    for (int row=cells.rows.first;row<cells.rows.end;++row)
+      for (int col=cells.columns.first;col<cells.columns.end;++col) {
+        const auto cell=cells.table->cellAt(row,col);
+        if (!cell.isValid()) return {};
+        if (cell.row()!=row || cell.column()!=col) continue;
+        const int first=cell.firstPosition(),past=cell.lastPosition();
+        if (first==past) continue;
+        if (!CellSelectionKernel::interval(previous,first,past,doc->characterCount()-1)) return {};
+        result.append({first,past});
+        previous=past;
+      }
+    return result;
+  }
+  bool columnBreak(const QTextBlock &block) const {
+    if (!rectangular() || !current(block.document())) return false;
+    const auto cell=cells.table->cellAt(block.position());
+    return cells.contains(cell) && cell.lastCursorPosition().block()==block &&
+           cell.column()+cell.columnSpan()<cells.columns.end;
+  }
   BlockSlice project(const QTextBlock &block) const {
     if (!block.isValid() || !current(block.document()))
       return {};
