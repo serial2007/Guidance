@@ -59,12 +59,12 @@ protected:
     // missing row only, without changing the document's insertion font.
     auto *syntax = document()->findChild<QSyntaxHighlighter *>();
     if (!syntax) return;
-    affected.visit(textCursor().block(),[&](const QTextBlock &b) {
-      if (b.length()<=1) return;
-      for (const auto &range : b.layout()->formats())
-        if (!range.format.boolProperty(MonoMetrics::PreeditGrid)) return;
+    if (!affected.active()) return;
+    const auto rows=surface.visibleBlocks();
+    MonoMetrics::missingGrid(document(),rows.first,rows.end,[&](const QTextBlock &b) {
       syntax->rehighlightBlock(b);
     });
+    MonoMetrics::isolateGridPreedit(textCursor());
   }
   void inputMethodEvent(QInputMethodEvent *event) override {
     if (event->preeditString().isEmpty() || isReadOnly())

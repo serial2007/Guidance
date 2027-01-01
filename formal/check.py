@@ -38,6 +38,8 @@ if __package__:
     from .structural import extract_structural
     from .texface import extract as extract_tex_face
     from .paintpass import extract_paint
+    from .highlight import extract_highlight, extract_preedit_position, extract_grid_repair, extract_leading
+    from .decoration import extract_decoration
     from .inkrange import extract_ink
     from .linkwire import extract_attributes
     from .imagelabel import extract_labels
@@ -80,6 +82,7 @@ if __package__:
     from .adjacent import extract_merge
     from .grants import extract_grants, extract_origins
     from .metadata import extract_metadata
+    from .legacyfooter import extract_legacy_footer
     from .wire import extract_wire, extract_signature
     from .projection import extract_projection
     from .clipboard import extract_clipboard
@@ -146,6 +149,8 @@ else:
     from structural import extract_structural
     from texface import extract as extract_tex_face
     from paintpass import extract_paint
+    from highlight import extract_highlight, extract_preedit_position, extract_grid_repair, extract_leading
+    from decoration import extract_decoration
     from inkrange import extract_ink
     from linkwire import extract_attributes
     from imagelabel import extract_labels
@@ -188,6 +193,7 @@ else:
     from adjacent import extract_merge
     from grants import extract_grants, extract_origins
     from metadata import extract_metadata
+    from legacyfooter import extract_legacy_footer
     from wire import extract_wire, extract_signature
     from projection import extract_projection
     from clipboard import extract_clipboard
@@ -417,6 +423,7 @@ def main():
             "RuleOwnerProgram": extract_rule_owner,
             "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
             "DropKernel": lambda: translate_header(KERNEL.with_name("dropkernel.h"),"DropKernel"),
+            "HighlightKernel": lambda: translate_header(KERNEL.with_name("highlightkernel.h"),"HighlightKernel"),
             "WebKernel": lambda: translate_header(KERNEL.with_name("webkernel.h"),"WebKernel"),
             "ColumnKernel": lambda: translate_header(KERNEL.with_name("columnkernel.h"),"ColumnKernel"),
             "ColumnProgram": extract_columns,
@@ -490,6 +497,11 @@ def main():
             "StructuralProgram": extract_structural,
             "TexFaceProgram": lambda: extract_tex_face(translate_header,KERNEL.with_name("texfacekernel.h")),
             "PaintPassProgram": extract_paint,
+            "HighlightProgram": extract_highlight,
+            "LeadingProgram": extract_leading,
+            "PreeditPosition": extract_preedit_position,
+            "GridRepairProgram": extract_grid_repair,
+            "DecorationProgram": extract_decoration,
             "InkRangeProgram": extract_ink,
             "LinkWireProgram": lambda: extract_attributes(translate_header,KERNEL.with_name("linkkernel.h")),
             "ImageLabelProgram": lambda: extract_labels(translate_header,KERNEL.with_name("imagelabelkernel.h")),
@@ -541,6 +553,7 @@ def main():
             "GrantProgram": lambda: extract_grants(edit),
             "Origins": lambda: extract_origins(edit),
             "Metadata": extract_metadata,
+            "LegacyProgram": extract_legacy_footer,
             "WireProgram": extract_wire,
             "Projected": extract_projection,
             "ByteProgram": extract_signature,

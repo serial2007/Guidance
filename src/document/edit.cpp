@@ -1,4 +1,5 @@
 #include "document/edit.h"
+#include "document/legacyfooter.h"
 #include "document/formula.h"
 
 namespace {
@@ -47,15 +48,14 @@ QList<SourceEdit::Grant> fields(QStringView text, int expected) {
 // field is a retained run. Only separators, new defaults and removed owners
 // are edited, through the same checked source writer as the initiating edit.
 QString SourceEdit::Edit::reconcileOwners(QString text) {
-  static const QRegularExpression footer(
-      R"(<!--guidance-(tables|formulas):(\[[^\r\n]*\])-->(?=\s*\z))");
-  const auto m = footer.match(text);
-  if (!m.hasMatch()) return text;
-  const int original = Ownership::original(applied,m.capturedStart(),m.capturedLength());
-  if (original < 0 || QStringView(read()).mid(original,m.capturedLength()) != m.capturedView() ||
-      !QStringView(read()).mid(original+m.capturedLength()).trimmed().isEmpty())
-    return text;
-  const bool formulas = m.capturedView(1) == u"formulas";
+  using Footer=SourceFormat::LegacyFooter;
+  const auto footer=Footer::find(text);
+  if (!footer) return text;
+  const int original=Ownership::original(applied,footer->first,footer->past-footer->first);
+  if (original<0) return text;
+  const auto prior=Footer::locate(read(),footer->kind);
+  if (!prior || prior->first!=original || prior->token(read())!=footer->token(text)) return text;
+  const bool formulas=footer->kind==Footer::Kind::Formulas;
   auto starts = [&](const QString &body) {
     if (!formulas) return SourceFormat::tableStarts(body);
     QList<Formula::MarkdownSource> items;
@@ -65,19 +65,19 @@ QString SourceEdit::Edit::reconcileOwners(QString text) {
     for (const auto &item : items) positions.append(item.start);
     return positions;
   };
-  const auto before = starts(read().left(original));
-  const auto records = fields(m.capturedView(2),before.size());
+  const auto before = starts(read().left(prior->bodyEnd));
+  const auto records = fields(footer->array(text),before.size());
   if (records.isEmpty()) return text;
-  const auto after = starts(text.left(m.capturedStart()));
+  const auto after = starts(text.left(footer->bodyEnd));
 
   RangeBuilder<> output(text);
   auto updated = spelling;
   QList<TextDiff::Change> written;
   GapWriter writer(text,updated,written,output);
   if (after.isEmpty()) {
-    if (!writer.append({m.capturedStart(),m.capturedEnd()},{})) return text;
+    if (!writer.append({footer->first,footer->past},{})) return text;
   } else {
-    const int base=int(m.capturedStart(2));
+    const int base=int(footer->arrayFirst);
     qsizetype copied=base+1;
     QString pending;
     auto flush = [&](qsizetype end) {
@@ -99,7 +99,7 @@ QString SourceEdit::Edit::reconcileOwners(QString text) {
         copied=base+field.last;
       }
     }
-    if (!flush(m.capturedEnd(2)-1)) return text;
+    if (!flush(footer->arrayPast-1)) return text;
   }
   if (written.isEmpty()) return text;
   auto result=std::move(output).commit();

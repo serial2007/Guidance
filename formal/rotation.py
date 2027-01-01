@@ -70,8 +70,16 @@ def lower(m):
     expect(retry["inner"][1],("operator=","number",("number","angle","103","max_digits10")))
     expect(init(prefix,"out"),("operator+",("prefix.toString",),"number"))
     expect(caption["inner"][0],("!",("title.isEmpty",)))
-    expect(caption["inner"][1],("operator+=","out",("operator+","caption",("quote","title"))))
-    returned(ref,("operator+",("operator+","out","original"),("quote","ref")))
+    # QStringView::toString copies the same units. Accept only that
+    # materialization or the original constant, with the same operands.
+    def token(name):
+        return (name,(name+".toString",))
+    checked(expr(caption["inner"][1]) in
+            [("operator+=","out",("operator+",part,("quote","title"))) for part in token("caption")],
+            "caption token and quoted title")
+    checked(ref["kind"]=="ReturnStmt" and expr(unique(ref["inner"])) in
+            [("operator+",("operator+","out",part),("quote","ref")) for part in token("original")],
+            "original token and quoted reference")
     r=m["read"]
     checked(early(r[0],False)==("!",("value.startsWith","prefix","default")),"starts with raw prefix")
     expect(init(r[1],"split"),("value.indexOf","59",("prefix.size",),"default"))

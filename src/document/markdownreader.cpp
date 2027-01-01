@@ -1,4 +1,5 @@
 #include "document/cssbalance.h"
+#include "document/legacyfooter.h"
 #include "document/markdownblocks.h"
 #include "document/markuptoken.h"
 #include "document/formulasource.h"
@@ -1196,13 +1197,14 @@ void read(QTextDocument *doc, QString source,
     protectedLines = &local;
   }
   // Read historical footers without emitting new ones.
-  static const QRegularExpression layout(
-      R"(\n*<!--guidance-tables:(\[[^\n]*\])-->\s*$)");
-  auto match = layout.match(source);
+  using Footer=SourceFormat::LegacyFooter;
   QJsonArray sizes;
-  if (match.hasMatch()) {
-    sizes = QJsonDocument::fromJson(match.captured(1).toUtf8()).array();
-    source.truncate(match.capturedStart());
+  if (const auto footer=Footer::locate(source,Footer::Kind::Tables)) {
+    const auto data=QJsonDocument::fromJson(footer->array(source).toUtf8());
+    if (data.isArray()) {
+      sizes=data.array();
+      source.truncate(footer->bodyEnd);
+    }
   }
   const auto styles = TableCss::extract(source);
   const auto marker=MarkupToken::reserve(MarkupToken::Role::Inline,source);

@@ -159,7 +159,7 @@
 
 [Formatting::selectedFragments](../src/editor/formatting.h) 从每个已投影的文档选区与片段求交。[visited_iff](InkRange.v) 给出访问位置的充要条件。[dispatched_ranges](InkRange.v) 接入字体分段和实际光标格式命令，对分散的多个选区，任一受影响位置都有一个对应的获准片段作证。[identical_slice](InkRange.v) 连接序列化范围和格式操作的截取结果。这些定理从投影后的选区开始，尚未从原始鼠标事件推出投影正确。
 
-正文字符背景由原生布局逐视觉行绘制。[collectBodyRows](../src/editor/viewpoint.h) 只为等宽代码块收集额外的块底色。[mixed_row](MarkerPaint.v) 证明混合帧中的普通正文行不追加背景框，也不会成为末尾补色的来源。[reopened_background](MarkerPaint.v) 把纯正文帧接到任意模型编辑序列的重开定理。代码块几何、Qt 实际栅格化、输入法与后续覆盖层像素都不在这个结论内。
+正文的原生底色由 Qt 绘制。[mixed_row](MarkerPaint.v) 约束独立的代码块背景通道。普通行不会继承上一段代码的补色。跨行文字高亮的额外留白按 [HighlightBands](../src/editor/highlightbands.h) 的现场视觉行收集，公式和图片行保持原生高度。[HighlightLayout.aligned](HighlightLayout.v) 从最高文字行及上下空间推出补齐的高度。[StrokeCoverage.output_iff](StrokeCoverage.v) 核对装饰线合并前后的颜色覆盖。[PreeditObject.measured](PreeditObject.v) 检查预输入期间的对象位置。Qt 实际字形、像素和合成结果另需界面复核。
 
 ## 数学字形的作用域
 

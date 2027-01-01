@@ -64,7 +64,8 @@ def lower(m):
     expect(init(next_,"after"),("separate","range.cell",("&&",("<",("+","range.end","1"),("source.size",)),
            ("operator!=",("source.at",("+","range.end","1")),"10"))))
     expect(m["protect"][5],("operator=","this.marker",("reserve","Repair","source")))
-    expect(init(m["read"][9],"marker"),("reserve","Inline","source"))
+    expect(init(m["read"][7],"styles"),("extract","source"))
+    expect(init(m["read"][8],"marker"),("reserve","Inline","source"))
     mask=m["maskMarkdown"]
     expect(init(mask[1],"tokenPrefix"),("reserve","Math","source"))
     expect(mask[2]["inner"][1],("operator=",("*","tokenPrefixOut"),"tokenPrefix"))

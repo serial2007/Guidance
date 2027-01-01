@@ -6,7 +6,7 @@ From Corelib Require Import Lists.ListDef Setoids.Setoid.
 Require Import EditRender Operations Rendering StringEditor Native NativeEdit Rank Balance
  Selection Restriction Damage Bridge Reload IndexedRows ScopeBoundaries OwnerKernel
  OwnerPath OwnerReplay SemanticProgram SemanticChange StructuralIntent AuthoredFormat.
-Require QtSliceProgram QtCalls SignalHistory SignalRecovery BodyProjection
+Require SourceSurvival PageUpdate PageSplice QtSliceProgram QtCalls SignalHistory SignalRecovery BodyProjection
  StructuralProgram StructuralRoute RecoveryTotal FrozenPairing Commands.
 
 (* Each face is the exact tuple of authored properties for the fragment
@@ -191,6 +191,26 @@ Definition receipt paragraph limit before events : Prop :=
       root dest epoch editing offer isolated live groups ws base runs reader encode).
 End Physical.
 
+(* Keep the actual chosen payload, including successful retention. This
+   is the slice before optional historical footer reconciliation. *)
+Theorem retained_publication cap base pre old post wire live parse pages out :
+ let source:=pre++old++post in
+ let emitted:=finishWire old wire live parse in
+ let next:=PageUpdate.project (length pre) (length old) (length emitted) pages in
+ SourceSurvival.Written base source pages ->
+ finish cap pre old post wire live parse=Some out ->
+ SourceSurvival.RetainedAfter base out next /\
+ (forall i x,length pre<=i ->i<length pre+length emitted -> ~PageSplice.owns next i x) /\
+ (forall i x,PageSplice.owns next i x <->
+   (PageSplice.owns pages i x /\ i<length pre) \/
+   (exists d,i=length pre+length emitted+d /\ PageSplice.owns pages (length pre+length old+d) x)).
+Proof.
+ intros source emitted next W H.
+ pose proof (SourceSurvival.next_version base source pages (length pre) (length pre+length old)
+                cap emitted out W H) as K.
+ now rewrite sub_plus in K.
+Qed.
+
 (* Command order fixes the previous observation for the ordinary receipt,
    the stale-draft check and the local owner. None of the latter two
    conclusions relies on truthful, non-empty or successful notifications. *)
@@ -219,6 +239,16 @@ Theorem at_every_action p pure cap initial actions :
       old<>[] /\ finishWire old wire liveRows parse=old /\
       map signature liveRows=map signature (parse old) /\ liveRows<>[] /\
       (forall mode,sameAttributes mode liveRows (parse old))) /\
+    (forall base pages out,
+      SourceSurvival.Written base source pages ->
+      finish cap pre old post wire liveRows parse=Some out ->
+      let emitted:=finishWire old wire liveRows parse in
+      let next:=PageUpdate.project (length pre) (length old) (length emitted) pages in
+      SourceSurvival.RetainedAfter base out next /\
+      (forall i x,length pre<=i ->i<length pre+length emitted -> ~PageSplice.owns next i x) /\
+      (forall i x,PageSplice.owns next i x <->
+       (PageSplice.owns pages i x /\ i<length pre) \/
+       (exists d,i=length pre+length emitted+d /\ PageSplice.owns pages (length pre+length old+d) x))) /\
     ((old=[] \/ map signature liveRows<>map signature (parse old)) ->
     length source<=cap -> length (pre++wire++post)<=cap ->
     seam source (length pre)=true -> seam source (length pre+length old)=true ->
@@ -238,6 +268,8 @@ Proof.
  - split.
    + intro D. split;[now apply change_rejects|].
      intros. eapply stale_result;[exact D|eassumption].
-   + intros j m pre old post wire parse liveRows source. split;[apply replay_sound|apply local_write].
+   + intros j m pre old post wire parse liveRows source. split;[apply replay_sound|].
+     split;[|apply local_write]. intros base pages out.
+     exact (retained_publication cap base pre old post wire liveRows parse pages out).
 Qed.
 Print Assumptions at_every_action.

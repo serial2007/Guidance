@@ -3,11 +3,13 @@
 #include "editor/monometrics.h"
 #include <QTextBlock>
 #include <QTextLayout>
+#include <algorithm>
 
 namespace TextDecoration {
 // This key is only attached to transient layout ranges. Leaving the source
 // format alone preserves Markdown, clipboard, printing and link hit testing.
 constexpr int Ink = QTextFormat::UserProperty + 154;
+constexpr int Em = QTextFormat::UserProperty + 158;
 // Native decoration metrics vary between fallback faces. All three
 // solid rules share one em-based weight across scripts and soft wraps.
 constexpr qreal thickness(qreal em, qreal dpr) {
@@ -26,10 +28,12 @@ inline Stroke stroke(qreal baseline, qreal em, qreal dpr) {
 // resized. With no text use the paragraph font and the padded baseline.
 inline Stroke formulaStroke(const QTextBlock &block, const QTextLine &line, int pos,
                             const QTextImageFormat &image, const QFont &body, qreal top,
-                            qreal ascent, qreal dpr) {
+                            qreal ascent, qreal dpr, MonoMetrics::Preedit preedit={-1,0}) {
   const int start = line.textStart(), end = start + line.textLength();
   auto object = [&](int at) {
-    return block.document()->characterAt(block.position()+at) == QChar::ObjectReplacementCharacter;
+    // Temporary input has no corresponding document character.
+    const auto logical=preedit.logical(at);
+    return logical<0 || block.document()->characterAt(block.position()+logical)==QChar::ObjectReplacementCharacter;
   };
   int neighbor = pos-1;
   while (neighbor >= start && object(neighbor)) --neighbor;
@@ -37,15 +41,82 @@ inline Stroke formulaStroke(const QTextBlock &block, const QTextLine &line, int 
     neighbor = pos+1;
     while (neighbor < end && object(neighbor)) ++neighbor;
   }
+  auto place=[&](qreal em) {
+    auto rule=stroke(top+ascent,em,dpr);
+    const auto h=image.doubleProperty(FormulaMeta::HeightAt10);
+    const auto total=FormulaMeta::totalHeightAt10(image,h);
+    if (h>0 && total>0 && image.height()>0) {
+      const auto fraction=qBound(0.,image.doubleProperty(FormulaMeta::DescentFraction),1.);
+      const auto descent=image.height()*(h/total)*fraction;
+      rule.y=qMax(rule.y,top+ascent+descent+rule.weight+1/dpr);
+    }
+    return rule;
+  };
   if (neighbor < end) {
     const auto runs = line.glyphRuns(neighbor, 1);
     if (!runs.isEmpty() && runs.first().rawFont().isValid())
-      return stroke(top + ascent, runs.first().rawFont().pixelSize(), dpr);
+      return place(runs.first().rawFont().pixelSize());
   } else {
     ascent = FormulaMeta::baselineFromTop(image, ascent);
   }
   const auto paragraph = block.charFormat().font().resolve(body);
-  return stroke(top + ascent, QFontInfo(paragraph).pixelSize(), dpr);
+  return place(QFontInfo(paragraph).pixelSize());
+}
+
+// A connected stroke has a single ordinate and weight even when Qt
+// splits the text by font, colour, direction, or a temporary composition.
+enum class Kind { Under, Strike, Over };
+struct Segment {
+  int row;
+  Kind kind;
+  qreal left,right;
+  Stroke stroke;
+  QColor ink;
+};
+inline bool sameBand(const Segment &a,const Segment &b) {
+  return a.row==b.row && a.kind==b.kind;
+}
+inline Stroke combine(Kind kind,Stroke a,Stroke b) {
+  return {kind==Kind::Under ? qMax(a.y,b.y) : qMin(a.y,b.y), qMax(a.weight,b.weight)};
+}
+template<class Output>
+void publish(QVector<Segment> &runs,const QTextLayout *layout,Output &out) {
+  if (runs.isEmpty()) return;
+  std::stable_sort(runs.begin(),runs.end(),[](const Segment &a,const Segment &b) {
+    if (a.row!=b.row) return a.row<b.row;
+    if (a.kind!=b.kind) return a.kind<b.kind;
+    return a.left<b.left;
+  });
+  const int ime=layout->preeditAreaPosition();
+  const int count=int(layout->preeditAreaText().size());
+  const auto temporary=ime>=0 && count ? layout->lineForTextPosition(ime) : QTextLine{};
+  const auto bridge=[&](int row,qreal a,qreal b) {
+    if (!temporary.isValid() || temporary.lineNumber()!=row) return false;
+    const auto x=temporary.cursorToX(ime), z=temporary.cursorToX(ime+count);
+    return qAbs(a-qMin(x,z))<=1./64 && qAbs(b-qMax(x,z))<=1./64;
+  };
+  for (qsizetype i=0;i<runs.size();) {
+    const auto &head=runs.at(i);
+    auto rule=head.stroke;
+    auto edge=head.right;
+    auto j=i+1;
+    for (;j<runs.size();++j) {
+      const auto &next=runs.at(j);
+      if (!sameBand(head,next) || (next.left>edge && !bridge(head.row,edge,next.left))) break;
+      edge=qMax(edge,next.right);
+      rule=combine(head.kind,rule,next.stroke);
+    }
+    // The preedit gap can transmit metrics but must not receive ink.
+    while (i<j) {
+      const auto &a=runs.at(i++);
+      auto right=a.right;
+      while (i<j && runs.at(i).ink==a.ink && runs.at(i).left<=right) {
+        right=qMax(right,runs.at(i).right);
+        ++i;
+      }
+      out.append({QLineF(a.left,rule.y,right,rule.y),rule.weight,a.ink});
+    }
+  }
 }
 
 inline bool prepare(const QTextBlock &block) {
@@ -63,7 +134,9 @@ inline bool prepare(const QTextBlock &block) {
     if (f.isImageFormat() && (!FormulaMeta::isFormula(f) || f.boolProperty(FormulaMeta::Display)))
       continue;
     QTextCharFormat display;
-    if (!composing) {
+    // outsidePreedit below excludes the composition itself. Ancillary
+    // IME formats must never switch off the rest of the block's rules.
+    {
       // Each explicit false suppresses exactly one native rule and also
       // tells the frame collector which strokes it owns.
       if (f.underlineStyle() == QTextCharFormat::SingleUnderline) {
@@ -72,8 +145,12 @@ inline bool prepare(const QTextBlock &block) {
       }
       if (!f.isImageFormat() && f.fontStrikeOut()) display.setFontStrikeOut(false);
       if (!f.isImageFormat() && f.fontOverline()) display.setFontOverline(false);
-      if (!display.isEmpty())
+      if (!display.isEmpty()) {
         display.setProperty(Ink, f.foreground().style() == Qt::NoBrush ? QColor() : f.foreground().color());
+        const auto font=f.font().resolve(block.document()->defaultFont());
+        const auto em=QFontInfo(font).pixelSize();
+        if (em>0) display.setProperty(Em,qreal(em));
+      }
     }
     if (f.boolProperty(MonoMeta::Cjk) && !f.hasProperty(Ruby::Reading))
       MonoMetrics::centerInk(display, f);

@@ -6,6 +6,8 @@
 
 [SemanticProjection.at_every_action](SemanticProjection.v) 以操作前缀推导正文基线，允许操作没有文字通知。[普通通知定理](BodyProjection.v) 只在通知范围可信时用于计算正文。格式和结构的核验独立于此条件。对任意重新解析的候选，[逐片段比较](AuthoredFormat.v) 和 [结构比较](SemanticChange.v) 将复用约束扩展到标题、任务、编号、缩进、段落样式、代码、公式、图片、链接、注音和表格。比较使用当前模式参与保存的属性，Qt 返回值与解析上下文仍需可靠采集。
 
+[SourceSurvival.next_version](SourceSurvival.v) 把本次实际选择的载荷接到下一版本的原文树及新词法流。它对已通过容量、边界和版本条件的局部提交成立。失效命令、原生控件观察和任意编码器产生的内容仍各有条件。
+
 ## 7　竞争与重新配对
 
 - [ParserBytes](ParserBytes.v) 和 [ParserPositions](ParserPositions.v) 从 [编码器](../src/document/parserbytes.h) 的逐标量输出推导 UTF-8 批次长度和 UTF-16 边界。孤立代理项仅在解析副本中替换。MD4C 为给定字节串产生的回调流是外部输入。
@@ -39,24 +41,36 @@
 - [PageSearch](PageSearch.v) 的 `binary_search` 复用 [BoundarySearch](BoundarySearch.v)。`descent` 与 `tree_gap` 证明有序稀疏页的双向剪枝和展平查找等价，`bound_in_tree` 连接到 [QtOwnership](QtOwnership.v) 的整段授权。
 - [PageSplice](PageSplice.v) 的 `retained_iff` 给出任意原文单位跨编辑仍存活的充要条件。`merge_exact` 要求两个坐标轴都连续，`ordered_history` 证明投影多次更新后仍有序。[PageRegroup](PageRegroup.v) 的 `all_layouts` 与 `sparse_layout` 证明任意层次的连续子页重新分组保持两侧查询和范围授权，允许不含原文的页。未逐条推导物理页的最小占用率、冷页读取、内存所有权与 C++ 有符号偏移不溢出。
 
+[PageProvenance](PageProvenance.v) 证明任意插入、删除和页重组以后，两条坐标轴上的存活点保持一一对应及相同的先后次序。每个获得写入授权的空隙都排除这些存活点。[SourceSurvival](SourceSurvival.v) 还从实际提交得出保留位置的 UTF-16 单元与旧版本相同。
+
+[LegacyFooter](../src/document/legacyfooter.h) 统一读取和写回时的旧尾注边界。[LegacyOwnership](LegacyOwnership.v) 将注释与其前后分隔拆开，要求新旧读者命中且完整标记存活。[FooterTransfer](FooterTransfer.v) 按原始对象位置继承记录，新增对象使用空值。它证明字段输出顺序和解码结果，并接入两次公式扫描。数组合法性取决于 JSON 解码器。合并候选是否符合作者本意和底层写入器是否成功，仍有独立的前提。
+
 ## 8　段落、标题和列表
 
 [ParagraphCommand](../src/editor/paragraphcommand.h) 在标题、列表、任务、引用等命令前保存原文归属，命令后核对文档、版本和两端位置。[StructuralIntent](StructuralIntent.v) 对连续段落和零宽空段分别授权。[NumberedParagraph](NumberedParagraph.v) 从有效列表排名推出可表示的非负十进制编号，即使一个字都没输入也有相应原文数字。改号时不能复用旧号。字母等其他编号样式仍依赖 Qt 输出。复杂选区和跨表操作另有入口。
 
 [ParagraphWire](ParagraphWire.v) 连接列表序号、引用层次、续行缩进、软硬分隔和末尾空段数。[ParagraphEdges](ParagraphEdges.v) 核对字面行首、首尾空白和快速分支。列表序号必须按实际块复核。段落外部的引用、缩进和列表列宽按所属容器解释，用户正文保留独立的编码路径。
 
+[DecimalWrite.issued](DecimalWrite.v) 对普通十进制点号编号连接列表排名、数字反解、容器读取、命令写入、逆操作和下一版本。数字最多九位，可以没有正文。十位数字的十进制打印不能保证被 Markdown 读成列表。
+
 ## 9　强调、链接、注音和 CSS
 
 - [ReadableLabel](ReadableLabel.v) 对任意引用环境恢复普通标签，透明字符可以直接显示。[HtmlSequence](HtmlSequence.v)、[StyleFrames](StyleFrames.v)、[MarkFrames](MarkFrames.v) 与 [EmphasisGroups](EmphasisGroups.v) 将字段、分组与嵌套样式接到整串词元。重新生成样式时跳过不闭合的 CSS 声明，未编辑块的原文不经过该生成器。
 - [ReadingFrames](ReadingFrames.v)、[ReadingWire](ReadingWire.v) 和 [ReadingPayload](ReadingPayload.v) 约束注音分组、标签事件、基文与读音。恢复前检查两个端点和所属段落。基文语法和标签回调仍有各自的适用条件。
 
+[StyledPayload.exact_styles](StyledPayload.v) 对嵌套样式、文字、链接和内部对象逐个核对载荷及外层样式顺序。该结论针对生成的结构和当前解析语法。可视字体和被丢弃的非法 CSS 不在保真范围内。
+
 ## 10　代码
 
 [CodeOwners](CodeOwners.v) 和 [StyledCodeField](StyledCodeField.v) 分开处理代码段归属、表格字段和样式。[CodeIndex](CodeIndex.v) 的 `same_index` 与 `exposed_deletion` 使用删除前的整串坐标，检查接缝处暴露的反引号。词法判断需要完整的旧原文和已确定的外围容器。
 
+[StyledCodeRun.delivered](StyledCodeRun.v) 从加粗、斜体和删除线的实际标志推出独立行内代码的解码载荷、包裹样式和重分词结果。与相邻对象间的边界另见 [CodeSeam](CodeSeam.v)。
+
 ## 11　公式与图片
 
 [DraftCommit](DraftCommit.v) 对应提交前后的对象和草稿核对。保留用户写入的 TeX，排版展开不会替代原文。[ObjectOccurrences](ObjectOccurrences.v) 按对象实际出现位置编号，允许 Qt 拆分或合并相同格式的片段。[ImageRecord](ImageRecord.v) 处理尺寸、旋转字段、原图及标题的可逆转义。[ImagePixels](ImagePixels.v) 以正比例观察为输入证明像素取整及上界。[ImageRefresh](ImageRefresh.v) 对应 `Formatting::picture`。原图缺失而显示文件可读时，文件名、监听路径和角度一同切换，过时的通知不会重定向最终读取。十进制浮点库、旧 URL 记录的兼容解码、外部图片文件和哈希无碰撞均不由这些定理保证。
+
+[MixedPublication.write_mixed](MixedPublication.v) 对公式、图片、行内代码组成的序列，从两翼拼写推导合法 UTF-16 切口。接受的更新将新树、重分词、对象载荷和逆操作联系起来，包含替换为空的情况。该入口要求旧、新串都满足容量上限。
 
 ## 12　表格
 
@@ -64,11 +78,24 @@
 
 结构删行列由 [GridCommand](GridCommand.v) 和 `checked_action` 校验范围。[GridHistory](GridHistory.v) 恢复列和行格式以及两端光标。[RootRoute](RootRoute.v) 和 [WholeReplay](WholeReplay.v) 覆盖跨框架历史。[BreakOwnership](BreakOwnership.v) 处理尾段。合并跨度来自导入及复制时的逻辑格网，任意第三方缺损网格、嵌套表格与 Qt 自身合并拆分算法不在该结论中。
 
+[TypedCells.full_cell_payload](TypedCells.v) 在原生可编辑位置投影上推导矩形删除回执。保留格式、对象载荷和单元格边界的完整类型。首个段落头不占用可编辑位置。对象相同或可见字符相同不会合并出现位置。
+
 ## 13　选择、历史和外部刷新
 
 - [HistorySelection](HistorySelection.v) 把有向端点、版本和原文归属接到局部片段、整篇和分散片段的实际回放。无选区记录的通知只提供回退点。合法端点逐个复原，失效端点各自限界。[TraceHistory](TraceHistory.v) 处理命令合并、分支清空、失败不弹栈及容量变化。[DirectedHistory](DirectedHistory.v) 的 `from_open` 将带版本、格式与选区的紧凑命令和独立的完整文档栈逐步对应，涵盖局部合并、分散回放、权限拒绝与跨视图返回。[StepReceipts](StepReceipts.v) 还核对输入法两次分离替换的执行顺序与最终删除位置。多段回放需先通过有序范围和容器权限检查。
 - [SelectionTrack](SelectionTrack.v) 处理拖选、延迟弹层和被动显露。[SwitchMapping](SwitchMapping.v) 处理源码与正文的定位，逆向复用要求文档身份、修订及对应端点仍有效。未绑定的内容只能给出限界后的导航提示。
 - [ReloadView](ReloadView.v) 对应 [刷新映射](../src/editor/reloadmapping.h) 和 [Editor](../src/editor/editor.h) 的 `sameReload`、`reloadRows`、`installReload`。重复刷新先跳过同一文档、相同内容与显示方式的干净快照。`reuse_and_place` 把原文树接受的同一组变更接到保留片段内的位置。正文与源码各自使用所在视图的 UTF-16 坐标。插入时，选区起点跟随后文，终点留在左边，文末追加保留旧末点。对被替换的字符只证明位置限界、避免切开代理对及方向保持。[ReloadTrace](ReloadTrace.v) 的 `any_reload` 从单个替换段扩展到任意多个区间，选区两端可以位于不同的段。若有多种相等的对齐，结论相对已经验证的那份对齐成立。原本滚出屏幕的光标不触发追踪。布局完成后的实际像素和窗口管理器行为另计。
+
+[HistoryWalk.any_boundary](HistoryWalk.v) 从任意已接纳的历史序列出发，沿一个方向连续回放再反方向返回，恢复完整图像、版本、归属和有向选区。前提是反向栈仍能保留这段命令，且回放满足允许变更的条件。权限拒绝分支由 [DirectedHistory](DirectedHistory.v) 另外处理。
+
+## 高亮、装饰线与输入法
+
+- [HighlightHeight](HighlightHeight.v) 与 [HighlightLayout](HighlightLayout.v) 对连续的不透明纯色高亮计算普通文字行的最大高度。原生背景不被替换，含对象的行不向其他行提供高度。额外像素总数等于所缺高度和可用空间中的较小值。临时组合区间不获得高亮附加条。
+- [LeadingAllocation.optimal](LeadingAllocation.v) 给出两遍行距分配的可行性等价式。若存在满足所有行目标高度的分界，则实际算法找到的分界也满足。若原生行框有序且不相交，即使空间不足，`no_overlap` 也保证分界不会穿过相邻行框。实际字形所占横向像素与设备变换仍是外部观察。
+- [StrokeCoverage](StrokeCoverage.v) 约束按行、线条种类和横坐标排序后的分段。颜色覆盖范围保持，度量可跨越预输入间隙，墨迹不能填入该间隙。排序结果、字体度量和实际光栅化是外部观察。
+- [PreeditObject](PreeditObject.v) 从 Qt 传来的对象位置和行内列反推块首，排除临时文字。对于有对应块的原始对象，任意长度的预输入都映回原有位置。该性质不保证 Qt 总会正确返回块、宽度和基线。
+
+- [GridEvidence.certified_grid](GridEvidence.v) 对源码和公式输入框检查实际格式覆盖，忽略输入法借用的临时位置。`only_gap` 和 `never_leaks` 证明裁掉跨预输入区间的格式不会剥掉区间外原本覆盖的文字。字体文件是否存在、字符能否栅格化仍取决于系统。
 
 ## 剪贴板的两个方向
 

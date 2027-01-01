@@ -46,6 +46,11 @@ inline void drawRichText(Rendering::BodyEdit *view, const QRect &dirty, const Re
   for (const auto &extra : view->extraSelections())
     context.selections.append({extra.cursor, extra.format});
   auto *layout = view->document()->documentLayout();
+  // Supplement only unpainted leading. No repeated layout or glyph pass.
+  for (const auto &strip:frame.highlights) {
+    const auto fill=strip.raster(painter.deviceTransform());
+    if (context.clip.intersects(fill)) painter.fillRect(fill,strip.brush);
+  }
   // The layout owns list markers and horizontal rules at every scale.
   // An overlay using the source block's geometry can disagree with the
   // projected layout and leave a second stroke after zooming.
@@ -90,10 +95,9 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF origin,
     return;
   const int from = part.text.empty() ? block.length()-1 : part.text.first - block.position();
   const int to = part.separator ? block.length() : part.text.end - block.position();
-  const auto *layout = block.layout();
-  if (!layout->lineCount())
-    return;
   const auto *window = dynamic_cast<const Rendering::ViewportLayout *>(block.document()->documentLayout());
+  const auto *layout=window ? window->paintLines(block.blockNumber()) : block.layout();
+  if (!layout || !layout->lineCount() || onlyLine>=layout->lineCount()) return;
   const int step = window ? window->step(block.blockNumber()) : LayoutMeta::bodyStep(block);
   const auto grid = window ? window->readingRows(block.blockNumber()) : Ruby::rows(block.blockFormat());
   const int stop = onlyLine < 0 ? layout->lineCount() : onlyLine + 1;
@@ -108,9 +112,10 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF origin,
     const auto end = origin.x() + line.cursorToX(right);
     const auto space = newline ? qMax(1., line.height() / 4) : 0.;
     const auto row = grid.value(i, {i * step, step});
-    const auto y = origin.y() + (step ? row.top : line.y());
-    area += Rendering::LineBox::pixels({qMin(x, end), y, qAbs(end-x) + space,
-                                       step ? row.height : line.height()});
+    const auto natural=line.naturalTextRect();
+    const auto top=step ? qMin(qreal(row.top),natural.top()) : natural.top();
+    const auto bottom=step ? qMax(qreal(row.top+row.height),natural.bottom()) : natural.bottom();
+    area += Rendering::LineBox::pixels({qMin(x, end),origin.y()+top,qAbs(end-x)+space,bottom-top});
   }
 }
 

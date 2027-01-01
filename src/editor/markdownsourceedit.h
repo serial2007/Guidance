@@ -338,13 +338,18 @@ protected:
     return MonoMetrics::inputFont(document()->defaultFont());
   }
   void refreshCompositionFormats(const MonoMetrics::CompositionRows &affected) override {
-    // The closed syntax window suppresses automatic rehighlighting. A
-    // cache hit from before preedit no longer certifies the native row.
-    if (!localSyntax || !highlighter()) return;
-    affected.visit(textCursor().block(),[&](const QTextBlock &b) {
-      highlighted.mark({b.blockNumber(),b.blockNumber()+1},Rendering::Dirty::Layout);
-    });
-    fitVisibleText();
+    if (!highlighter() || !affected.active()) return;
+    const auto rows=surface.visibleBlocks();
+    auto restore=[&](const QTextBlock &b) {
+      if (localSyntax)
+        highlighted.mark({b.blockNumber(),b.blockNumber()+1},Rendering::Dirty::Layout);
+      else
+        highlighter()->rehighlightBlock(b);
+    };
+    if (localSyntax) affected.visit(textCursor().block(),restore);
+    MonoMetrics::missingGrid(document(),rows.first,rows.end,restore);
+    if (localSyntax) fitVisibleText();
+    MonoMetrics::isolateGridPreedit(textCursor());
   }
   void inputMethodEvent(QInputMethodEvent *event) override {
     // Qt may report both neighbouring syntax rows for a single IME

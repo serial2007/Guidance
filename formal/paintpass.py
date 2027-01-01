@@ -31,7 +31,7 @@ def check_bands(m):
 
 
 def lower_draw(m):
-    offset,painter,canvas,dpr,antialias,move,_,caret,palette,clip,selection,layout,draw=m['drawRichText']
+    offset,painter,canvas,dpr,antialias,move,_,caret,palette,clip,selection,layout,highlights,draw=m['drawRichText']
     expect(init(offset,'offset'),'frame.offset')
     expect(init(painter,'painter'),('view.viewport',))
     expect(canvas,('alignCanvas','painter','default'))
@@ -44,6 +44,12 @@ def lower_draw(m):
     expect(clip,('operator=','context.clip',('dirty.translated','offset')))
     expect(selection['inner'][-1],('context.selections.append',('fields','extra.cursor','extra.format')))
     expect(init(layout,'layout'),((('view.document',),'documentLayout'),))
+    expect(init(highlights['inner'][1],'__range1'),'frame.highlights')
+    aligned,issue=highlights['inner'][-1]['inner']
+    expect(init(aligned,'fill'),('strip.raster',('painter.deviceTransform',)))
+    gate,fill=issue['inner']
+    expect(gate,('context.clip.intersects','fill'))
+    expect(fill,('painter.fillRect','fill','strip.brush'))
     expect(draw,('layout.draw',('&','painter'),'context'))
     guard,save,move,clip,draw,restore=m['ViewportLayout']
     checked(early(guard,None)==('!',('this.current',)),'only current layout')

@@ -21,9 +21,7 @@ struct LineBox {
   }
   static LineBox at(const QTextLayout *layout, QPointF origin, int pos, int length = 0) {
     if (!layout || !layout->lineCount()) return {};
-    const int preedit = layout->preeditAreaPosition();
-    if (preedit >= 0 && (pos > preedit || (length && pos == preedit)))
-      pos += layout->preeditAreaText().size();
+    pos=MonoMetrics::Preedit::of(layout).visible(pos,length!=0);
     const auto line = layout->lineForTextPosition(pos);
     if (!line.isValid()) return {};
     const auto x = line.cursorToX(pos);
@@ -403,10 +401,23 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
 protected:
   void resizeInlineObject(QTextInlineObject item, int pos, const QTextFormat &format) override {
     if (format.isImageFormat()) {
-      const auto display = displayFormat(pos);
-      if (display.isImageFormat()) {
-        QAbstractTextDocumentLayout::resizeInlineObject(item, pos, display);
-        return;
+      // Qt supplies a layout column, including the preedit. Locate the
+      // block before removing that gap: pos itself can be in a different
+      // paragraph or beyond the last document character during composition.
+      const int column=item.textPosition();
+      if (column>=0 && column<=pos) {
+        const int start=pos-column;
+        const auto block=document()->findBlock(start);
+        if (block.isValid() && block.position()==start) {
+          const int at=MonoMetrics::Preedit::of(block.layout()).logical(column);
+          if (at>=0 && at<block.length()-1) {
+            const auto display=displayFormat(start+at);
+            if (display.isImageFormat()) {
+              QAbstractTextDocumentLayout::resizeInlineObject(item,start+at,display);
+              return;
+            }
+          }
+        }
       }
     }
     QAbstractTextDocumentLayout::resizeInlineObject(item, pos, format);
@@ -545,6 +556,12 @@ public:
   int step(int n) const {
     const auto row = flow.row(n);
     return row.owner ? row.owner->step(n) : 0;
+  }
+  // The editing mirror may have a different ascent from the shaped
+  // leaf. Geometry consumers must use the published painter's lines.
+  const QTextLayout *paintLines(int number) const {
+    if (!current() || !installed.contains(number)) return nullptr;
+    return flow.row(number).lines;
   }
   LineBox lineBox(int number, int pos, int length) const {
     if (!current() || !installed.contains(number)) return {};

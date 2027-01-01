@@ -44,6 +44,22 @@ inline void centerInk(QTextCharFormat &display, const QTextCharFormat &face) {
   display.setForeground(Qt::transparent);
 }
 
+// QTextLayout indexes its temporary composition as well as the
+// document. Positions inside it have no document unit to sample.
+struct Preedit {
+  int at, count;
+  static Preedit of(const QTextLayout *layout) {
+    return {layout->preeditAreaPosition(),int(layout->preeditAreaText().size())};
+  }
+  int logical(int position) const {
+    if (at<0 || position<at) return position;
+    return position-at<count ? -1 : position-count;
+  }
+  int visible(int position,bool after) const {
+    return at>=0 && (position>at || (after && position==at)) ? position+count : position;
+  }
+};
+
 // Native layout offsets include the preedit, document offsets do not.
 // A document format may cover either side but never the transient units.
 template<class Append>
@@ -507,6 +523,63 @@ void formatRuns(const QString &text, const Metrics &metrics, GetFormat get, SetF
       start = end;
     }
   }
+}
+
+// A live grid run always resolves a fallback strategy. The IME can
+// clear runs outside the input block without a document edit. Check
+// the actual formatted extent, excluding temporary composition units.
+inline bool gridReady(const QTextBlock &block) {
+  if (!block.isValid() || block.length()<=1) return true;
+  const auto *layout=block.layout();
+  const auto pre=Preedit::of(layout);
+  int end=0;
+  for (const auto &span:layout->formats()) {
+    if (span.format.boolProperty(PreeditGrid) ||
+        !span.format.hasProperty(QTextFormat::FontStyleStrategy)) continue;
+    if (pre.at>=0 && end>=pre.at) end=qMax(end,pre.at+pre.count);
+    if (span.start>end) return false;
+    end=qMax(end,span.start+span.length);
+  }
+  return end>=pre.visible(block.length()-1,false);
+}
+
+// QSyntaxHighlighter expands a touching range over the entire IME
+// span. In particular a transparent delayed CJK run must not hide
+// the temporary Latin ink. The incoming offsets already include the gap.
+inline void isolateGridPreedit(const QTextCursor &cursor) {
+  const auto block=cursor.block();
+  if (!block.isValid()) return;
+  auto *layout=block.layout();
+  const auto gap=Preedit::of(layout);
+  if (gap.at<0 || gap.count<=0) return;
+  const int end=gap.at+gap.count;
+  const auto prior=layout->formats();
+  QList<QTextLayout::FormatRange> next;
+  next.reserve(prior.size()+1);
+  bool changed=false;
+  for (const auto &range:prior) {
+    const int past=range.start+range.length;
+    if (range.format.boolProperty(PreeditGrid) || past<=gap.at || end<=range.start ||
+        (gap.at<=range.start && past<=end)) {
+      next.append(range);
+      continue;
+    }
+    if (range.start<gap.at) next.append({range.start,gap.at-range.start,range.format});
+    if (end<past) next.append({end,past-end,range.format});
+    changed=true;
+  }
+  if (!changed) return;
+  layout->setFormats(next);
+  cursor.document()->markContentsDirty(block.position(),block.length());
+}
+
+// Revisit only missing display data inside the actual viewport. Rows
+// whose committed spans still cover the block are never reformatted.
+template<class Visitor>
+void missingGrid(QTextDocument *doc,int first,int past,Visitor repair) {
+  if (!doc || first<0 || first>=past) return;
+  for (auto b=doc->findBlockByNumber(first);b.isValid() && b.blockNumber()<past;b=b.next())
+    if (!gridReady(b)) repair(b);
 }
 
 // Native IME delivery can discard the layout's script formats without

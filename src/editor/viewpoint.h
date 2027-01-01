@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include "editor/viewportlayout.h"
+#include "editor/highlightbands.h"
 #include "editor/cursorhost.h"
 #include "editor/textpointer.h"
 #include "editor/inputmethod.h"
@@ -86,6 +87,7 @@ public:
       QVector<Row> rows;
       QVector<Decoration> decorations;
       QVector<CodeShade> codeShades;
+      QVector<HighlightBands::Strip> highlights;
     };
     // Only prepare() can issue a snapshot. Copies keep both the immutable
     // boxes and their identity alive, even after another frame is published.
@@ -99,6 +101,7 @@ public:
     const QVector<Row> &rows = data->rows;
     const QVector<Decoration> &decorations = data->decorations;
     const QVector<CodeShade> &codeShades = data->codeShades;
+    const QVector<HighlightBands::Strip> &highlights = data->highlights;
     QRectF clip() const { return viewport.translated(offset); }
     const Row *row(int n) const {
       const auto it = std::lower_bound(rows.cbegin(), rows.cend(), n,
@@ -1413,9 +1416,13 @@ private:
     return result;
   }
   void collectDecorations(Frame::Data &frame, const QTextBlock &block, const QRectF &box) const {
-    const auto *layout = block.layout();
-    // Keep a separate join point for each rule when several are active.
-    int underline = -1, strike = -1, overline = -1;
+    const auto *window=readLayout();
+    const auto *layout=window ? window->paintLines(block.blockNumber()) : block.layout();
+    if (!layout) return;
+    HighlightBands::collect(frame.highlights,block,layout,box,frame.viewport.translated(frame.offset));
+    const auto preedit=MonoMetrics::Preedit::of(layout);
+    QVector<TextDecoration::Segment> segments;
+    using Kind=TextDecoration::Kind;
     for (const auto &range : layout->formats()) {
       if (!range.format.hasProperty(TextDecoration::Ink)) continue;
       int from = range.start;
@@ -1425,38 +1432,28 @@ private:
       auto color = range.format.property(TextDecoration::Ink).value<QColor>();
       if (!color.isValid()) color = area().palette().text().color();
       const auto underInk = range.format.underlineColor().isValid() ? range.format.underlineColor() : color;
-      auto append = [&](int &index, const QRectF &rect, TextDecoration::Stroke stroke, QColor ink) {
-        const auto [y, weight] = stroke;
-        // Join touching runs before rasterization. Two fractional end caps
-        // painted separately leave a seam even when their coordinates meet.
-        if (index >= 0) {
-          auto &last = frame.decorations[index];
-          if (last.ink == ink && last.weight == weight && qAbs(last.line.y1()-y) < 1./64 &&
-              rect.left() <= last.line.x2() && rect.right() >= last.line.x1()) {
-            last.line.setLine(qMin(last.line.x1(), rect.left()), y, qMax(last.line.x2(), rect.right()), y);
-            return;
-          }
-        }
-        index = frame.decorations.size();
-        frame.decorations.append({QLineF(rect.left(),y,rect.right(),y), weight, ink});
-      };
       for (int i = initial.lineNumber(); i < layout->lineCount() && from < end; ++i) {
         const auto line = layout->lineAt(i);
         const int to = qMin(end, line.textStart()+line.textLength());
         if (to <= from) continue;
+        auto append = [&](Kind kind,const QRectF &rect,TextDecoration::Stroke stroke,QColor ink) {
+          if (rect.width()>0) segments.append({i,kind,rect.left(),rect.right(),stroke,ink});
+        };
         // A formula occupies a real advance but contributes no glyph run.
         // Join its exact cursor edges to the neighboring text before painting.
-        if (block.document()->characterAt(block.position()+from) == QChar::ObjectReplacementCharacter) {
+        const int logical=preedit.logical(from);
+        if (logical<0) { from=to; continue; }
+        if (block.document()->characterAt(block.position()+logical) == QChar::ObjectReplacementCharacter) {
           QTextCursor at(block);
-          at.setPosition(block.position()+from);
+          at.setPosition(block.position()+logical);
           const auto object = lineBox(at, to-from);
           at.setPosition(at.position()+1, QTextCursor::KeepAnchor);
           const auto image = displayFormat(at).toImageFormat();
           if (object.number >= 0 && FormulaMeta::isFormula(image)) {
             const auto rect = object.bounds.translated(frame.offset);
             const auto stroke = TextDecoration::formulaStroke(block, line, from, image, displayFont(),
-                                                             rect.top(), object.ascent, dpr);
-            append(underline, rect, stroke, underInk);
+                                                             rect.top(), object.ascent, dpr, preedit);
+            append(Kind::Under, rect, stroke, underInk);
           }
           from = to;
           continue;
@@ -1468,22 +1465,24 @@ private:
           const auto raw = run.rawFont();
           const auto rect = run.boundingRect().translated(box.topLeft());
           if (!raw.isValid() || rect.width() <= 0) continue;
-          const auto em = raw.pixelSize();
+          const auto em = range.format.hasProperty(TextDecoration::Em)
+              ? range.format.doubleProperty(TextDecoration::Em) : raw.pixelSize();
           if (!(em > 0) || !std::isfinite(em)) continue;
           const auto positions = run.positions();
           const qreal baseline = positions.isEmpty() ? line.y()+line.ascent() : positions.first().y();
           const auto base = box.top()+baseline;
           const auto rule = TextDecoration::stroke(base, em, dpr);
           if (range.format.hasProperty(QTextFormat::TextUnderlineStyle))
-            append(underline, rect, rule, underInk);
+            append(Kind::Under, rect, rule, underInk);
           if (range.format.hasProperty(QTextFormat::FontStrikeOut))
-            append(strike, rect, {base-em/3, rule.weight}, color);
+            append(Kind::Strike, rect, {base-em/3, rule.weight}, color);
           if (range.format.hasProperty(QTextFormat::FontOverline))
-            append(overline, rect, {base-em*.9, rule.weight}, color);
+            append(Kind::Over, rect, {base-em*.9, rule.weight}, color);
         }
         from = to;
       }
     }
+    TextDecoration::publish(segments,layout,frame.decorations);
   }
   void collectBodyRows(Frame::Data &frame) {
     const QRectF clip = frame.viewport.translated(frame.offset);

@@ -1,6 +1,7 @@
 #pragma once
 #include "storage/appcache.h"
 #include "document/formulasource.h"
+#include "document/legacyfooter.h"
 #include "editor/formatting.h"
 #include "storage/mdstore.h"
 #include <QRegularExpression>
@@ -956,19 +957,15 @@ inline bool containsFormula(const QString &source) {
 // Read old documents once at the boundary. Preserve each original
 // delimiter, TeX spelling and all non-formula text. A zero adds no markup.
 inline QString inlineStyles(QString text) {
-  if (!text.contains("<!--guidance-formulas:"))
-    return text;
-  static const QRegularExpression footer(
-      R"(\r?\n<!--guidance-formulas:(\[[^\r\n]*\])-->[ \t]*(?:\r?\n)?\z)");
-  const auto match = footer.match(text);
-  if (!match.hasMatch())
-    return text;
-  const auto data = QJsonDocument::fromJson(match.captured(1).toUtf8());
+  using Footer=SourceFormat::LegacyFooter;
+  const auto footer=Footer::locate(text,Footer::Kind::Formulas);
+  if (!footer) return text;
+  const auto data=QJsonDocument::fromJson(footer->array(text).toUtf8());
   if (!data.isArray())
     return text;
   QList<MarkdownSource> items;
   QString masked;
-  const auto body = text.left(match.capturedStart());
+  const auto body = text.left(footer->bodyEnd);
   if (!maskMarkdown(body, items, masked))
     return text;
   const auto styles = data.array();
