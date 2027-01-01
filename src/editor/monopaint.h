@@ -96,7 +96,7 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF origin,
   const int from = part.text.empty() ? block.length()-1 : part.text.first - block.position();
   const int to = part.separator ? block.length() : part.text.end - block.position();
   const auto *window = dynamic_cast<const Rendering::ViewportLayout *>(block.document()->documentLayout());
-  const auto *layout=window ? window->paintLines(block.blockNumber()) : block.layout();
+  const auto *layout=Rendering::ViewportLayout::visualLines(block);
   if (!layout || !layout->lineCount() || onlyLine>=layout->lineCount()) return;
   const int step = window ? window->step(block.blockNumber()) : LayoutMeta::bodyStep(block);
   const auto grid = window ? window->readingRows(block.blockNumber()) : Ruby::rows(block.blockFormat());
@@ -226,9 +226,11 @@ template<class Edit>
 QRect gridCaret(Edit *view, const Rendering::Viewpoint::Frame &frame) {
   const auto c=view->textCursor();
   if (view->cursorWidth()<=1 || !view->hasFocus() || c.hasSelection() ||
-      !frame.row(c.blockNumber()) || !c.block().layout()->preeditAreaText().isEmpty()) return {};
+      !frame.row(c.blockNumber())) return {};
+  const auto *lines=Rendering::ViewportLayout::visualLines(c.block());
+  if (!lines || !lines->preeditAreaText().isEmpty()) return {};
   const int pos=c.positionInBlock();
-  const auto ranges=c.block().layout()->formats();
+  const auto ranges=lines->formats();
   for (const auto &r:ranges)
     if (r.format.hasProperty(CellInk) && r.start<=pos && pos<r.start+r.length)
       return view->cursorRect();
@@ -265,7 +267,7 @@ QRegion centerVisible(Edit *view, QPainter &painter, const Rendering::viewpoint:
     const auto b = view->document()->findBlockByNumber(row.number);
     const auto origin = row.origin - frame.offset;
     if (origin.y() >= bottom + 1) continue;
-    centerBlock(painter,b.layout(),origin,ink);
+    centerBlock(painter,Rendering::ViewportLayout::visualLines(b),origin,ink);
     if (selection.hasSelection())
       addSelection(selected, b, origin, logical);
   }

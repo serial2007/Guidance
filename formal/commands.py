@@ -434,7 +434,7 @@ def extract_commands():
                                              "writeVerbatim":3,"spellVerbatim":7,"recordedSpelling":5,
                                              "finishFenceWidths":0,"prepareBlock":3,"publishBlock":1,"describePriorParagraph":1,
                                              "finishBlockStyle":3,
-                                             "pasteSourceRows":1,"prepareFenceProjection":4,
+                                             "pasteSourceRows":3,"prepareFenceProjection":4,
                                              "typeDelimiter":1,"typeBlockPrefix":1,"typeEmphasis":2,
                                              "typeTask":1,"insertRule":1,"inputRun":2,"commitMarkup":2,
                                              "buildMarkdownCursorMap":4,"wirePageDocument":1,
@@ -548,29 +548,35 @@ def fence_scope(m):
     stop = (arrow("z","raw"),"last")
     before = ("this.markdown.mid",read("a"),("-","from",read("a")))
     after = ("this.markdown.mid","to",("-",stop,"to"))
-    checked([expr(arg) for arg in init(p[8],"target")["inner"]]==["this.page","default"],
-            "capture current page without an external drop receipt")
-    expect(p[9], ("this.flushContent",False))
-    for guard in (p[10],p[25]):
-        checked(early(guard,True)==("||",("!",("target.current",)),("this.inSource",)),
-                "flush or projection cannot retarget a paste")
-    cuts = p[15]["inner"]
+    checked(early(p[0],True)==("!",("target.current",)),"use original destination")
+    expect(init(p[2],"payload"),"input")
+    expect(init(p[3],"c"),("this.page.textCursor",))
+    expect(p[11], ("this.flushContent",False))
+    current=("||",("!",("target.current",)),("this.inSource",))
+    checked(early(p[12],True)==current,"flush cannot retarget a paste")
+    expect(init(p[14],"basis"),"this.committed")
+    checked(early(p[32],True)==("||",current,("!",("basis.current",))),
+            "projection cannot authorize a later root")
+    p=p[:14]+p[15:]
+    cuts = p[18]["inner"]
     checked([(c["name"],expr(c["inner"][0])) for c in cuts] == [
         ("from",("this.sourceBoundary","first",("operator*","a"),("c.selectionStart",))),
         ("to",("this.sourceBoundary","last",("operator*","z"),("c.selectionEnd",)))],
         "two independent source cuts")
-    expect(init(p[17],"joined"),("operator+",("operator+",before,"payload"),after))
-    loop = p[19]["inner"]
+    expect(init(p[21],"joined"),("operator+",("operator+",before,"payload"),after))
+    loop = p[23]["inner"]
     expect(loop[1]["inner"][0]["inner"][-1],((("construct","QStringView","joined"),"tokenize"),"10"))
     expect(loop[-1], ("candidates.include",("read","line")))
-    expect(init(p[20],"other"), ("this.blockSummary.affectedOpener","first","candidates"))
-    expand = p[21]["inner"][1]["inner"][2]
+    expect(init(p[24],"other"), ("pasteContext",("this.blockSummary.affectedOpener","first","candidates"),
+            "fragment","first",("c.selectionStart",)))
+    expand = p[25]["inner"][1]["inner"][3]
     expect(expand, ("joined.prepend",((("construct","QStringView","this.markdown"),"sliced"),
             read("owner"),("-",read("a"),read("owner")))))
-    expect(init(p[22],"change"), ("this.prepareFenceProjection","first","last",stop,"joined"))
-    checked(early(p[27],False)==("!",("this.publishSlice","from","to","payload","default")),
+    expect(init(p[26],"change"), ("this.prepareFenceProjection","first","last",stop,"joined"))
+    checked(early(p[34],False)==("!",("this.publishSlice","from","to","payload","default")),
             "analysis bounds cannot expand source permissions")
-    expect(p[28], ("this.installFenceProjection",("operator*","change"),("fields","caret","caret"),("&","previous")))
+    expect(p[35], ("target.committing",))
+    expect(p[36], ("this.installFenceProjection",("operator*","change"),("fields","caret","caret"),("&","previous")))
     extension = m["prepareFenceProjection"][2]["inner"][-1]["inner"]
     expect(extension[5], ("operator+=","joined",((("construct","QStringView","this.markdown"),"sliced"),
            "sourceEnd",("-",arrow("edge","sourceEnd"),"sourceEnd"))))
@@ -650,9 +656,9 @@ def projection(m):
                     ("operator()","image",("cursor.position",)),"anchor")))
     checked(strip(previous)["kind"]=="CXXNullPtrLiteralExpr","dependent projection")
     draw = m["installFenceProjection"]
-    expect(init(draw[10],"selection"), ("from",("fields",("c.anchor",),("c.position",)),"default"))
+    expect(init(draw[11],"selection"), ("from",("fields",("c.anchor",),("c.position",)),"default"))
     live = ("-",("doc.characterCount",),"1")
-    expect(init(draw[11],"located"), ("selection.apply",("fields",("fields","at",("+","at","priorUnits")),
+    expect(init(draw[12],"located"), ("selection.apply",("fields",("fields","at",("+","at","priorUnits")),
            ("-",(arrow("part","characterCount"),),"1")),live,"interior"))
     output = draw[-1]["inner"][6]
     gate, apply = output["inner"]

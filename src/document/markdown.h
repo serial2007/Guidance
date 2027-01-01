@@ -15,6 +15,7 @@
 #include "document/rawcode.h"
 #include "document/fenceboundary.h"
 #include "document/listmarkers.h"
+#include "document/logicalselection.h"
 #include "document/sourceformat.h"
 #include "document/tablecss.h"
 #include "document/ruby.h"
@@ -872,6 +873,12 @@ constexpr bool fenceMarker(QStringView value) {
 }
 static_assert(fenceMarker(u"`") && fenceMarker(u"~") &&
               !fenceMarker(u"") && !fenceMarker(u"cpp") && !fenceMarker(u"    "));
+inline void codeFace(QTextCharFormat &format) {
+  // A code marker selects a face, never an authored size.
+  format.setFontFixedPitch(true);
+  format.setFontFamilies(QFontDatabase::systemFont(QFontDatabase::FixedFont).families());
+}
+
 inline QTextBlockFormat openFence(const QString &marker, const QString &language) {
   QTextBlockFormat format;
   if (!fenceMarker(marker)) return format;
@@ -909,6 +916,20 @@ inline bool sameCodeBlock(const QTextBlock &a, const QTextBlock &b) {
   const auto *table = QTextCursor(a).currentTable();
   return table == QTextCursor(b).currentTable() &&
          (!table || table->cellAt(a.position()) == table->cellAt(b.position()));
+}
+// One physical payload per public code owner. A soft break becomes
+// a real LF on export, so split it before choosing a delimiter width.
+inline QStringList takeCodeLines(QTextBlock &block) {
+  const auto first=block;
+  QStringList lines;
+  for (;;) {
+    auto text=RawCode::normalized(block.text());
+    text.replace(QChar::LineSeparator,u'\n').replace(QChar::ParagraphSeparator,u'\n');
+    lines.append(text.split(u'\n'));
+    if (!sameCodeBlock(first,block.next())) break;
+    block=block.next();
+  }
+  return lines;
 }
 inline bool sameVerbatim(const QTextBlock &a, const QTextBlock &b) {
   return sourceLine(a) ? sourceLine(b) && (a.position() < b.position() ? a : b).blockFormat().boolProperty(BlockMeta::HardBreak)
@@ -991,6 +1012,11 @@ struct LeadingList {
 // History and serialization require names and logical sizes only. Resolve
 // image pixels exclusively when preparing a detached document for output.
 std::unique_ptr<QTextDocument> snapshotDocument(const QTextDocument *source);
+// A QTextDocumentFragment may discard a leading header and retain foreign
+// list indices. Only an explicit join with existing prose borrows its
+// paragraph. Rebuild all remaining owners in the receiving document.
+QTextCursor installContents(QTextCursor cursor,const QTextDocument &source,bool mergeFirst=false);
+void copySelection(QTextCursor target,const Logical::Selection &selection);
 std::unique_ptr<QTextDocument> cloneDocument(const QTextDocument *source, bool layout = false);
 // List items and quotes use the body alignment but keep their own
 // indentation, spacing and Markdown separators.

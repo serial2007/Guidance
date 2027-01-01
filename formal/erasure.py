@@ -85,7 +85,7 @@ def program(m):
     expect(init(props,"format"),("first.blockFormat",))
     expect(apply,("operator=","input",("if",("format.hasProperty","ProseFont"),
             ("proseFont",("storedProseFont","format"),"first"),("rect",))))
-    expect(begin,("this.beginReplacement","c","default"))
+    expect(begin,("this.beginReplacement","c"))
     guard, reset = clean["inner"]
     empty = lower(expr(guard),{"release":"release",
                   ("==",((("c.block",),"length"),),"1"):"(Nat.eqb remaining 0)"})
@@ -124,12 +124,11 @@ def extract_erasure():
     else:
         from pieces import definition
     native = {k: definition("OriginRuns::"+k) for k in ("Tree::lower","leaf","splice","clip","join")}
-    baseline = methods("document/sourceedit.h","SourceEdit::Baseline",{"apply":5})["apply"]
     return program(methods("editor/writingpage.h","WritingPage", {
         "clearsOwner":1,"eraseText":1,"cut":0,"insertPlainText":1,
-        "keyPressEvent":1,"inputMethodEvent":1}))+root_program(native,baseline)
+        "keyPressEvent":1,"inputMethodEvent":1}))+root_program(native)
 
-def root_program(m, baseline):
+def root_program(m):
     # A physical row or a child page has positive extent. In a complete
     # input root its exclusive end is the cumulative extent after shifts.
     start, pinned, storage, loop, done = m["Tree::lower"]
@@ -193,14 +192,6 @@ def root_program(m, baseline):
             early(m["clip"][2],("if","prefix","t",empty))==(">=","pos",("t.end",)),"outer seams")
     returned(final,("join",("join","left","middle"),"right"))
     checked(early(m["join"][0],"b")==("!",("a.node.operator bool",)),"empty child")
-    # Baseline::apply observes unchanged view spelling before its empty
-    # output branch. In particular an already empty pane is not a grant.
-    for branch,condition,output in [(baseline[0],("operator==","output","this.exported"),"source"),
-                                    (baseline[1],("output.isEmpty",),("rect",))]:
-        if_, result = branch["inner"]
-        expect(if_,condition)
-        body, = result["inner"]
-        checked(tuple(map(expr,strip(body)["inner"]))==(output,True),"empty projection")
     return f"""Require Import Metadata.
 Definition pastAt (past pos:nat) := {relation}.
 Fixpoint extent (xs:list nat) :=
@@ -227,6 +218,4 @@ Definition clearRoot (branch:bool) xs :=
       | _,_=>None end
     else clearLeaf xs
   end.
-Definition emptyProjection (old exported:Text) :=
-  match exported with []=>old | _::_=>[] end.
 """

@@ -26,6 +26,13 @@ foreach(path IN LISTS sources)
     file(RELATIVE_PATH where "${ROOT}" "${path}")
     string(APPEND violations "static_assert(false, \"${where}: ${api} ${reason}\");\n")
   endif()
+  # Qt's fragment path merges the first header and may reassign list
+  # owners. Clipboard and external insertion must rebuild these locally.
+  if(path MATCHES "/src/editor/(writingpage|markdownsourceedit|webcode|clipboardinput|selectionmime|office|editor)\\.h$"
+     AND source MATCHES "(\\.|->|::)${ws}insertFragment([^A-Za-z0-9_]|$)")
+    file(RELATIVE_PATH where "${ROOT}" "${path}")
+    string(APPEND violations "static_assert(false, \"${where}: Qt fragment insertion can lose owner boundaries. Use Markdown::installContents.\");\n")
+  endif()
   if(path MATCHES "/src/editor/(cursorhost|viewpoint)\\.h$")
     continue()
   endif()

@@ -263,7 +263,7 @@ def check_snapshot():
     expect(row,("style.clearProperty","TableCellRowSpan"))
     expect(col,("style.clearProperty","TableCellColumnSpan"))
     expect(apply,("target.setFormat","style"))
-    expect(copy,("this.contents",("target.firstCursorPosition",),("cell.begin",),("cell.end",)))
+    expect(copy,("this.contents",("target.firstCursorPosition",),("cell.begin",),("cell.end",),"default"))
 
 
 def extract_scopes():

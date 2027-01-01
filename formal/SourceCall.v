@@ -314,21 +314,24 @@ Qed.
 Print Assumptions checked_slice.
 Print Assumptions stored_iff.
 
-Lemma marker_appears (s:Text) :
-  hasOwnerMarker s=true <-> exists l r, s=l++ownerMarker++r.
+(* Both old readers must miss. This domain includes raw marker
+   prefixes and unrelated comments anywhere in the same document. *)
+Lemma no_legacy s :
+ hasLegacyFooter s=false <->forall kind,LegacyProgram.locate kind s=None.
 Proof.
-  induction s as [|x s IH].
-  - split;[discriminate|intros [[|c cs] [r E]];discriminate].
-  - cbn [hasOwnerMarker]. destruct (sameText (firstn (length ownerMarker) (x::s))
-                       ownerMarker) as [X|D].
-    + split;[|reflexivity]. intro. exists [], (skipn (length ownerMarker) (x::s)).
-      cbn [app]. pose proof (take_drop (x::s) (length ownerMarker)) as A.
-      now rewrite X in A.
-    + split.
-      * intro S. apply IH in S as [l [r E]]. exists (x::l),r. now rewrite E.
-      * intros [[|c cs] [r E]].
-        -- exfalso. apply D. rewrite E. cbn [app]. apply keep_prefix.
-        -- injection E as _ E. apply IH. now exists cs,r.
+ unfold hasLegacyFooter,LegacyProgram.find. split.
+ - destruct (LegacyProgram.locate true s) eqn:A;[discriminate|].
+   destruct (LegacyProgram.locate false s) eqn:B;[discriminate|].
+   now intros _ [|].
+ - intro H. now rewrite !H.
+Qed.
+Theorem no_repair_source old : hasLegacyFooter old=false ->
+ forall original now,LegacyProgram.proposal original old now=None.
+Proof.
+ intro N. intros original now. unfold LegacyProgram.proposal.
+ destruct (LegacyProgram.find now) as [f|];[|reflexivity].
+ rewrite (proj1 (no_legacy old) N (LegacyProgram.maths f)).
+ now destruct (original _ _).
 Qed.
 
 Lemma remaining_zero len z :
@@ -372,7 +375,7 @@ Definition requiredSlice limit d (a:Args F_Editor_publishSlice) :=
     if sameText old target then Some (prepare old rich false)
     else if scalarInput v then
        Some (prepare target rich
-          (andb (negb (andb (Nat.eqb p 0) (Nat.eqb z (length old)))) (hasOwnerMarker old)))
+          (andb (negb (andb (Nat.eqb p 0) (Nat.eqb z (length old)))) (hasLegacyFooter old)))
     else None
   | _,_,_=>None
   end.
@@ -395,7 +398,8 @@ Proof.
       now destruct (andb (Nat.eqb p 0) (Nat.eqb z (length s))).
   - now destruct (if sameText _ _ then true else scalarInput v).
 Qed.
-Print Assumptions marker_appears.
+Print Assumptions no_legacy.
+Print Assumptions no_repair_source.
 Print Assumptions prepare_exact.
 
 (* Both version reads come from the imported Edit::commit and publish.

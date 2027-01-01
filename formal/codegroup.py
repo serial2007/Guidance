@@ -52,6 +52,8 @@ def lower(m):
     expect(blocks[1]["inner"][0],("code","block"))
     expect(blocks[1]["inner"][1]["inner"][0],("operator+=","field",("takeCellCode","block","last")))
     checked(blocks[1]["inner"][1]["inner"][1]["kind"]=="ContinueStmt","one spelling")
+    expect(blocks[3],("append","field","block",("render","block",("alignment.at","col")),True))
+    expect(cells[7],("finish","field","first"))
     read=unique(x for x in m["read"] if any(n.get("name")=="applyFenceCss" or
          n.get("referencedDecl",{}).get("name")=="applyFenceCss" for n in walk(x)))
     b=read["inner"][1]["inner"][-1]["inner"][-1]["inner"]

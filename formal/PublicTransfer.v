@@ -4,12 +4,18 @@
 From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations NativeEdit ScopeBoundaries SourceLex
  PublicProgram PublicClipboard PublicBlocks.
-Require Paths Clipboard BlockSlice Kernel.
+Require Paths Clipboard BlockSlice Kernel PublicSelection.
 
 Record Selection:=selection {
- rectangular:bool; slices:list Slice; blocks:list Block;
- fragment:list Piece; files:list Block
+ rectangular:bool; blocks:list Block; filename:Text->Text
 }.
+Definition slices s:=PublicSelection.exposedRows (rectangular s) (blocks s).
+Definition fragment s:=flat_map PublicSelection.visiblePiece (slices s).
+Definition files s:=map (PublicSelection.renamed (filename s)) (blocks s).
+Theorem shared_occurrences s:
+ PublicSelection.exposedRows (rectangular s) (files s)=slices s /\
+ flat_map PublicSelection.visiblePiece (PublicSelection.exposedRows (rectangular s) (files s))=fragment s.
+Proof. unfold files,fragment,slices. rewrite PublicSelection.same_selection. now split. Qed.
 Record Request:=request {
  generatedPage:bool; rich:bool; singleImage:bool; singleFormula:bool;
  imageOnly:bool; attachText:bool

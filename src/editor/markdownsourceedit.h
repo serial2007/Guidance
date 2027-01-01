@@ -182,7 +182,9 @@ public:
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     setCenterOnScroll(true);
   }
-  std::function<QString(const QMimeData *)> clipboardMarkdown;
+  using PasteTarget=ClipboardInput::Target<MarkdownSourceEdit>;
+  std::function<QString(const PasteTarget &,const QMimeData *)> clipboardMarkdown;
+  std::function<bool(const QTextBlock &,int,int)> codeSpanAt;
   QString imageAt(const QPoint &pos) {
     const auto link = linkAt(pos);
     return link.image ? link.href : QString();
@@ -531,19 +533,31 @@ protected:
         [&](int a,int b) { if (inputHistory) inputHistory->setUndoSelection(a,b); });
   }
 private:
+  bool literalTarget(const QTextCursor &c) {
+    const int a=c.selectionStart(),z=c.selectionEnd();
+    const auto first=document()->findBlock(a),last=document()->findBlock(z);
+    if (first==last) return codeBlock(first) ||
+        (codeSpanAt && codeSpanAt(first,a-first.position(),z-first.position()));
+    const auto fence=surface.sourceFence(first);
+    return fence && fence->contains(first.blockNumber()) && fence->contains(last.blockNumber()) &&
+           !fence->closer(last.blockNumber());
+  }
   void insertSource(const QMimeData *mime, bool preferMarkdown, ClipboardInput::Delivery *drop=nullptr) {
     const ClipboardInput::Target target(this,drop);
     QMimeData prepared;
     if (!BatchProgress::preparePaste(this, mime, prepared, target)) return;
-    const auto plain = prepared.text();
-    const auto markdown = ClipboardInput::markdown(&prepared);
-    const bool literal = codeBlock(textCursor().block());
+    auto plain=prepared.text();
+    const auto supplied=ClipboardInput::markdown(&prepared);
+    const bool literal=literalTarget(textCursor());
+    if ((literal || !preferMarkdown) && plain.isEmpty() && supplied.isEmpty() && prepared.hasHtml())
+      plain=WritingPage::clipboardText(prepared.html()).remove(QChar::ObjectReplacementCharacter);
+    const auto markdown=literal || !preferMarkdown ? supplied : Markdown::WebCode::formatted(&prepared,supplied);
     if (!target.current()) return;
     QString text;
     if (clipboardMarkdown && ClipboardKernel::importContent(preferMarkdown, literal,
         !plain.isEmpty(), !markdown.isEmpty(), prepared.hasFormat("application/x-guidance-rich"))) {
       const auto convert = clipboardMarkdown;
-      text = convert(&prepared);
+      text = convert(target,&prepared);
     }
     if (text.isEmpty())
       text = ClipboardKernel::preferSource(preferMarkdown, literal, !plain.isEmpty(), !markdown.isEmpty())

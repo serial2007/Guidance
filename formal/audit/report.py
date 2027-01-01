@@ -13,7 +13,7 @@ import shutil
 import subprocess
 
 HERE = Path(__file__).resolve().parent
-ROOT = "SemanticProjection.at_every_action"
+ROOT = "OwnerView.from_open"
 
 
 def extract(out, modules):
@@ -54,7 +54,11 @@ def load_terms(out, modules):
     with (out / "constants.tsv").open() as rows:
         for row in rows:
             key, prop, status, ty, body, spec, premises, conclusion, params = row.rstrip("\n").split("\t")
+            if key in constants or status not in ("body", "inductive", "constructor"):
+                raise ValueError(("duplicate or unaccounted declaration", key, status))
             constants[key] = {"type":names(ty), "body":names(body), "status":status}
+            if status != "body":
+                constants[key]["signature"] = clean(spec)
             if key in proofs:
                 if prop != "true" or status != "body":
                     raise ValueError("unreadable proof "+key)
@@ -64,7 +68,112 @@ def load_terms(out, modules):
     missing = proofs.keys() - constants.keys()
     if missing:
         raise ValueError(sorted(missing))
+    read_contracts(out, proofs, constants)
     return proofs, constants
+
+
+def read_contracts(out, proofs, constants):
+    """Index binder and actual-argument occurrences, not inferred obligations."""
+    def parts(text):
+        return text.split(",") if text else []
+
+    outer = {}
+    with (out/"binders.tsv").open() as f:
+        for line in f:
+            name, side, area, path, kind, mode, var, domain, refs = line.rstrip("\n").split("\t")
+            slot = dict(side=side, area=area, path=path, kind=kind, mode=mode, name=var,
+                        domain=re.sub(" +", " ", domain).strip(), refs=parts(refs))
+            constants[name].setdefault("binders", []).append(slot)
+            if area == "outer":
+                outer[name, int(path[1:])] = slot
+    with (out/"applications.tsv").open() as f:
+        for line in f:
+            owner, path, target, size, pos, kind, form, term, free, refs = line.rstrip("\n").split("\t")
+            slot = outer[target, int(pos)]
+            if slot["kind"] != kind or (int(pos) > int(size)) != (form == "pending"):
+                raise ValueError(("inconsistent argument", owner, target, pos))
+            use = dict(path=path, target=target, arity=int(size), position=int(pos), kind=kind,
+                       mode=slot["mode"], form=form, term=re.sub(" +", " ", term).strip(),
+                       free=parts(free), refs=parts(refs))
+            constants[owner].setdefault("arguments", []).append(use)
+    # Do not silently drop aliases, constructor fields, predicate bodies
+    # or terms that lack a vernacular theorem name from the machine output.
+    for key, proof in proofs.items():
+        slots = constants[key].get("binders", [])
+        if [s["domain"] for s in slots if s["kind"] == "premise" and
+                s["area"] == "outer"] != proof["premises"]:
+            raise ValueError(("inconsistent theorem telescope", key))
+        proof["nested"] = [s for s in slots if s["area"] != "outer" and
+                           s["kind"] in ("premise", "function", "proposition")]
+        proof["implicit"] = [s for s in slots if s["mode"] in ("mixed", "implicit")]
+        proof["arguments"] = constants[key].get("arguments", [])
+
+
+def interfaces(out, constants):
+    """Trace functions and predicates through records without creating
+    spurious proof-use edges from a type to all of its constructors."""
+    index = {}
+    children = {}
+    with (out/"contracts.tsv").open() as terms:
+        for line in terms:
+            key, kind, parent, body = line.rstrip("\n").split("\t")
+            if key in index or key not in constants:
+                raise ValueError(("unbound interface", key))
+            entry = constants[key]
+            if kind == "constructor":
+                if constants[parent]["status"] != "inductive" or entry["status"] != kind:
+                    raise ValueError(("invalid constructor parent", key, parent))
+                entry["parent"] = parent
+                # Enumerations with nullary constructors carry no inputs.
+                if not entry.get("binders"):
+                    continue
+                children.setdefault(parent, []).append(key)
+            index[key] = dict(kind=kind, parent=parent, expression=re.sub(" +", " ", body).strip())
+    for parent, names in children.items():
+        constants[parent]["fieldsOf"] = sorted(names)
+    return index
+
+
+def contract_paths(constants, contracts, proofs):
+    # Only the declared input types and the contract terms can introduce
+    # fields here. Following arbitrary code dependencies would confuse a
+    # caller's own assumptions with assumptions used by an implementation.
+    def linked(root):
+        seen = set()
+        todo = list(constants[root]["type"])
+        while todo:
+            k = todo.pop()
+            if k in seen or k not in constants or k in proofs:
+                continue
+            seen.add(k)
+            entry = constants[k]
+            todo.extend(entry.get("fieldsOf", []))
+            if k in contracts:
+                todo.extend(entry["type"])
+                todo.extend(entry["body"])
+        return sorted(seen & contracts.keys())
+
+    for k, proof in proofs.items():
+        proof["contracts"] = linked(k)
+
+
+def contracts_csv(dest, constants):
+    with (dest/"binders.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        table = csv.writer(f)
+        table.writerow(["声明", "类别", "位置", "上下文", "路径", "参数类别", "隐式设置",
+                        "名称", "参数类型", "引用"])
+        for key, entry in sorted(constants.items()):
+            for s in entry.get("binders", []):
+                table.writerow([key, entry["status"], s["side"], s["area"], s["path"], s["kind"],
+                                s["mode"], s["name"], s["domain"], "\n".join(s["refs"])])
+    with (dest/"applications.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        table = csv.writer(f)
+        table.writerow(["使用者", "证明项路径", "使用的声明", "实参数量", "位置", "参数类别", "隐式设置",
+                        "证据形式", "实际传入项", "局部绑定", "引用"])
+        for key, entry in sorted(constants.items()):
+            for a in entry.get("arguments", []):
+                table.writerow([key, a["path"], a["target"], a["arity"], a["position"], a["kind"],
+                                a["mode"], a["form"], a["term"], "\n".join(a["free"]), "\n".join(a["refs"])])
 
 
 def connect(proofs, constants):
@@ -104,9 +213,18 @@ def connect(proofs, constants):
 def publish(out, modules, dest):
     proofs, constants = load_terms(out, modules)
     reach = connect(proofs, constants)
-    package = {"root":ROOT, "proofs":proofs, "modules":sorted(modules),
+    contracts = interfaces(out, constants)
+    contract_paths(constants, contracts, proofs)
+    package = {"contracts":contracts, "root":ROOT, "proofs":proofs, "modules":sorted(modules),
                "constants":constants, "reachable":len(reach)}
     dest.mkdir(parents=True,exist_ok=True)
+    contracts_csv(dest, constants)
+    with (dest/"interfaces.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        table = csv.writer(f)
+        table.writerow(["声明", "类别", "所属类型", "定义或构造器类型"])
+        for key, item in sorted(contracts.items()):
+            table.writerow([key, item["kind"], item["parent"], item["expression"]])
+    shutil.copyfile(out/"kernel-context.txt", dest/"kernel-context.txt")
     (dest/"proofs.json").write_text(json.dumps(package,ensure_ascii=False,sort_keys=True))
     # Each cited proof precedes its users. The raw JSON also keeps the
     # distinction between references from types and proof bodies.
@@ -124,7 +242,7 @@ def publish(out, modules, dest):
     data = json.dumps(package,ensure_ascii=False,sort_keys=True).replace("<",r"\u003c")
     page = (HERE/"report.html").read_text().replace("/*PROOF_DATA*/", data)
     (dest/"proofs.html").write_text(page)
-    print(f"Indexed {len(proofs)} named proofs over {len(constants)} project constants, "
+    print(f"Indexed {len(proofs)} named proofs over {len(constants)} project declarations, "
           f"{len(reach)} in the selected closure including its root.")
 
 

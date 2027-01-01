@@ -11,7 +11,7 @@ else:
 
 def extract_semantics():
     m=methods('editor/paragraphcommand.h','Logical::ParagraphCommand',dict(bind=3,current=2,separate=2,spelling=1))
-    m.update(methods('editor/editor.h','Editor',dict(writeSibling=2,writeParagraph=2,publishSlice=4,prepareParagraph=1,finishParagraph=1,list=2,task=0,typeBlockPrefix=1,typeTask=1,heading=1,blockStyle=2,sameInlineContent=2,sameBlockRole=2,sameParagraphRole=2,planCell=4,verifyDraftLine=7,emphasisPatch=3)))
+    m.update(methods('editor/editor.h','Editor',dict(writeSibling=2,writeParagraph=2,publishSlice=4,prepareParagraph=1,finishParagraph=1,list=2,task=0,typeBlockPrefix=1,typeTask=1,heading=1,blockStyle=2,sameInlineContent=2,sameBlockRole=2,sameParagraphRole=2,continuesList=1,planCell=4,verifyDraftLine=7,emphasisPatch=3)))
     m.update(methods("document/markdownblocks.h","Markdown::BlockWriter",dict(orderedToken=2,listPrefix=3,prefix=2,append=2)))
     return lower(m)
 
@@ -128,10 +128,15 @@ def sides(expr_):
 
 
 def roles(m):
+    prev,joined=m["continuesList"]
+    expect(init(prev,"previous"),("b.previous",))
+    returned(joined,("&&",("&&",("b.textList",),("previous.isValid",)),
+                     ("==",("b.textList",),("previous.textList",))))
     r=m["sameParagraphRole"]
     fields=sides(early(r[1],False))
     def keys(a,b):
         return [(fun,a) for fun in ("sourceLine","code","horizontalRule")]+[
+            ("sameCodeBlock",a,(a+".previous",)),("continuesList",a),
             ("construct","bool",(a+".textList",)),(b+".headingLevel",),(b+".marker",),
             (b+".boolProperty","HardBreak"),(b+".intProperty","BlockQuoteLevel"),
             (b+".stringProperty","BlockCodeLanguage"),("paragraphStyle",a,"default")]
@@ -151,9 +156,29 @@ def roles(m):
         ends=("&&",ends,("==",("x."+prop,),("y."+prop,)))
     returned(r[4],ends)
     run=m["sameInlineContent"]
-    checked(early(run[0],False)==("!=",("b.length",),("other.length",)),"same unit count")
-    checked(early(run[1],False)==("&&",("code","b"),("operator!=",("fenceCss","b"),("fenceCss","other"))),"code properties")
-    loop=run[3]["inner"][1]["inner"]
+    count,size,code,offsets,positions,cursors,iters,walk_,done=run
+    expect(init(count,"count"),("b.length",))
+    checked(early(size,False)==("||",("<=","count","0"),("!=","count",("other.length",))),"same unit count")
+    checked(early(code,False)==("&&",("code","b"),("operator!=",("fenceCss","b"),("fenceCss","other"))),"code properties")
+    def declared(statement):
+        return [(v["name"],expr(v["inner"][-1])) for v in statement["inner"]]
+    checked(declared(offsets)==[("base",("b.position",)),("peer",("other.position",))] and
+            early(positions,False)==("||",("<","base","0"),("<","peer","0")),"document positions")
+    checked(declared(cursors)==[("left","0"),("right","0")] and
+            declared(iters)==[("it",("b.begin",)),("jt",("other.begin",))],"start both streams")
+    cond,block=walk_["inner"]
+    expect(cond,("&&",("!",("it.atEnd",)),("!",("jt.atEnd",))))
+    fragments,valid,units,bounds,formats,*rest=block["inner"]
+    checked(declared(fragments)==[("a",("it.fragment",)),("d",("jt.fragment",))] and
+            early(valid,False)==("||",("!",("a.isValid",)),("!",("d.isValid",))),"valid fragments")
+    checked(declared(units)==[("x",("a.position",)),("y",("d.position",)),("n",("a.length",)),
+            ("m",("d.length",))],"exact starts and widths")
+    checked(sides(early(bounds,False))==[("<","x","base"),("<","y","peer"),("<=","n","0"),
+            ("<=","m","0"),("!",("fragment","left",("-","x","base"),"n",("-","count","1"))),
+            ("!",("fragment","right",("-","y","peer"),"m",("-","count","1")))],
+            "both next intervals fit before either addition")
+    checked(declared(formats)==[("f",("a.charFormat",)),("g",("d.charFormat",))],"same live formats")
+    loop=[fragments,formats,*rest]
     checked(early(loop[2],False)==("!=",("isFormula","f"),("isFormula","g")),"TeX type")
     checked(early(loop[3],False)==("&&",("&&",("!","this.page.pureMarkdown"),("!",("code","b"))),
             ("operator!=",("inlineCss","f","default"),("inlineCss","g","default"))),"authored CSS")
@@ -183,12 +208,13 @@ def roles(m):
             sides(other[6][2])==[("!=",(">=",("f.fontWeight",),"Bold"),(">=",("g.fontWeight",),"Bold")),
             *map(diff,("fontItalic","fontStrikeOut","fontUnderline","fontFixedPitch","foreground",
                        "background","verticalAlignment","fontOverline"))],"all authored text styles")
-    a=("+",("-",("a.position",),("b.position",)),("a.length",))
-    b=("+",("-",("d.position",),("other.position",)),("d.length",))
-    for node,l,h,it in [(loop[6],a,b,"it"),(loop[7],b,a,"jt")]:
+    ends,advance,next_=loop[6:]
+    checked(declared(ends)==[("stop",("+","left","n")),("end",("+","right","m"))],"guarded ends")
+    for node,l,h,it,at in [(advance,"stop","end","it","left"),(next_,"end","stop","jt","right")]:
         expect(node["inner"][0],("<=",l,h))
-        expect(node["inner"][1],("operator++",it))
-    returned(run[4],("&&",("it.atEnd",),("jt.atEnd",)))
+        checked(list(map(expr,node["inner"][1]["inner"]))==[("=",at,l),("operator++",it)],"advance covered side")
+    returned(done,("&&",("&&",("&&",("it.atEnd",),("jt.atEnd",)),("==","left",("-","count","1"))),
+                  ("==","right",("-","count","1"))))
     expect(m["emphasisPatch"][1]["inner"][0],("||",("!",("bodyLine","live")),("!",("literalParagraph","live","original"))))
     def calls(name,fn):
         return [expr(n) for op in m[name] for n in walk(op) if n.get("kind") in ("CXXMemberCallExpr","CallExpr")
@@ -284,7 +310,7 @@ Definition item depth indentation prefix suffix n task heading content :=
 # formatting is checked once per overlap, not by Qt fragment count.
 program+="""
 Record Structure := structure {
- literal:bool; code:bool; rule:bool; heading:nat; task:nat; hard:bool;
+ literal:bool; code:bool; rule:bool; priorCode:bool; priorList:bool; heading:nat; task:nat; hard:bool;
  quote:nat; indentation:nat; language:Text; paragraph:Text;
  cell:option (nat*nat*nat*nat); listing:option (nat*Text)
 }.
@@ -293,13 +319,27 @@ Definition listKey (m:option (nat*Text)) :Text:=
  match m with None=>[0]|Some (f,p)=>1::f::p end.
 Definition cellKey (m:option (nat*nat*nat*nat)):Text:=
  match m with None=>[0]|Some (r,c,h,w)=>1::r::c::h::[w] end.
-Definition tag s:=bit (literal s)::bit (code s)::bit (rule s)::heading s::task s::bit (hard s)::
+Definition tag s:=bit (literal s)::bit (code s)::bit (rule s)::bit (priorCode s)::bit (priorList s)::heading s::task s::bit (hard s)::
  quote s::indentation s::length (language s)::(language s++length (paragraph s)::
  (paragraph s++cellKey (cell s)++listKey (listing s))).
 Definition sameList l r:=match l,r with
  | None,None=>true |Some (a,p),Some (b,q)=>SemanticKernel.list (Nat.eqb a b) (equal p q)
  | _,_=>false end.
-Record Run:=run { endAt:nat; face:Text }.
+Record Run:=run { beginsAt:nat; endAt:nat; face:Text }.
+Definition fits size cursor r:=
+ SemanticKernel.fragment cursor (beginsAt r) (endAt r-beginsAt r) size.
+Fixpoint compareCovered fuel size i j (left right:list Run):=
+ match left,right with
+ | [],[]=>andb (Nat.eqb i size) (Nat.eqb j size)
+ | a::xs,b::ys=>match fuel with
+   | 0=>false
+   | S n=>if andb (andb (fits size i a) (fits size j b)) (equal (face a) (face b)) then
+       let l:=Nat.leb (endAt a) (endAt b) in let r:=Nat.leb (endAt b) (endAt a) in
+       compareCovered n size (if l then endAt a else i) (if r then endAt b else j)
+                             (if l then xs else left) (if r then ys else right)
+      else false end
+ | _,_=>false end.
+
 Fixpoint compareRuns fuel (left right:list Run):=
  match left,right with
  | [],[]=>true
@@ -314,7 +354,7 @@ Fixpoint styleAt p rs:=match rs with
  | []=>None|r::t=>if Nat.ltb p (endAt r) then Some (face r) else styleAt p t end.
 Definition equivalent a b r s left right :=
  agrees (equal a b) (equal (tag r) (tag s))
-        (compareRuns (length left+length right) left right).
+        (compareCovered (length left+length right) (length a) 0 0 left right).
 """
 
 # Keep the reparsed slice separate from the pre-command Qt observation.

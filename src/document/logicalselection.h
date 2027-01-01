@@ -48,6 +48,8 @@ public:
            points.valid(doc->characterCount()-1) && (!cells.rows.end || !cells.table.isNull());
   }
   Endpoints endpoints() const { return points; }
+  Span selectedRows() const { return cells.rows; }
+  Span selectedColumns() const { return cells.columns; }
   bool rectangular() const { return cells.rows.end>0; }
   // A cell owns its paragraphs and its objects, never its enclosing
   // frame markers. Empty cells issue no edit; a merged cell issues once.

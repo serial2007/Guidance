@@ -61,6 +61,7 @@ public:
   static void clear(QTextBlock block);
 };
 QStringList languages();
+QString languageKey(QStringView name);
 bool supportsFence(QStringView opener);
 // One color per UTF-16 unit, or an empty vector for the native fallback.
 QVector<QColor> colors(const QString &language, const QString &code);

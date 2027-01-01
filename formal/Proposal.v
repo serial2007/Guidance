@@ -61,7 +61,7 @@ Print Assumptions staged_exact.
 Theorem extract_partition old new allow ds : forall x y accumulated result,
   stageRanges old new allow ds x y accumulated=Some result ->
   exists p, before p=skipn x old /\ after p=skipn y new /\
-            legal old x p /\ scoped allow x p.
+            legal old x p /\ scoped allow x p /\ instructions x y p=ds.
 Proof.
   induction ds as [|[[[[a b] n] k]|] rest IH];intros x y accumulated result;[| |discriminate].
   - cbn [stageRanges]. destruct (sameText _ _) as [T|T];[|discriminate].
@@ -70,7 +70,7 @@ Proof.
     destruct (sameText _ _) as [P|P];[|discriminate].
     destruct (allow a n) eqn:A;[|discriminate]. unfold nativeReplace.
     destruct (permits _ _ _ _), (seam old a) eqn:L,(seam old (a+n)) eqn:R;try discriminate.
-    intro H. destruct (IH _ _ _ _ H) as [p [X [Y [Z Q]]]].
+    intro H. destruct (IH _ _ _ _ H) as [p [X [Y [Z [Q M]]]]].
     unfold acceptsDelta in D. apply andb_iff in D. destruct D as [D E].
     apply andb_iff in D,E. destruct D as [U V]. destruct E as [W _].
     apply andb_iff in W. destruct W as [I J].
@@ -81,7 +81,11 @@ Proof.
     assert (F:Nat.leb (x+(a-x)) (length old)=true)
       by (rewrite C;exact (leb_chain _ _ _ (le_plus _ _) I)).
     exists (Change (selected old x (a-x)) (selected old a n) (selected new b k) p).
-    cbn [before after legal scoped]. rewrite X,Y,(S _ _ _ F),(S _ _ _ I),C.
+    assert (Sz:length (selected old x (a-x))=b-y).
+    { rewrite P. apply S. rewrite B. exact (leb_chain _ _ _ (le_plus _ _) J). }
+    cbn [before after legal scoped instructions].
+    rewrite X,Y,(S _ _ _ F),(S _ _ _ I),(S _ _ _ J),C.
+    rewrite (S _ _ _ F) in Sz. replace (y+(a-x)) with b by congruence. rewrite M.
     split.
     + rewrite <- concat_skipn. pose proof (concat_skipn old x (a-x)) as G. now rewrite C in G.
     + rewrite P,<-concat_skipn. pose proof (concat_skipn new y (b-y)) as G.
@@ -93,6 +97,7 @@ Theorem one_authority old new allow ds result :
 Proof.
   intro H. split.
   - exact (@staged_exact old new allow ds 0 0 result H).
-  - exact (@extract_partition old new allow ds 0 0 [] result H).
+  - destruct (@extract_partition old new allow ds 0 0 [] result H) as [p [P [Q [L [A _]]]]].
+    exists p. auto.
 Qed.
 Print Assumptions one_authority.

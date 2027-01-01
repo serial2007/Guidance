@@ -6,6 +6,7 @@
 #include "document/readonlysource.h"
 #include "document/editversion.h"
 #include "document/editkernel.h"
+#include "document/legacyfooter.h"
 #include "document/inputmethod.h"
 #include "document/sourceformat.h"
 #include "document/textdiff.h"
@@ -583,6 +584,18 @@ class Document final {
   struct Lifetime { quint64 revision = 0; };
   std::shared_ptr<Lifetime> lifetime = std::make_shared<Lifetime>();
 public:
+  // Authorizing a command and parsing its local view may be separated
+  // by callbacks. This observation grants no write or restore access.
+  class Observation final {
+    const std::weak_ptr<const Lifetime> owner;
+    const quint64 revision;
+  public:
+    explicit Observation(const Document &doc):owner(doc.lifetime),revision(doc.lifetime->revision) {}
+    bool current() const {
+      const auto live=owner.lock();
+      return live && EditKernel::publishable(true,true,revision,live->revision);
+    }
+  };
   Document() = default;
   Document(const Document &) = delete;
   Document &operator=(const Document &) = delete;
@@ -698,6 +711,33 @@ private:
     if (rebase || right < 0) right = last >= 0 ? last+1 : left+1;
     return {left+1, right};
   }
+  // Bind both sides before exposing any interval to a serializer.
+  // A hidden edit stays at its original raw position. Its left edge
+  // bounds every preceding unbound input, even when a missing visible
+  // neighbour mapped several gaps beyond it. Clipping only the last
+  // endpoint could leave that gap starting after the annotation.
+  static void bindRecovery(QStringView source, QList<Input> &inputs) {
+    qsizetype ceiling = source.size();
+    for (auto it = inputs.rbegin(); it != inputs.rend(); ++it) {
+      if (it->annotation) {
+        ceiling = it->grant.first;
+      } else {
+        it->grant.first = qBound(qsizetype(0), it->grant.first, ceiling);
+        it->grant.last = qBound(qsizetype(0), it->grant.last, ceiling);
+      }
+    }
+    qsizetype floor = 0;
+    for (auto &input : inputs) {
+      auto &g = input.grant;
+      if (!input.annotation) {
+        g.first = qMax(floor, g.first);
+        while (!RangeBuilder<>::boundary(source, g.first)) ++g.first;
+        g.last = qMax(g.first, g.last);
+        while (!RangeBuilder<>::boundary(source, g.last)) --g.last;
+      }
+      floor = g.last;
+    }
+  }
   // Only the editor can issue grants. No exported text enters this method.
   Edit(Document &document, const SourceFormat::Origins &origins, int currentLength,
        const SourceFormat::CursorMap *map, QList<Input> *recovery = nullptr)
@@ -766,12 +806,7 @@ private:
                       !recover(-1, 7, -1, 5, true, false).permits(0, 7) &&
                       !recover(3, -1, 5, -1, false, false).permits(4, 1));
         const auto bounds = recover(left, right, first, last, x && left < 0, rebase);
-        const int floor = recovery->isEmpty() ? 0 : int(recovery->constLast().grant.last);
-        int start = qBound(floor, int(bounds.first), int(source.size()));
-        while (!RangeBuilder<>::boundary(source, start)) ++start;
-        int stop = qBound(start, int(bounds.last), int(source.size()));
-        while (!RangeBuilder<>::boundary(source, stop)) --stop;
-        recovery->append({{x, end-x, y, newEnd-y}, first, last, {start, stop}, {}});
+        recovery->append({{x, end-x, y, newEnd-y}, first, last, bounds, {}});
         return;
       }
       // A leading/trailing frame has no visible character for locate().
@@ -805,10 +840,6 @@ private:
       // carries its exact source grant even if another gap needs analysis.
       if (recovery && map) {
         if (const auto note = it.annotation(); note && note->last <= source.size()) {
-          if (!recovery->isEmpty()) {
-            auto &previous = recovery->last().grant;
-            previous.last = qBound(previous.first, qsizetype(note->first), previous.last);
-          }
           recovery->append({{run.original, 0, run.start, 0}, -1, -1, {note->first, note->last}, note});
         }
       }
@@ -816,6 +847,7 @@ private:
       y = run.start + run.length;
     }
     authorize(before.size(), currentLength);
+    if (recovery) bindRecovery(source, *recovery);
     // An empty document still owns one insertion point. A block command
     // (e.g. creating a fence) can change structure without adding a glyph.
     // This grants no original character and never applies to hidden text.
@@ -967,7 +999,9 @@ private:
     // negative for every possible footer anchor. No old owner survives.
     if (result && applied.size() == 1 && Ownership::coversOutput(applied.first(), result->size()))
       return result;
-    if (result && !applied.isEmpty() && read().contains("<!--guidance-"))
+    // Only a recognized old footer can own positional records. Literal
+    // comment prefixes in ordinary content cannot issue a repair.
+    if (result && !applied.isEmpty() && SourceFormat::LegacyFooter::find(read()))
       return reconcileOwners(std::move(*result));
     return result;
   }

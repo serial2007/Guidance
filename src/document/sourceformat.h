@@ -260,7 +260,7 @@ public:
   // Hidden syntax has a source interval but consumes no body text. Attach
   // its spelling to a surviving unit in this same root, not to a parallel
   // edit log. A subsequent deletion of that unit retires the attachment.
-  [[nodiscard]] bool annotate(int position, int original, Writeback writing);
+  [[nodiscard]] bool annotate(QStringView source, int position, int original, Writeback writing);
   std::shared_ptr<const Writeback> annotationAt(int pos) const;
   Run containing(int pos) const;
   bool intact(int length) const;
@@ -475,6 +475,11 @@ inline constexpr bool horizontalPadding(QChar c) {
 inline void trimCellPadding(QStringView line, int &left, int &right) {
   while (left < right && horizontalPadding(line.at(left))) ++left;
   while (right > left && horizontalPadding(line.at(right-1))) --right;
+}
+inline QString cellValue(QStringView line, QPair<int,int> range) {
+  auto [left,right] = range;
+  trimCellPadding(line,left,right);
+  return line.sliced(left,right-left).toString();
 }
 inline bool trailingEmptyCell(QStringView line) {
   const auto text = tablePayload(line).trimmed();

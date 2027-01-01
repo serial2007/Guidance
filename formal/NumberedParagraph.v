@@ -45,7 +45,7 @@ Proof.
  unfold ordinal,item,marker. rewrite K,P. repeat split;try assumption.
  cbn [option_map]. now rewrite <-!app_assoc.
 Qed.
-Definition numbered m:=structure false false false 0 0 false 0 0 [] [] None m.
+Definition numbered m:=structure false false false false false 0 0 false 0 0 [] [] None m.
 Definition plain:=numbered None.
 Definition decimalRole number:=numbered (Some (1,number)).
 Lemma not_plain t:plain<>decimalRole t. Proof. discriminate. Qed.

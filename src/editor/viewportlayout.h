@@ -22,7 +22,7 @@ struct LineBox {
   static LineBox at(const QTextLayout *layout, QPointF origin, int pos, int length = 0) {
     if (!layout || !layout->lineCount()) return {};
     pos=MonoMetrics::Preedit::of(layout).visible(pos,length!=0);
-    const auto line = layout->lineForTextPosition(pos);
+    const auto line = pos==0 ? layout->lineAt(0) : layout->lineForTextPosition(pos);
     if (!line.isValid()) return {};
     const auto x = line.cursorToX(pos);
     const auto end = length ? line.cursorToX(qMin(pos+length, line.textStart()+line.textLength())) : x;
@@ -562,6 +562,14 @@ public:
   const QTextLayout *paintLines(int number) const {
     if (!current() || !installed.contains(number)) return nullptr;
     return flow.row(number).lines;
+  }
+  // A borrowed pointer is valid for the current frame only. Native
+  // lines support editing. A windowed view paints the shaped leaf,
+  // even while Qt has temporarily dropped the native lines.
+  static const QTextLayout *visualLines(const QTextBlock &b) {
+    if (!b.isValid()) return nullptr;
+    const auto *window=dynamic_cast<const ViewportLayout *>(b.document()->documentLayout());
+    return window ? window->paintLines(b.blockNumber()) : b.layout();
   }
   LineBox lineBox(int number, int pos, int length) const {
     if (!current() || !installed.contains(number)) return {};

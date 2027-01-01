@@ -2,7 +2,7 @@
    table representations. Input is the logical iterator observation.
    Arbitrary whitespace widths cannot introduce entity names, ampersands,
    semicolons or the letters of a private transport marker. *)
-From Corelib Require Import Lists.ListDef.
+From Corelib Require Import Lists.ListDef Setoids.Setoid.
 Require Import EditRender Operations Rendering StringEditor NativeEdit Rank Balance
  Damage Selection Reload ScopeBoundaries PublicProgram PublicClipboard.
 Require FenceLexer.
@@ -105,18 +105,20 @@ Proof.
 Qed.
 Definition original b:=match b with
  | Prose _ body=>blockData body
- | Listing _ _ lang lines=>lang++flat_map (fun x=>x) lines
+ | Listing lang lines=>lang++flat_map (fun x=>x) lines
  | Table _ _ matrix=>flat_map rowData matrix end.
 Lemma block_render b:observe (render b)=observe (original b).
 Proof.
- destruct b as [d f|t w lang lines|p ws matrix];cbn [original render];[| |apply table_data].
+ destruct b as [d f|lang lines|p ws matrix];cbn [original render];[| |apply table_data].
  - rewrite observe_app,block_data. assert (Q:observe (repeat (62::[32]) d)=[]).
    { induction d;[reflexivity|]. cbn [repeat]. rewrite observe_app,IHd. reflexivity. }
    now rewrite Q.
- - set (f:=FenceLexer.copies w (if t then 126 else 96)).
-   assert (Q:observe f=[]) by (unfold f;apply (visible []),repeated;unfold syntax;destruct t;intuition).
-   change (observe (f++lang++[10]++joined 10 lines++[10]++f)=observe (lang++flat_map (fun x=>x) lines)).
-   rewrite !observe_app,Q,joined_raw by (unfold syntax;intuition).
+ - set (f:=outer lang lines).
+   assert (Q:observe f=[]) by (unfold f,outer;apply (visible []),repeated;unfold syntax;destruct (wave lang);intuition).
+   assert (L:observe (labelToken lang)=observe lang).
+   { unfold labelToken. destruct (andb _ _);reflexivity. }
+   change (observe (f++labelToken lang++[10]++joined 10 lines++[10]++f)=observe (lang++flat_map (fun x=>x) lines)).
+   rewrite !observe_app,Q,L,joined_raw by (unfold syntax;intuition).
    cbn [observe app]. change (authoredUnit 10) with false. cbn [app]. now rewrite append_nil.
 Qed.
 Lemma normalize new old s:authoredUnit old=false -> authoredUnit new=false ->
@@ -161,7 +163,7 @@ Qed.
 Theorem all_plain rect slices:
  observe (plainText rect slices)=observe (flat_map visibleData slices).
 Proof.
- unfold plainText. destruct rect;[rewrite chop_end|];apply all_data,slice_data.
+ unfold plainText,newline. cbv zeta. rewrite normalize by reflexivity. destruct rect;[rewrite chop_end|];apply all_data,slice_data.
 Qed.
 Theorem no_actions rich single math:labelsOnly true rich single math=true.
 Proof. reflexivity. Qed.
@@ -191,3 +193,22 @@ Print Assumptions all_blocks.
 Print Assumptions all_plain.
 Print Assumptions html_input.
 Print Assumptions html_data.
+
+
+(* No caller-supplied fence size. After expanding soft breaks, every
+   physical line is part of the actual width fold. *)
+Require FenceProgram FenceWriter FenceWidth FencedCommand Paste.
+Theorem outer_is_minimal lang rows :
+ let family:=wave lang in let lines:=map FenceProgram.rowText rows in
+ let size:=FenceWriter.measureWidth family 3 rows in
+ size=3+Paste.widthFor family 0 lines /\
+ (forall extra, ahead Rendering.boundary (EditRender.mark family extra true) lines=false <->
+                Nat.leb (size-3) extra=true).
+Proof.
+ intros family lines size.
+ assert (W:size=3+Paste.widthFor family 0 lines).
+ { unfold size,lines. rewrite FencedCommand.measured_width. apply FenceWidth.native_minimum. }
+ split;[exact W|]. rewrite W. intro n.
+ rewrite FenceWidth.least_safe_payload. now rewrite sub_plus.
+Qed.
+Print Assumptions outer_is_minimal.

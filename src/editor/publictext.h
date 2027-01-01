@@ -122,18 +122,13 @@ class PublicText final {
     return lines.join(u'\n');
   }
   static QString blockCode(QTextBlock &block) {
-    const auto first=block;
-    const auto lang=block.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage).section(u'\n',0,0);
+    auto lang=block.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage).simplified().section(u' ',0,0);
     const bool tilde=lang.contains(u'`');
+    if (tilde && lang.startsWith(u'~')) lang.prepend(u' ');
+    const auto lines=Markdown::takeCodeLines(block);
     qint64 width=3;
-    QStringList lines;
-    for (;;) {
-      const auto line=block.text();
+    for (const auto &line:lines)
       width=RawCode::FenceBoundary::read(line).enclosingWidth(tilde,width);
-      lines.append(line);
-      if (!Markdown::sameCodeBlock(first,block.next())) break;
-      block=block.next();
-    }
     const QString fence(width,tilde ? '~' : '`');
     return fence+lang+u'\n'+lines.join(u'\n')+u'\n'+fence;
   }

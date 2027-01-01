@@ -73,7 +73,7 @@ Proof.
  exact (T a z p q (extent b) G N (index_only _ _ _ _ _ _ S) L R).
 Qed.
 Theorem keep_occurrences limit capacity cap repair r ticket d v attached negative doc rev stable rich emit dest :
- Reload.soundRoot d -> SourceCallProgram.hasOwnerMarker (content d)=false ->
+ Reload.soundRoot d -> SourceCallProgram.hasLegacyFooter (content d)=false ->
  writePlan limit capacity cap repair r ticket d v attached negative doc rev stable rich emit=(true,dest) ->
  exists plan written,
  dest=Some (storeAt (bump cap ticket) (whole written rich (endingBasis d))) /\

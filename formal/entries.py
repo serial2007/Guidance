@@ -170,11 +170,15 @@ def native_entries(entries):
     return "\n".join(out)
 
 
-def generate(path):
-    cache = BUILD/"formal-scope.json"
-    stamp = BUILD/"formal-scope.stamp"
+def prepare_build():
     if not (BUILD/"build.ninja").exists():
         subprocess.run(["cmake","-S",str(ROOT),"-B",str(BUILD),"-G","Ninja"], check=True)
+
+
+def generate(path):
+    prepare_build()
+    cache = BUILD/"formal-scope.json"
+    stamp = BUILD/"formal-scope.stamp"
     if not (cache.exists() and stamp.exists() and
             stamp.read_text()==source_stamp()+" "+hashlib.sha256(cache.read_bytes()).hexdigest()):
         subprocess.run([sys.executable,"-B",str(ROOT/"formal/scope.py")],check=True)

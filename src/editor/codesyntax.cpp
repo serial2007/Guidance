@@ -237,7 +237,7 @@ bool readOpener(QStringView text, Fence &fence) {
     const auto info = text.trimmed().sliced(qAbs(token.marker)).trimmed();
     static const QRegularExpression tag(R"(^(?:\{\.)?([a-zA-Z0-9_.#+-]+)(?:[\s}].*)?$)");
     const auto match = tag.matchView(info);
-    if (match.hasMatch()) fence.language = registry().names.value(match.captured(1).toLower());
+    if (match.hasMatch()) fence.language = languageKey(match.capturedView(1));
   }
   // Carry the actual width for anonymous and unsupported wide fences.
   // They need no tokenization or lookahead.
@@ -511,6 +511,10 @@ QVector<QColor> colors(const QString &language, const QString &code) {
       result[i] = span.color;
   }
   return result;
+}
+
+QString languageKey(QStringView name) {
+  return registry().names.value(name.trimmed().toString().toLower());
 }
 
 QStringList languages() {

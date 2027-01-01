@@ -68,7 +68,10 @@ Qed.
 
 (* Source roots and immutable origin identities travel with the head.
    Siblings change ranks and widths only. *)
-Record Side:=side { versionOf:NativeRoot; originOf:nat; cursorOf:Point }.
+(* Store the actual surviving raw occurrences. A numeric label cannot
+   witness which duplicate units still own their original spelling. *)
+Require OwnerPath.
+Record Side:=side { versionOf:NativeRoot; originOf:list OwnerPath.Run; cursorOf:Point }.
 Record HeadState:=savedSide { parts:list (Span Paragraph); identity:Side }.
 Definition install bs s:=side (versionOf s) (originOf s) (restorePoint bs (cursorOf s)).
 Lemma install_exact bs s:valid bs (cursorOf s) -> install bs s=s.

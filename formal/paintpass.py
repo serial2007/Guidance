@@ -109,10 +109,14 @@ def extract_paint():
     for name,n in [('ViewportLayout',2),('ViewportFlow',6),('FlowLeaf',8)]:
         parts[name]=methods('editor/editor.h','Rendering::'+name,{'draw':n})['draw']
     parts.update(methods("editor/editor.h","Rendering::FlowLeaf",{"paintBand":4,"cutBand":3}))
-    rows=methods("editor/editor.h","Rendering::Viewpoint",{"collectBodyRows":1})["collectBodyRows"]
+    parts.update(methods("editor/editor.h","Rendering::Viewpoint",dict(collectBodyRows=1,rowGeometry=3,lineBottom=1)))
+    rows=parts["collectBodyRows"]
+    parts.update(methods("editor/viewportlayout.h","Rendering::ViewportLayout",dict(visualLines=1)))
+    parts.update(methods("editor/writingpage.h","WritingPage",dict(drawCodeNumbers=2,displayedFormulaFrame=2,
+                                                                 bodyRowRect=2,justifiedRow=1)))
     paint=editor_declaration("editor.h","MonoMetrics::drawCodeUnderlay","FunctionDecl",
                              "drawCodeUnderlay",definition=True)["inner"][-1]["inner"]
-    return lower_draw(parts)+lower_underlay(rows,paint)+bands
+    return lower_draw(parts)+lower_underlay(rows,paint)+bands+lower_geometry(parts)
 
 
 def lower_underlay(rows, paint):
@@ -120,9 +124,13 @@ def lower_underlay(rows, paint):
     # derive which ones enter the underlay from their enclosing conditions.
     _,_,_,prior,loop,last=rows
     expect(init(prior,'previousRow'),('-','2'))
-    n,_,_,kind,_,_,_,append,decorations,branch,_=loop['inner'][-1]['inner']
+    n,_,measured,kind,pitch,geometry,rect,_,append,decorations,branch,_=loop['inner'][-1]['inner']
     expect(init(n,'n'),('b.blockNumber',))
-    expect(append,('frame.rows.append',('fields','n','rect','fieldDefault')))
+    expect(init(measured,'measuredBox'),((('doc.documentLayout',),'blockBoundingRect'),'b'))
+    expect(init(pitch,'pitch'),('if','mono',('this.rowStep','b'),'0'))
+    expect(init(geometry,'geometry'),('rowGeometry','b','measuredBox','pitch'))
+    expect(init(rect,'rect'),'geometry.bounds')
+    expect(append,('frame.rows.append',('fields','n','rect',('rect.topLeft',),'geometry.first')))
     expect(decorations,('this.collectDecorations','frame','b','rect'))
     expect(init(kind,'mono'),('verbatim','b'))
     guard,block=branch['inner']
@@ -130,7 +138,8 @@ def lower_underlay(rows, paint):
     background=lambda b:((('this.displayBlockFormat',b),'background'),)
     expect(init(brush,'brush'),background('b'))
     enabled,actions=painted['inner']
-    _,band,prev,bridge,_,mark=actions['inner']
+    acquire,band,prev,bridge,_,mark=actions['inner']
+    expect(init(acquire,'ink'),'geometry.ink')
     expect(init(prev,'previous'),('b.previous',))
     expect(mark,('=','previousRow','n'))
     step,body=band['inner']
@@ -193,4 +202,67 @@ Fixpoint contributing edge y area rows:=
  match rows with []=>[] | i::t=>
  let more:=contributing edge y area t in
  if owns y (devicePass edge i area) then i::more else more end.
+"""
+
+
+def lower_geometry(parts):
+    invalid,lookup,selection=parts["visualLines"]
+    checked(early(invalid,"nullptr")==("!",("b.isValid",)),"no expired layout")
+    returned(selection,("if","window",("window.paintLines",("b.blockNumber",)),("b.layout",)))
+    lines,count,rows,scale,head,leading,ink,choose,result=parts["rowGeometry"]
+    expect(init(lines,"lines"),("visualLines","b"))
+    expect(init(count,"count"),("if","lines",("lines.lineCount",),"0"))
+    expect(init(rows,"rows"),("displayedLines","count",("==",("b.length",),"1"),(">",("rect.height",),"0")))
+    expect(scale["inner"][0],("usePitch",(">","pitch","0"),"rows"))
+    expect(scale["inner"][1],("rect.setHeight",("*",("construct","qreal","pitch"),"rows")))
+    expect(init(head,"first"),("if","count",((((("lines.lineAt","0"),"rect"),),"translated"),
+           ("rect.topLeft",)),"rect"))
+    expect(leading["inner"][0],("&&",(">","pitch","0"),"rows"))
+    move,height=leading["inner"][1]["inner"]
+    expect(move,("first.moveTop",("rect.top",)))
+    expect(height,("first.setHeight","pitch"))
+    expect(init(ink,"glyphs"),("if","count",((("lines.boundingRect",),"translated"),("rect.topLeft",)),("rect",)))
+    expect(init(choose,"ink"),("if",("useGlyphBox",(">",("glyphs.width",),"0"),
+           (">",("glyphs.height",),"0")),"glyphs","rect"))
+    returned(result,("fields","rect","first","ink"))
+    body=parts["collectBodyRows"][4]["inner"][-1]["inner"]
+    expect(init(body[10]["inner"][1]["inner"][1]["inner"][1]["inner"][0],"ink"),"geometry.ink")
+    number=parts["drawCodeNumbers"][-1]["inner"][-1]["inner"]
+    expect(number[1]["inner"][0],("!",("showGutter",("sourceLine","b"),"numbers",("code","b"))))
+    expect(number[3]["inner"][0],("!",("run.valid",)))
+    expect(init(number[4],"n"),("+",("-",("b.blockNumber",),"run.first"),"1"))
+    expect(number[6]["inner"][0],("||",("||",("<=",("rect.height",),"0"),("<",("rect.bottom",),"0")),
+                                   (">=",("rect.top",),((("this.viewport",),"height"),))))
+    expect(init(parts["lineBottom"][-3],"line"),("this.lineBox","cursor","default"))
+    returned(parts["lineBottom"][-1],("qCeil",("line.bounds.bottom",)))
+    row,measured=parts["bodyRowRect"][1]["inner"][1]["inner"]
+    expect(init(row,"line"),("this.surface.lineBox","c","default"))
+    expect(measured["inner"][0],(">=","line.number","0"))
+    expect(init(parts["justifiedRow"][3],"lines"),("visualLines","b"))
+    expect(init(number[5],"rect"),("row.firstLine.translated",("operator-","frame.offset")))
+    formula=parts["displayedFormulaFrame"]
+    expect(init(formula[5],"lines"),("visualLines",("cursor.block",)))
+    expect(init(formula[7],"line"),("lines.lineAt","object.number"))
+    return """
+Require Kernel.
+(* Nonnegative lengths in a common subpixel unit. The actual shaping
+   and representability of a product in qreal remain device contracts. *)
+Record Lines:=layout { shaped:nat; leading:nat; inkWidth:nat; inkHeight:nat }.
+Record RowGeometry:=geometry { extent:nat; firstHeight:nat; backgroundWidth:nat }.
+Definition visual (window:bool) (leaf native:Lines):=if window then leaf else native.
+Definition positive n:=Nat.ltb 0 n.
+Definition rowGeometry window leaf native empty width measured pitch:=
+ let actual:=visual window leaf native in
+ let n:=shaped actual in
+ let count:=Kernel.displayedLines n empty (positive measured) in
+ let fixed:=Kernel.usePitch (positive pitch) count in
+ let height:=if fixed then pitch*count else measured in
+ let first:=if fixed then pitch else if positive n then leading actual else height in
+ let glyphs:=andb (positive n) (Kernel.useGlyphBox (positive (inkWidth actual)) (positive (inkHeight actual))) in
+ geometry height first (if glyphs then inkWidth actual else width).
+(* The caller supplies the viewport comparisons in signed coordinates. *)
+Definition gutter literal numbered fenced valid below above number start row:=
+ if andb (Kernel.showGutter literal numbered fenced)
+    (andb valid (andb (positive (firstHeight row)) (negb (orb below above))))
+ then Some (S (number-start)) else None.
 """

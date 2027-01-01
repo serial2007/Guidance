@@ -38,7 +38,7 @@ def source(m):
 
 
 def selection(m):
-    protect,start,stop,whole,_,_,blocks,done=m["serializeCellSlice"]
+    protect,start,stop,whole,_,_,blocks,finish,done=m["serializeCellSlice"]
     expect(init(protect,"protect"),("!=","spelling","Normal"))
     find=(("table.document",),"findBlock")
     expect(init(start,"first"),(find,"from"))
@@ -50,7 +50,7 @@ def selection(m):
     expect(valid,("block.isValid",))
     expect(advance,("operator=","block",("block.next",)))
     (paragraph, code, repair, _, layout, cursor, _, _, reserve, loop, line, style, _, row,
-     fields, _, _, last)=b["inner"]
+     fields, _, append, last)=b["inner"]
     expect(paragraph["inner"][0],("operator!=","block","first"))
     checked([t["value"] for t in walk(paragraph) if t["kind"]=="StringLiteral"]==['"&#10;"','"&#x2029;"'],
             "cell paragraph spelling")
@@ -86,7 +86,17 @@ def selection(m):
     expect(init(guard["inner"][1]["inner"][0],"safe"),
            ("encodeCellText","cell","left","value",("==","spelling","Entity")))
     expect(put,("out.insertText","value","format"))
-    expect(init(line,"line"),((("write",("&","copy"),"pure",True),"trimmed"),))
+    expect(init(line,"line"),("write",("&","copy"),"pure",True))
+    call,dest,source,markup,complete=strip(append)["inner"]
+    checked(list(map(expr,(call,dest,source,complete)))==["append","result","block","whole"],
+            "clip before attaching a list prefix")
+    owner,unit,body,_=strip(markup)["inner"]
+    expect(owner,"line.replace")
+    expect(unit,"10")
+    checked([t["value"] for t in walk(body) if t["kind"]=="StringLiteral"]==['u"<br/>"'],
+            "line breaks inside one physical row")
+    checked(list(map(expr,finish["inner"]))==["whole",("finish","result","first")],
+            "protect whole cells once")
     expect(style["inner"][0],("&&",("!","pure"),"whole"))
     expect(init(row,"row"),("operator+",("operator+","124","line"),"124"))
     expect(init(fields,"fields"),("tableCells","row","1"))

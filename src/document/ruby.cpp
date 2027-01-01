@@ -227,25 +227,220 @@ static QString clipboardRuby(QTextBlock::iterator &it) {
   return "<ruby>"+label+"<rt>"+first.stringProperty(Reading).toHtmlEscaped()+"</rt></ruby>";
 }
 
-// Let Qt write the rest of the document, including tables and lists. Only
-// the temporary export copy contains tokens instead of annotated words.
-QString toHtml(const QTextDocument *doc, bool fragment) {
-  struct Replacement { int start, end; QString html; };
-  QList<Replacement> replacements;
-  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-    for (auto it = b.begin(); !it.atEnd(); ++it) {
-      const auto first = it.fragment();
-      if (!first.charFormat().hasProperty(Reading))
+// The public HTML is a projection of the same selected rows as the plain
+// and Markdown flavors. In particular, Qt paragraph wrappers never enter
+// the payload of a code fence. Emit whitespace exactly once at its owner.
+class ClipboardHtml final {
+  static QString style(const QString &css) {
+    return css.isEmpty() ? QString() : QStringLiteral(" style=\"")+css.toHtmlEscaped()+u'"';
+  }
+  static QString aligned(const QTextBlock &b) {
+    const auto f=LayoutMeta::logicalAlignment(b.blockFormat());
+    if (!f.hasProperty(QTextFormat::BlockAlignment)) return {};
+    const auto a=f.alignment();
+    return a.testFlag(Qt::AlignHCenter) ? QStringLiteral("text-align:center") :
+           a.testFlag(Qt::AlignRight) ? QStringLiteral("text-align:right") :
+           a.testFlag(Qt::AlignJustify) ? QStringLiteral("text-align:justify") :
+                                         QStringLiteral("text-align:left");
+  }
+  static QString code(QTextBlock &b) {
+    const auto language=b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage);
+    const auto css=Markdown::fenceCss(b);
+    const auto body=Markdown::takeCodeLines(b).join(u'\n');
+    const auto attr=language.isEmpty() ? QString() :
+        QStringLiteral(" data-language=\"")+language.toHtmlEscaped()+QStringLiteral("\" class=\"language-")+
+        language.simplified().section(u' ',0,0).toHtmlEscaped()+u'"';
+    return "<pre"+style(css)+"><code"+attr+">"+body.toHtmlEscaped()+"</code></pre>";
+  }
+  static QString picture(const QTextImageFormat &image) {
+    QString tag="<img src=\""+image.name().toHtmlEscaped()+"\" alt=\""+
+        image.stringProperty(QTextFormat::ImageAltText).toHtmlEscaped()+u'"';
+    if (image.width()>0) tag+=" width=\""+QString::number(image.width())+u'"';
+    if (image.height()>0) tag+=" height=\""+QString::number(image.height())+u'"';
+    const auto title=image.stringProperty(QTextFormat::ImageTitle);
+    if (!title.isEmpty()) tag+=" title=\""+title.toHtmlEscaped()+u'"';
+    return tag+u'>';
+  }
+  static QString inlineText(const QTextBlock &b) {
+    if (Markdown::sourceLine(b)) return b.text().toHtmlEscaped();
+    QString out;
+    bool inCode=false,inLink=false;
+    QString href,title;
+    auto closeLink=[&] {
+      if (inCode) out+="</code>";
+      if (inLink) out+="</a>";
+      inCode=inLink=false;
+    };
+    for (auto it=b.begin();!it.atEnd();++it) {
+      const auto part=it.fragment();
+      const auto f=part.charFormat();
+      const bool link=Markdown::linked(f) && !f.hasProperty(Reading);
+      if (link!=inLink || (link && (href!=f.anchorHref() || title!=f.toolTip()))) {
+        closeLink();
+        if (link) {
+          href=f.anchorHref();
+          title=f.toolTip();
+          out+="<a href=\""+href.toHtmlEscaped()+"\" title=\""+title.toHtmlEscaped()+"\">";
+          inLink=true;
+        }
+      }
+      const bool fixed=f.fontFixedPitch() && !f.isImageFormat() && !f.hasProperty(Reading);
+      if (fixed!=inCode) {
+        out+=fixed ? "<code>" : "</code>";
+        inCode=fixed;
+      }
+      if (f.hasProperty(Reading)) {
+        out+=clipboardRuby(it);
         continue;
-      auto html = fragment ? clipboardRuby(it) : markup(it, b.blockFormat().headingLevel() > 0, false);
-      replacements.append({first.position(), it.fragment().position() + it.fragment().length(), html});
+      }
+      QString text;
+      if (f.isImageFormat()) {
+        text=picture(f.toImageFormat()).repeated(part.length());
+      } else {
+        text=part.text().toHtmlEscaped();
+        text.replace(QChar::LineSeparator,QStringLiteral("<br>"));
+        auto css=Markdown::inlineCss(f);
+        const auto family=f.fontFamilies().toStringList().value(0);
+        if (!fixed && !family.isEmpty()) css+="font-family:"+Markdown::fontFamilyCss(family);
+        if (!css.isEmpty()) text="<span"+style(Markdown::declarations(css))+">"+text+"</span>";
+        if (f.fontWeight()>=QFont::Bold) text="<strong>"+text+"</strong>";
+        if (f.fontItalic()) text="<em>"+text+"</em>";
+        if (f.fontStrikeOut()) text="<del>"+text+"</del>";
+      }
+      out+=text;
+    }
+    closeLink();
+    return out;
+  }
+  static QString grid(QTextTable *table) {
+    QString out=QStringLiteral("<table style=\"border-collapse:collapse\">");
+    for (int r=0;r<table->rows();++r) {
+      out+="<tr>";
+      const auto tag=r<table->format().headerRowCount() ? QStringLiteral("th") : QStringLiteral("td");
+      for (int c=0;c<table->columns();++c) {
+        const auto cell=table->cellAt(r,c);
+        if (cell.row()!=r || cell.column()!=c) continue;
+        out+=u'<'+tag;
+        if (cell.columnSpan()>1) out+=" colspan=\""+QString::number(cell.columnSpan())+u'"';
+        if (cell.rowSpan()>1) out+=" rowspan=\""+QString::number(cell.rowSpan())+u'"';
+        auto css=QStringLiteral("border:1px solid currentColor;padding:2px");
+        const auto bg=cell.format().background();
+        if (bg.style()!=Qt::NoBrush) css+=";background-color:"+bg.color().name();
+        out+=style(css)+u'>';
+        out+=rows(cell.firstCursorPosition().block(),cell.lastCursorPosition().block().next(),true);
+        out+="</"+tag+u'>';
+      }
+      out+="</tr>";
+    }
+    return out+"</table>";
+  }
+  static QString rows(QTextBlock first,QTextBlock stop,bool cell) {
+    QString out,alignment;
+    bool prose=false;
+    int depth=0;
+    struct List { QTextList *group; QString tag; };
+    QList<List> levels;
+    auto endProse=[&] { if (prose) { out+="</div>"; prose=false; } };
+    auto closeList=[&] { out+="</li></"+levels.takeLast().tag+u'>'; };
+    auto unwind=[&] {
+      endProse();
+      while (!levels.isEmpty()) closeList();
+      while (depth>0) { out+="</blockquote>"; --depth; }
+    };
+    for (auto b=first;b.isValid() && b!=stop;b=b.next()) {
+      if (!cell) {
+        if (auto *table=QTextCursor(b).currentTable()) {
+          unwind();
+          out+=grid(table);
+          b=table->lastCursorPosition().block();
+          continue;
+        }
+        const auto frame=[](QTextBlock q) { return q.isValid() && QTextCursor(q).currentTable(); };
+        if (b.length()==1 && Markdown::bodyLine(b) && (frame(b.previous()) || frame(b.next()))) continue;
+      }
+      const auto format=b.blockFormat();
+      const int quote=qMax(0,format.intProperty(QTextFormat::BlockQuoteLevel));
+      if (quote!=depth) {
+        endProse();
+        while (!levels.isEmpty()) closeList();
+        while (depth>quote) { out+="</blockquote>"; --depth; }
+        while (depth<quote) { out+="<blockquote>"; ++depth; }
+      }
+      auto *list=b.textList();
+      if (list) {
+        endProse();
+        const auto f=list->format();
+        while (!levels.isEmpty() && levels.last().group!=list &&
+               levels.last().group->format().indent()>=f.indent()) closeList();
+        if (levels.isEmpty() || levels.last().group!=list) {
+          const bool bullet=f.style()==QTextListFormat::ListDisc || f.style()==QTextListFormat::ListCircle ||
+                            f.style()==QTextListFormat::ListSquare;
+          const auto tag=bullet ? QStringLiteral("ul") : QStringLiteral("ol");
+          out+=u'<'+tag;
+          if (!bullet) out+=" start=\""+QString::number(qint64(ListMarkers::start(f))+ListMarkers::rank(list,b))+u'"';
+          out+=u'>';
+          levels.append({list,tag});
+        } else out+="</li>";
+        out+="<li"+style(aligned(b))+">";
+        if (format.marker()==QTextBlockFormat::MarkerType::Checked) out+="[x] ";
+        if (format.marker()==QTextBlockFormat::MarkerType::Unchecked) out+="[ ] ";
+      } else if (!format.indent() && !levels.isEmpty()) {
+        endProse();
+        while (!levels.isEmpty()) closeList();
+      }
+      if (Markdown::code(b)) {
+        endProse();
+        out+=code(b);
+        continue;
+      }
+      if (Markdown::horizontalRule(b)) {
+        endProse();
+        out+="<hr>";
+        if (b.length()==1) continue;
+      }
+      const auto text=inlineText(b);
+      if (format.headingLevel()>0) {
+        endProse();
+        const auto tag=QStringLiteral("h")+QString::number(qBound(1,format.headingLevel(),6));
+        out+=u'<'+tag+style(aligned(b))+u'>'+text+"</"+tag+u'>';
+      } else if (list) out+=text;
+      else {
+        const auto css=aligned(b);
+        if (prose && alignment!=css) endProse();
+        if (!prose) {
+          alignment=css;
+          out+="<div"+style("white-space:pre-wrap;"+css)+">";
+          prose=true;
+        } else out+="<br>";
+        out+=text;
+      }
+    }
+    unwind();
+    return out;
+  }
+public:
+  static QString write(const QTextDocument *doc) {
+    return "<html><head><meta charset=\"utf-8\"></head><body><!--StartFragment-->"+
+           rows(doc->begin(),{},false)+"<!--EndFragment--></body></html>";
+  }
+};
+
+// Non-clipboard HTML exports retain the native rich-text serializer.
+// Only the detached annotated runs need substitution on this path.
+QString toHtml(const QTextDocument *doc, bool fragment) {
+  if (fragment) return ClipboardHtml::write(doc);
+  struct Replacement { int start,end; QString html; };
+  QList<Replacement> replacements;
+  for (auto b=doc->begin();b.isValid();b=b.next()) {
+    for (auto it=b.begin();!it.atEnd();++it) {
+      const auto first=it.fragment();
+      if (!first.charFormat().hasProperty(Reading)) continue;
+      const auto html=markup(it,b.blockFormat().headingLevel()>0,false);
+      replacements.append({first.position(),it.fragment().position()+it.fragment().length(),html});
     }
   }
-  auto exportHtml = [fragment](const QTextDocument *d) {
-    return fragment ? QTextDocumentFragment(d).toHtml() : d->toHtml();
-  };
-  if (replacements.isEmpty())
-    return exportHtml(doc);
+  auto exportHtml=[](const QTextDocument *d) { return d->toHtml(); };
+  if (replacements.isEmpty()) return exportHtml(doc);
   auto copy = Markdown::snapshotDocument(doc);
   QTextCursor cursor(copy.get());
   // The final replacement scans HTML, including attributes and links.
@@ -257,18 +452,21 @@ QString toHtml(const QTextDocument *doc, bool fragment) {
     const auto &change = replacements.at(i);
     cursor.setPosition(change.start);
     cursor.setPosition(change.end, QTextCursor::KeepAnchor);
-    cursor.insertText(marker + QString::number(i) + marker, QTextCharFormat());
+    cursor.insertText(marker+QString::number(i)+marker,QTextCharFormat());
   }
   const QString html = exportHtml(copy.get());
   const QRegularExpression token(marker + "(\\d+)" + marker);
   QString result;
   qsizetype copied = 0;
+  qsizetype rank=0;
   for (const auto &m : token.globalMatch(html)) {
     result += QStringView(html).mid(copied, m.capturedStart() - copied);
-    const int index = m.captured(1).toInt();
-    result += index >= 0 && index < replacements.size() ? replacements.at(index).html : m.captured();
+    if (rank>=replacements.size() || m.captured(1)!=QString::number(rank))
+      return exportHtml(doc);
+    result+=replacements.at(rank++).html;
     copied = m.capturedEnd();
   }
+  if (rank!=replacements.size()) return exportHtml(doc);
   return result + html.mid(copied);
 }
 

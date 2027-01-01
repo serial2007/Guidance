@@ -745,6 +745,9 @@ private:
       reflowPage();
   }
   void openFile() {
+    if (!prepareInsertion) return;
+    const auto insert=prepareInsertion();
+    if (!insert) return;
     auto name = QFileDialog::getOpenFileName(
         this, "在光标处插入文档", {},
         "文档或代码 (*.md *.markdown *.txt *.html *.htm *.v *.sv *.vh *.svh "
@@ -760,53 +763,8 @@ private:
       QMessageBox::warning(this, "读取失败", file.errorString());
       return;
     }
-    auto content = RawCode::normalized(QString::fromUtf8(file.readAll()));
-    auto suffix = QFileInfo(file).suffix().toLower();
-    if (activeDocument && activeDocument() != page->document()) {
-      auto c = activeCursor();
-      c.insertText(content);
-      setActiveCursor(c);
-      return;
-    }
-    // Literal destinations own the text before any file decoder can
-    // reinterpret markup, including HTML tags inside a code sample.
-    const auto target = page->textCursor();
-    if (Markdown::code(target.block()) || target.charFormat().fontFixedPitch() ||
-        preferences().value("insertAsSource", false).toBool()) {
-      Rendering::insertText(page, content);
-      if (reflowPage) reflowPage();
-      return;
-    }
-    if (suffix.startsWith("htm")) {
-      QTextDocument doc;
-      doc.setDefaultFont(page->document()->defaultFont());
-      Markdown::readHtml(doc,content);
-      if (!acceptTableFragment(page, page->textCursor(), doc))
-        return;
-      for (auto *table : Markdown::tables(&doc))
-        Markdown::normalizeTable(table);
-      page->textCursor().insertFragment(QTextDocumentFragment(&doc));
-      if (reflowPage)
-        reflowPage();
-      return;
-    }
-    // Non-Markdown files are literal text unless they supply their own
-    // Markdown fence. Never synthesize one from a filename or its contents.
-    bool markup = suffix == "md" || suffix == "markdown";
-    if (!markup && (content.contains(u"```") || content.contains(u"~~~"))) {
-      for (auto line : QStringView(content).tokenize(u'\n')) {
-        if (RawCode::FenceBoundary::read(line).marker) {
-          markup = true;
-          break;
-        }
-      }
-    }
-    if (markup && insertMarkdown) {
-      insertMarkdown(content);
-      return;
-    }
-    Rendering::insertText(page, content);
-    if (reflowPage) reflowPage();
+    const auto content=RawCode::normalized(QString::fromUtf8(file.readAll()));
+    if (!content.isEmpty()) insert(name,content);
   }
 public:
   bool askScaleDialog(const QString &title, const QString &key,
@@ -2035,7 +1993,8 @@ public:
   std::function<void(const QTextCursor &)> setActiveCursor, jumpActive;
   std::function<void()> focusActive, selectAllActive;
   std::function<void(bool)> setPlainEditing;
-  std::function<void(const QString &)> insertMarkdown;
+  using FileInsertion=std::function<void(const QString &,const QString &)>;
+  std::function<FileInsertion()> prepareInsertion;
   std::function<void(bool)> setFitLargeImages, setFitLargeTables, setSourceNumbers;
   std::function<void()> toggleSourceWrap;
   std::function<void()> cutSelection;

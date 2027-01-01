@@ -5,8 +5,10 @@ has a mandatory live fallback. No new admission or failure channel is
 added to the public operation.
 """
 if __package__:
+    from .reconciliation import resolve
     from .frames import methods, init, checked, returned, expect, early, arrow, expr, strip
 else:
+    from reconciliation import resolve
     from frames import methods, init, checked, returned, expect, early, arrow, expr, strip
 
 
@@ -32,6 +34,9 @@ def structural(m):
                              (s[5],("!=",("parsed.blockCount",),("live.blockCount",))),
                              (s[8],("!=",("grids.size",),("restored.size",)))]:
         checked(early(branch,False)==condition,"structural shape")
+    expect(init(s[6],"grids"),("tables",("this.page.document",)))
+    expect(init(s[7],"restored"),("tables",("&","parsed")))
+    checked(len(s)==11,"no unexamined replay exit")
     start,_,bound,inc,guard=s[9]["inner"]
     expect(init(start,"i"),"0")
     expect(bound,("<","i",("grids.size",)))
@@ -49,16 +54,7 @@ def structural(m):
     steps=body["inner"]
     expect(init(steps[14],"structural"),("if",("literalCells.operator bool",),("rect",),
            ("this.structuralSpelling","exported")))
-    node=init(steps[15],"projected")
-    for name in ("literalCells","structural"):
-        cond,selected,next_=strip(node)["inner"]
-        expect(cond,(name+".operator bool",))
-        expect(selected,("rect",("operator*",name),True))
-        node=next_
-    expect(strip(node)["inner"][0],("&&",("sibling.operator bool",),
-           ("this.rendersAsEdited",("operator*","sibling"),"exported")))
-    expect(strip(strip(node)["inner"][-1])["inner"][0],("&&",("operator==","this.bodyBaseline.exported","exported"),
-           ("this.rendersAsEdited","this.markdown","exported")))
+    body_program=resolve(steps,m["literalCellSource"])
     returned(init(steps[16],"saveBody")["inner"][-1]["inner"][-1],
              ("this.publishOwnedBody","owners","text","map","nextHtml"))
     checked(early(steps[17],None)==("!",("operator()","saveBody")),"publish before baseline reset")
@@ -79,25 +75,18 @@ Fixpoint sameGrids (pure:bool) (a b:list Grid) :=
  | x::xs,y::ys=>andb (andb (equal (alignment x) (alignment y))
                            (orb pure (equal (layout x) (layout y)))) (sameGrids pure xs ys)
  | _,_=>false end.
+Definition renderGate pure a b n m gs hs matchRows :=
+ andb (andb (equal a b) (Nat.eqb n m)) (andb (sameGrids pure gs hs) matchRows).
 Definition equivalent pure a b :=
- andb (andb (equal (rawText a) (rawText b))
-            (Nat.eqb (length (rows a)) (length (rows b))))
-      (andb (sameGrids pure (tables a) (tables b)) (sameOwner (rows a) (rows b))).
-Definition structuralSpelling (current sized:bool) pure view (parse:Text->Projection) (draft:option Text) :=
+ renderGate pure (rawText a) (rawText b) (length (rows a)) (length (rows b))
+            (tables a) (tables b) (sameOwner (rows a) (rows b)).
+Definition structuralSpelling (current sized:bool) (hit:Text->bool) (draft:option Text) :=
  if andb current sized then
    match draft with
-   | Some t=>if equivalent pure view (parse t) then Some t else None
+   | Some t=>if hit t then Some t else None
    | None=>None end
  else None.
-Definition projectBody (literal structural sibling:option Text) old general sameExport
-                        (matches:Text->bool) :=
- match literal with
- | Some x=>x
- | None=>match structural with
-   | Some x=>x
-   | None=>let fallback:=if andb sameExport (matches old) then old else general in
-     match sibling with Some x=>if matches x then x else fallback | None=>fallback end
-   end end.
+""" + body_program + """
 Definition clamp a v z := Nat.max a (Nat.min v z).
 Definition inner a z (x y:option nat) (erased:bool) :=
  let l:=clamp a (match x with Some i=>i | None=>a end) z in
@@ -109,4 +98,4 @@ Definition replaceInside (source:Text) start stop left right value :=
 
 def extract_structural():
     return structural(methods("editor/editor.h","Editor",{"structuralSpelling":1,"rendersAsEdited":2,
-        "flushContent":1,"bodyGapSpelling":3}))
+        "flushContent":1,"bodyGapSpelling":3,"literalCellSource":4}))

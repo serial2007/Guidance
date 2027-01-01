@@ -91,7 +91,7 @@ Theorem recovered_publication limit capacity cap repair r ticket d v rich ctx bs
   content d=units old ->
   makePlan v (length (content d)) true false=Some bs ->
   let p:=interpretation (content d) 0 (outputs (emit ctx) bs) in
-  soundRoot d -> hasOwnerMarker (content d)=false ->
+  soundRoot d -> hasLegacyFooter (content d)=false ->
   unchanged ticket (atStart r) -> unchanged ticket (atSwap r) ->
   length (after p)<=limit ->
   separated true p -> NativeEdit.legal (content d) 0 p ->

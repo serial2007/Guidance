@@ -203,15 +203,15 @@ Print Assumptions stale_cut.
 
 (* At the external HTML/text decision, TSV and Markdown-looking plain
    alternatives cannot steal a parsed grid, even if all cells are empty. *)
-Theorem parsed_grid md rich defaultMD plainEmpty emptyView other image formula looks carrier :
+Theorem parsed_grid md rich defaultMD plainEmpty emptyView other image formula looks carrier code :
  md=true \/ rich=true ->
- webChoice md rich defaultMD plainEmpty false emptyView true other image formula looks carrier=WebFragment.
+ webChoice md rich defaultMD plainEmpty false emptyView true other image formula looks carrier code=WebFragment.
 Proof.
  intros H. unfold webChoice,externalMarkup.
  destruct emptyView,defaultMD,plainEmpty,md,rich;cbn;intuition discriminate.
 Qed.
-Theorem literal_grid plainEmpty emptyView other image formula looks carrier :
- webChoice false false false plainEmpty false emptyView true other image formula looks carrier=WebContinue.
+Theorem literal_grid plainEmpty emptyView other image formula looks carrier code :
+ webChoice false false false plainEmpty false emptyView true other image formula looks carrier code=WebContinue.
 Proof. now destruct emptyView. Qed.
 Print Assumptions parsed_grid.
 Print Assumptions literal_grid.

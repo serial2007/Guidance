@@ -8,6 +8,7 @@ namespace Markdown {
 // Text, quoted attribute data and CSS are different lexical domains.
 class WebMarkup final {
   friend class WebFormula;
+  friend class WebCode;
 public:
   enum class Mode { Cells, Strip, Scale, Images };
   using Scale=std::function<QString(QStringView)>;

@@ -154,8 +154,11 @@ def replay(m):
     loop,fail=m["sameOwner"]
     cond,body=loop["inner"]
     expect(cond,("&&",("a.isValid",),("b.isValid",)))
-    compare,ends,advance,other=body["inner"]
-    checked(early(compare,False)==("!",("agrees",("operator==",("a.text",),("b.text",)),
+    text,lengths,compare,ends,advance,other=body["inner"]
+    checked(declarations(text)==[("x",("a.text",)),("y",("b.text",))],"observed payloads")
+    checked(early(lengths,False)==("||",("!=",("x.size",),("-",("construct","qint64",("a.length",)),"1")),
+           ("!=",("y.size",),("-",("construct","qint64",("b.length",)),"1"))),"complete block payloads")
+    checked(early(compare,False)==("!",("agrees",("operator==","x","y"),
             ("sameBlockRole","a","b"),("this.sameInlineContent","a","b"))),"all block properties")
     a=("operator==","a","last")
     b=("operator==","b","end")
@@ -163,11 +166,14 @@ def replay(m):
     expect(advance,("operator=","a",("a.next",)))
     expect(other,("operator=","b",("b.next",)))
     returned(fail,False)
-    checked(early(m["sameInlineContent"][3]["inner"][1]["inner"][2],False)==
+    checked(early(m["sameInlineContent"][7]["inner"][1]["inner"][5],False)==
             ("!=",("isFormula","f"),("isFormula","g")),"object kind")
     s=m["replaysOwner"]
     expect(s[2],("this.importBody",("&","parsed"),("this.bodyOwners.contextual","wire"),
             ("defaultValue","const QString"),"Metadata","default","default","default"))
+    expect(init(s[3],"grids"),("tables",("&","parsed")))
+    expect(init(s[4],"table"),((("construct","QTextCursor","first"),"currentTable"),))
+    expect(init(s[7],"other"),("grids.first",))
     checked(early(s[5],("&&",("grids.isEmpty",),("this.sameOwner","first","last",
             ("parsed.begin",),("parsed.lastBlock",))))==("!","table"),"ordinary owner")
     checked(early(s[6],False)==("!=",("grids.size",),"1"),"one grid")
@@ -230,11 +236,18 @@ def replay(m):
     checked("&" in value["inner"][0]["type"]["qualType"],"update the same candidate")
     expect(init(read,"replayed"),("this.replaysOwner","block.first","block.last","value"))
     expect(choose["inner"][0],("==",("spelling",True,"replayed"),"Export"))
-    write,dirty=choose["inner"][1]["inner"]
+    write,verify,dirty=choose["inner"][1]["inner"]
     expect(write,("operator=","value",("writeOwner","block.first","block.last","this.page.pureMarkdown")))
+    checked(early(verify,emptyDraft)==("!",("this.replaysOwner","block.first","block.last","value")),
+            "a replacement export must itself replay")
     expect(dirty,("=","different",True))
-    returned(s[13],("if","different",("this.freezePlan",("operator*","plan"),"values","doc","revision"),
-                    "recorded"))
+    freeze,bind,accept=s[13:]
+    checked(early(freeze,("this.freezePlan",("operator*","plan"),"values","doc","revision"))==
+            "different","publish only the repaired vector")
+    changed=lower(early(bind,emptyDraft),{
+        ("!=","doc",("this.page.document",)):"newDoc",("!=","revision",("doc.revision",)):"newRevision",
+        ("sameSnapshot",(arrow("recorded","origins"),"text"),"this.markdown"):"stable"})
+    returned(accept,"recorded")
     return f"""(* Role and inline keys are the observed Qt properties, not
    a hash of visible text. Each key has exact equality. *)
 Record Block := block {{ glyphs:Text; role:Text; inlineKey:Text }}.
@@ -248,6 +261,20 @@ Fixpoint sameOwner (xs ys:list Block) :=
  | _,_=>false end.
 Definition gridShape rows rows2 cols cols2 alignment pure layout leading trailing opening closing bound :=
  if {shape} then false else negb {frame}.
+Record OwnerFrame := ownerFrame {{ ownerHeight:nat; ownerWidth:nat; columnKey:Text; layoutKey:Text }}.
+Record Contextual := contextual {{
+  foundGrids:list OwnerFrame; ownerLeading:nat; ownerTrailing:nat; ownerOpening:nat; ownerClosing:nat;
+  finalEdge:nat
+}}.
+Definition replayOwner pure (table:option OwnerFrame) (check:bool) c :=
+ match table,foundGrids c with
+ | None,[]=>check
+ | Some live,[parsed]=>
+   andb (gridShape (ownerHeight live) (ownerHeight parsed) (ownerWidth live) (ownerWidth parsed)
+              (equal (columnKey parsed) (columnKey live)) pure
+              (equal (layoutKey parsed) (layoutKey live))
+              (ownerLeading c) (ownerTrailing c) (ownerOpening c) (ownerClosing c) (finalEdge c)) check
+ | _,_=>false end.
 Definition Patch := (nat*nat*Text)%type.
 Fixpoint merge a z cursor (s:Text) (ds:list Patch) : option (Text*list Patch) :=
  match ds with
@@ -260,10 +287,47 @@ Fixpoint merge a z cursor (s:Text) (ds:list Patch) : option (Text*list Patch) :=
      | Some (tail,leftover)=>Some (selected s cursor (p-cursor)++v++tail,leftover)
      | None=>None end
    else None end.
-(* Successful partition only. A miss no longer has an optional
-   writer. The export receives the same pair of live block endpoints. *)
+(* RangeBuilder runs on the owner's slice. The global cursor orders
+   changes, the two UTF-16 checks use offsets relative to that slice. *)
+Require Native ReceiptProgram.
+Definition localEdges s a z p n :=
+ let raw:=selected s a (z-a) in
+ andb (Native.seam raw (p-a)) (Native.seam raw (p-a+n)).
+Fixpoint readBatch a z cursor s (ds:list Patch) : option (Text*list Patch) :=
+ match ds with
+ | []=>Some (selected s cursor (z-cursor),[])
+ | (p,n,v)::more=>
+   if orb (Nat.ltb z p) (andb (Nat.eqb p z) (negb (Nat.eqb n 0)))
+   then Some (selected s cursor (z-cursor),ds)
+   else if andb (andb (permits a z p n) (Nat.leb cursor p)) (localEdges s a z p n) then
+     match readBatch a z (p+n) s more with
+     | Some (tail,leftover)=>Some (selected s cursor (p-cursor)++v++tail,leftover)
+     | None=>None end
+   else None end.
+(* Each iteration appends one value, in the exact order of the plan.
+   Pair with the original start to name the slot in subsequent proofs. *)
+Fixpoint recordedValues (s:Text) (bs:list ReceiptProgram.Owner) (ds:list Patch)
+   : option (list (nat*Text)) :=
+ match bs with
+ | []=>match ds with []=>Some [] | _=>None end
+ | b::rest=>
+    let '(a,z):=ReceiptProgram.extent b in
+    if orb (ReceiptProgram.replaces b) (Nat.eqb (length ds) 0) then None else
+    match readBatch a z a s ds with
+    | Some (w,pending)=>
+      if Nat.eqb (length pending) (length ds) then None else
+      match recordedValues s rest pending with
+      | Some tail=>Some ((a,w)::tail) | None=>None end
+    | None=>None end
+ end.
+(* The value selected before rechecking any fresh export. *)
 Definition reconcile (replayed:bool) (candidate live:Text) :=
  match OwnerKernel.spelling true replayed with Retain=>candidate | Export=>live end.
+Definition repairedOffer (check:Text->bool) candidate live :=
+ let ok:=check candidate in
+ let value:=reconcile ok candidate live in
+ if orb ok (check value) then Some value else None.
+Definition staleRecorded (newDoc newRevision stable:bool):={changed}.
 Record Slot := slot {{ proposal:Text; emitted:Text; replayed:bool }}.
 Fixpoint repair (values:list Slot) :=
  match values with

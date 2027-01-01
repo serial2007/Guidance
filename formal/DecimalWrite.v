@@ -50,7 +50,7 @@ Definition prefix ds n check:=ds++46::gap n++check.
 Definition result tabs parent ds n check :=
  ParagraphProgram.prefix tabs parent++prefix ds n check.
 Definition numberedRow s style marker :=
- structure (literal s) (code s) (rule s) (heading s) (task s) (hard s) (quote s)
+ structure (literal s) (code s) (rule s) (priorCode s) (priorList s) (heading s) (task s) (hard s) (quote s)
            (indentation s) (language s) (paragraph s) (cell s) (Some (style,marker)).
 Lemma list_read ds n rest:
  digits ds -> 1<=length ds -> length ds<=9 ->

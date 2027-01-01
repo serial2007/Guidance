@@ -37,6 +37,10 @@ def methods(source, namespace, wanted):
         name = node.get("name")
         if name not in wanted:
             continue
+        if node["kind"] == "FieldDecl" and wanted[name] is None:
+            checked(name not in result and node.get("hasInClassInitializer"), name)
+            result[name] = unique(node["inner"])
+            continue
         if node["kind"] == "FunctionTemplateDecl":
             node = unique(n for n in node["inner"] if n["kind"] == "CXXMethodDecl"
                           and not any(c.get("kind") == "TemplateArgument" for c in n.get("inner", ())))

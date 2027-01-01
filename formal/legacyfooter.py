@@ -218,3 +218,32 @@ Fixpoint pending items ranks first copied acc :option Text:=
 Definition reflow pos items plan cap after :=
  pending items (map (link pos items plan cap) after) true 1 [].
 """
+
+# The same imported flush loop with its leading retained units kept in
+# the plan. Coordinates here begin at the array's opening bracket. No
+# further gaps can be made inside a surviving lexical item.
+program+="""
+Require IndexedRows.
+Definition prefixPlan lead p :=
+ match p with
+ | Tail rest=>Tail (lead++rest)
+ | Change k d v t=>Change (lead++k) d v t end.
+Definition flushGap lead old fresh t :=
+ if IndexedRows.sameText old fresh then prefixPlan (lead++old) t else Change lead old fresh t.
+Fixpoint fieldPlan items ranks first copied acc lead trailing : option Plan :=
+ let source:=91::Fields.encode items in
+ match ranks with
+ | []=>if Nat.leb copied (length source) then
+        Some (flushGap lead (skipn copied source) acc (Tail trailing)) else None
+ | rank::t=>
+    let next:=acc++separator first in
+    match rank with
+    | None=>fieldPlan items t false copied (next++Fields.absent) lead trailing
+    | Some i=>let a:=offset items i in let v:=Fields.lookup items i in
+       if andb (Nat.ltb i (length items)) (Nat.leb copied a) then
+         option_map (flushGap lead (selected source copied (a-copied)) next)
+            (fieldPlan items t false (a+length v) [] v trailing)
+       else None
+    end
+ end.
+"""

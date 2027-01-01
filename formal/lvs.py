@@ -43,7 +43,7 @@ GUARD = {
     "else:indexedSave":"pending",
     "if:inSource()||pairedBody":"source",
     "else:inSource()||pairedBody":"body",
-    "if:projected.exact&&preservesTableText()":"exact",
+    "if:projected.exact&&(noTables||text==bodyBaseline.visible.text||projected.source!=markdown)":"exact",
     "if:cells&&projected.source!=exported":"cells",
     "if:constautonarrowed=narrowCellEdits(text)":"narrowed",
     "if:page->pureMarkdown&&!page->linkPage&&noTables&&html.isEmpty()&&nextHtml.isEmpty()&&!hasStyles(markdown)":"plain",

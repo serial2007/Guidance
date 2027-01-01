@@ -132,10 +132,8 @@ public:
       const auto b=SourceFormat::tableCells(after.at(r),columns);
       if (fields.size()!=columns || a.size()!=columns || b.size()!=columns) return {};
       for (int c=columns-1;c>=0;--c) {
-        auto token=[&](const QString &s,QPair<int,int> range) {
-          return s.mid(range.first,range.second-range.first).trimmed();
-        };
-        const auto left=token(before.at(r),a.at(c)), right=token(after.at(r),b.at(c));
+        const auto left=SourceFormat::cellValue(before.at(r),a.at(c));
+        const auto right=SourceFormat::cellValue(after.at(r),b.at(c));
         if (left==right) continue;
         auto [x,z]=fields.at(c);
         const int leading=x;

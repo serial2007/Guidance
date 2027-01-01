@@ -7,8 +7,73 @@ else:
     from viewport import lower, checked, expr
 
 
+def exporter(s):
+    pure, check, inserted, written, old, same, grid, canonical, prior, missing, retain, compact, use, done = s
+    expect(init(pure,"pure"),"this.page.pureMarkdown")
+    def replay(wire):
+        return ("this.replaysOwner","block.first","block.last",wire)
+    yes,no=init(check,"checked")["inner"][-1]["inner"]
+    checked(early(yes,"wire")==replay("wire"),"verify exported owner")
+    returned(no,("defaultValue","std::optional<QString>"))
+    expect(inserted["inner"][0],"block.replacesParagraph")
+    write,extra,take=inserted["inner"][1]["inner"]
+    expect(init(write,"value"),("writeInsertedFrames","block.first","block.last","pure"))
+    expect(extra["inner"][0],("<","block.now.last",("-",((("this.page.document",),"characterCount"),),"1")))
+    expect(extra["inner"][1],("operator+=","value","10"))
+    returned(take,("operator()","checked","value"))
+    expect(init(written,"written"),("writeOwner","block.first","block.last","pure"))
+    expect(init(old,"old"),("this.markdown.mid","block.raw.first",("-","block.raw.last","block.raw.first")))
+    fallback=("operator()","checked","written")
+    checked(early(same,fallback)==("operator==","written","old"),"equal spelling needs replay")
+    expect(init(grid,"table"),("!=",((("construct","QTextCursor","block.first"),"currentTable"),),"nullptr"))
+    canon=init(canonical,"canonical")["inner"][-1]["inner"]
+    expect(canon[2],("this.importBody",("&","parsed"),"wire",("defaultValue","const QString"),
+           "Metadata","default","default","default"))
+    returned(canon[-1],("writeOwner","a","z","pure"))
+    expect(init(prior,"prior"),("operator()","canonical","old"))
+    checked(early(missing,fallback)==("!",("prior.operator bool",)),"missing canonical spelling")
+    checked(early(retain,"old")==("&&",("operator==",("operator*","prior"),"written"),replay("old")),
+            "retain old owner only after replay")
+    expect(init(compact,"compact"),("if","table",("retainGrid","old",("operator*","prior"),"written"),
+           ("project","old",("operator*","prior"),"written")))
+    proposed=("operator*","compact")
+    checked(early(use,proposed)==("&&",("&&",("&&",("compact.operator bool",),
+            ("operator!=",proposed,"written")),("operator==",("operator()","canonical",proposed),"written")),
+            replay(proposed)),"compact replay")
+    returned(done,fallback)
+    return """
+Require ReceiptProgram OwnerPath.
+Record ExportInputs := exportInputs {
+    writtenOwner:Text; insertedFrames:Text; isGrid:bool; canonical:Text->option Text;
+    compactWire:bool->Text->Text->Text->option Text
+}.
+Definition verified (check:Text->bool) t := if check t then Some t else None.
+Definition freshOffer (source:Text) size b inputs (check:Text->bool) :=
+ if ReceiptProgram.replaces b then
+   verified check (if Nat.ltb (ReceiptProgram.newEnd b) size
+                   then insertedFrames inputs++[10] else insertedFrames inputs)
+ else
+ let written:=writtenOwner inputs in
+ let '(a,z):=ReceiptProgram.extent b in
+ let old:=selected source a (z-a) in
+ let fallback:=verified check written in
+ if OwnerPath.equal written old then fallback else
+ match canonical inputs old with
+ | None=>fallback
+ | Some prior=>if andb (OwnerPath.equal prior written) (check old) then Some old else
+    match compactWire inputs (isGrid inputs) old prior written with
+    | Some t=>if andb (andb (negb (OwnerPath.equal t written))
+                   (match canonical inputs t with Some w=>OwnerPath.equal w written | None=>false end))
+                   (check t) then Some t else fallback
+    | None=>fallback end
+ end.
+Fixpoint allOffered (offer:ReceiptProgram.Owner->option Text) bs :=
+ match bs with []=>true | b::tail=>match offer b with
+ | Some _=>allOffered offer tail | None=>false end end.
+"""
+
 def extract_blocks():
-    editor=methods("editor/editor.h","Editor",{"freezeEditedBlocks":0,"freezePlan":4,"saveWrittenBody":0,"writeFrame":2})
+    editor=methods("editor/editor.h","Editor",{"exportEditedBlock":1,"freezeEditedBlocks":0,"freezePlan":4,"saveWrittenBody":0,"writeFrame":2})
     owners=methods("editor/editor.h","Logical::EditedBlocks",{"plan":4})
     return blocks(editor,owners)
 
@@ -36,10 +101,13 @@ def blocks(editor,owners):
     checked([(v["name"],expr(v["inner"][-1])) for v in s[4]["inner"]]==[("copied","0"),("emitted","0")],"initial cursors")
     loop=s[5]["inner"]
     expect(loop[1]["inner"][0]["inner"][-1],("plan.blocks",))
-    bounds,value,keep,space,save,append,advance,copy=loop[-1]["inner"]
+    bounds,fresh,absent,value,keep,space,save,append,advance,copy=loop[-1]["inner"]
     checked([(v["name"],expr(v["inner"][-1])) for v in bounds["inner"]]==
             [("start","block.raw.first"),("stop","block.raw.last")],"frozen endpoints")
-    expect(init(value,"value"),("if",("values.isEmpty",),("this.exportEditedBlock","block"),
+    expect(init(fresh,"fresh"),("if",("values.isEmpty",),("this.exportEditedBlock","block"),("rect",)))
+    checked(early(absent,("defaultValue","Frozen"))==("&&",("values.isEmpty",),
+            ("!",("fresh.operator bool",))),"complete verified vector")
+    expect(init(value,"value"),("if",("values.isEmpty",),("operator*","fresh"),
            ("values.at",(((root,"changes"),"size"),))))
     expect(init(keep,"keep"),("-","start","copied"))
     empty=("defaultValue","Frozen")
@@ -83,4 +151,4 @@ Fixpoint freezeLoop limit size copied emitted newDoc newRevision stable (bs:list
     end
    else None
  end.
-"""
+""" + exporter(editor["exportEditedBlock"])

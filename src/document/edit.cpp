@@ -9,36 +9,42 @@ namespace {
 struct FieldScanner {
   enum class Mode { Outside, Quoted, Escaped };
   Mode mode = Mode::Outside;
-  int depth = 0;
+  qsizetype depth = 0;
   constexpr bool separator(char16_t ch) const {
     return mode == Mode::Outside && depth == 0 && ch == u',';
   }
-  constexpr void advance(char16_t ch) {
+  constexpr bool advance(char16_t ch) {
     if (mode == Mode::Escaped) mode = Mode::Quoted;
     else if (mode == Mode::Quoted) {
       if (ch == u'\\') mode = Mode::Escaped;
       else if (ch == u'"') mode = Mode::Outside;
     } else if (ch == u'"') mode = Mode::Quoted;
     else if (ch == u'[' || ch == u'{') ++depth;
-    else if (ch == u']' || ch == u'}') --depth;
+    else if (ch == u']' || ch == u'}') {
+      if (!depth) return false;
+      --depth;
+    }
+    return true;
   }
 };
-QList<SourceEdit::Grant> fields(QStringView text, int expected) {
+QList<SourceEdit::Grant> fields(QStringView text, qsizetype expected) {
   const auto data = QJsonDocument::fromJson(text.toUtf8());
   if (!expected || !data.isArray() || data.array().size()!=expected) return {};
   QList<SourceEdit::Grant> result;
   result.reserve(expected);
   FieldScanner scanner;
-  int start=1;
-  const int end=int(text.size())-1;
-  for (int i=start; i<end; ++i) {
+  qsizetype start=1;
+  const qsizetype end=text.size()-1;
+  for (qsizetype i=start; i<end; ++i) {
     const auto ch=text[i].unicode();
     if (scanner.separator(ch)) {
       result.append({start,i});
       start=i+1;
     }
-    scanner.advance(ch);
+    if (!scanner.advance(ch)) return {};
   }
+  // The observed JSON count cannot certify raw UTF-16 boundaries.
+  if (scanner.mode != FieldScanner::Mode::Outside || scanner.depth != 0) return {};
   result.append({start,end});
   return result.size()==expected ? result : QList<SourceEdit::Grant>{};
 }

@@ -110,10 +110,10 @@ def fragments(m):
     empty=("if",("verbatim","first"),("rect",),
            ("isolateCellMarkup","this.markdown","left","right",("defaultValue","QString")))
     checked(early(route[0],empty)==("==","start","stop"),"separate two exposed code spans after deletion")
-    sep,lo,hi,branch=route[4]["inner"][-1]["inner"]
+    sep,lo,hi,branch=route[5]["inner"][-1]["inner"]
     expect(init(lo,"from"),("qMax","start",("b.position",)))
     expect(init(hi,"past"),("qMin","stop",("-",("+",("b.position",),("b.length",)),"1")))
-    leaf=branch["inner"][-1]["inner"][-1]
+    leaf=branch["inner"][-1]["inner"][-1]["inner"][-1]
     expect(leaf["inner"][0],("<","from","past"))
     expect(leaf["inner"][1]["inner"][0],("operator+=","value",("writeInlineSlice","b","from","past","pure")))
     returned(route[-1],("isolateCellMarkup","this.markdown","left","right",("move","value")))

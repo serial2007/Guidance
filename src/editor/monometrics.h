@@ -95,17 +95,26 @@ static_assert([] {
 constexpr bool validMetric(double value) {
   return value > 0.01 && value <= std::numeric_limits<int>::max() / 4.;
 }
+inline constexpr int TabColumns=4;
 constexpr qreal tabAdvance(qreal cell) {
-  return validMetric(cell) && cell > .25 ? 4 * cell : 1.;
+  return validMetric(cell) && cell > .25 ? TabColumns * cell : 1.;
+}
+inline const QString &indentation() {
+  static const QString spaces(TabColumns,u' ');
+  return spaces;
 }
 static_assert(!validMetric(-1) && !validMetric(0) && validMetric(7.125) &&
               !validMetric(std::numeric_limits<double>::quiet_NaN()) &&
               !validMetric(std::numeric_limits<double>::infinity()));
-inline qreal tabWidth(const QFont &font, const QPaintDevice *device) {
-  return tabAdvance(QFontMetricsF(font, device).horizontalAdvance(u'0'));
+// Use the advance of the actual indentation string. This includes
+// fractional advances. The basic grid and tab stops cannot pick different
+// glyphs as the unit of distance.
+inline qreal spaceCell(const QFontMetricsF &face) {
+  const auto four=face.horizontalAdvance(indentation());
+  if (validMetric(four/TabColumns)) return four/TabColumns;
+  const auto zero=face.horizontalAdvance(u'0');
+  return validMetric(zero) ? zero : face.horizontalAdvance(u'M');
 }
-
-static_assert(tabAdvance(7.25) == 29 && tabAdvance(0) == 1);
 
 constexpr bool isWideCodePoint(uint cp) {
   if (cp < 0x1100)
@@ -211,6 +220,20 @@ inline QFont makeFont(const QString &family, double pointSize) {
   return font;
 }
 
+// Syntax emphasis and a narrower CJK fallback do not change the
+// origin or pitch of the regular face. QTextEngine scales tab distances
+// by the device DPI, so express the measured width in nominal units.
+inline qreal tabWidth(const QFont &font,const QPaintDevice *device) {
+  const auto names=font.families();
+  const auto family=names.isEmpty() ? font.family() : names.front();
+  auto regular=makeFont(family,font.pointSizeF()>0 ? font.pointSizeF() : 1.);
+  if (font.pixelSize()>0) regular.setPixelSize(font.pixelSize());
+  const QFontMetricsF face(regular,device);
+  const qreal pitch=tabAdvance(spaceCell(face));
+  const auto scale=face.fontDpi()/QFontMetricsF(regular).fontDpi();
+  return validMetric(scale) ? pitch/scale : pitch;
+}
+
 template<class MetricsFace>
 inline bool fitsMonoMetrics(const MetricsFace &cjk,
                             const QFontMetricsF &mono) {
@@ -238,7 +261,7 @@ inline double fittedScale(const QFontMetricsF &mono, QFont font, bool wide, doub
     font.setPointSizeF(pointSize * scale);
     const QFontMetricsF metrics(font);
     return fitsMonoMetrics(metrics, mono) &&
-           (!wide || metrics.horizontalAdvance(u'中') <= 2 * mono.horizontalAdvance(u'0') + 0.01);
+           (!wide || metrics.horizontalAdvance(u'中') <= 2 * spaceCell(mono) + 0.01);
   };
   constexpr double lo = .35, hi = 1.;
   if (minimum >= hi || (minimum >= lo && !fits(minimum))) return 0.;
@@ -282,7 +305,7 @@ inline double fittedScale(const QFontMetricsF &mono, QFont font, bool wide, doub
       faces.insert(key,probe);
     }
     if (probe->face.isValid() && probe->glyph.size()==1 && probe->glyph.front()) {
-      const double capacity = 2 * mono.horizontalAdvance(u'0') + .01;
+      const double capacity = 2 * spaceCell(mono) + .01;
       const double pixels = pointSize * mono.fontDpi() / 72.;
       auto estimate = [&](double em) {
         probe->face.setPixelSize(em);
@@ -374,9 +397,7 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
   }
   const QFont mono = makeFont(monoFamily, pointSize);
   const QFontMetricsF monoMetrics(mono);
-  result.cell = monoMetrics.horizontalAdvance(QLatin1Char('0'));
-  if (!validMetric(result.cell))
-    result.cell = monoMetrics.horizontalAdvance(QLatin1Char('M'));
+  result.cell = spaceCell(monoMetrics);
   if (!validMetric(result.cell)) {
     cache.insert(key, new Metrics(result));
     return result;
@@ -478,7 +499,8 @@ inline bool fitRun(QTextCharFormat &format, const Metrics &metrics, bool wide) {
       const auto scale = fittedScale(regular, font, wide);
       if (scale > 0)
         font.setPointSizeF(size * scale);
-      const auto advance = QFontMetricsF(font).horizontalAdvance(wide ? u'中' : u'0');
+      const QFontMetricsF measured(font);
+      const auto advance = wide ? measured.horizontalAdvance(u'中') : spaceCell(measured);
       if (!validMetric(advance))
         return false;
       fit = new Fit{font.pointSizeF(), (wide ? 2 : 1) * metrics.cell - advance};

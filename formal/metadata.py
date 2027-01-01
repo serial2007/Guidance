@@ -8,10 +8,10 @@ import shlex
 import subprocess
 if __package__:
     from .native import checked, CLANG, ROOT
-    from .viewport import expr, unique, strip
+    from .viewport import expr, unique, strip, editor_declaration
 else:
     from native import checked, CLANG, ROOT
-    from viewport import expr, unique, strip
+    from viewport import expr, unique, strip, editor_declaration
 
 
 def definition(name):
@@ -53,7 +53,8 @@ def import_fields(record):
     sep, = body(member(record,"separator"))
     checked(returned(sep)==("&&", ("&&", ("==","this.mode","Outside"), ("==","this.depth","0")),
                             ("==","ch","44")), "outside top-level separator")
-    step, = body(member(record,"advance"))
+    step,success = body(member(record,"advance"))
+    checked(returned(success) is True, "advance result")
     guard, escape, otherwise = step["inner"]
     quoted, block, normal = otherwise["inner"]
     checked(expr(guard)==("==","this.mode","Escaped") and expr(escape)==("=","this.mode","Quoted")
@@ -63,7 +64,16 @@ def import_fields(record):
             return f"(orb {condition(term[1])} {condition(term[2])})"
         checked(term[:2]==("==","ch") and term[2].isdigit(),"code unit")
         return f"(Nat.eqb x {term[2]})"
+    closer = normal["inner"][2]["inner"][2]
+    test, close = closer["inner"]
+    underflow, decrease = close["inner"]
+    checked(expr(underflow["inner"][0]) == ("!", "this.depth") and
+            returned(underflow["inner"][1]) is False and expr(decrease) == ("--","this.depth"),
+            "an unmatched closer cannot wrap")
+    blocked = condition(expr(test))
     def action(n):
+        if n is close:
+            return "(Outside,d-1)"
         if n["kind"]=="IfStmt":
             test, yes, *no = n["inner"]
             other = action(no[0]) if no else 's'
@@ -79,6 +89,8 @@ Definition Scanner := (Mode*nat)%type.
 Definition top : Scanner := (Outside,0).
 Definition comma (s:Scanner) x :=
   match s with (Outside,0)=>Nat.eqb x 44 | _=>false end.
+Definition underflow (s:Scanner) x :=
+  match s with (Outside,0)=>{blocked} | _=>false end.
 Definition next (s:Scanner) x : Scanner :=
   let '(mode,d):=s in
   match mode with
@@ -154,3 +166,56 @@ Definition originalFrom pos width limit oldEnd newEnd :=
 
 def extract_metadata():
     return import_fields(definition("FieldScanner")) + import_search(definition("SourceEdit::Ownership"))
+
+
+def field_ranges(fn):
+    data, shape, result, reserve, scanner, start, end, loop, complete, final, done = body(fn)
+    empty = ("defaultValue","QList<SourceEdit::Grant>")
+    def guard(n):
+        condition,exit_ = n["inner"]
+        checked(n["kind"]=="IfStmt" and returned(exit_)==empty, "no partial array")
+        return expr(condition)
+    checked(expr(local(data,"data"))==("fromJson",("text.toUtf8",),"default") and
+            guard(shape)==("||",("||",("!","expected"),("!",("data.isArray",))),
+               ("!=",((("data.array",),"size"),),"expected")), "array arity")
+    checked(expr(local(result,"result"))==empty and expr(reserve)==("result.reserve","expected")
+            and expr(local(scanner,"scanner"))==("defaultValue","FieldScanner"),"start of scan")
+    initial,_,bound,step,iterate=loop["inner"]
+    checked(expr(local(start,"start"))=="1" and expr(local(end,"end"))==("-",("text.size",),"1")
+            and expr(local(initial,"i"))=="start" and expr(bound)==("<","i","end") and
+            expr(step)==("++","i"),"interior only")
+    checked(all(item["inner"][0]["type"]["qualType"].replace("const ","")=="qsizetype"
+                for item in [start,end,initial]), "native field offsets")
+    unit, separator, advance=iterate["inner"]
+    checked(expr(local(unit,"ch"))==((("operator[]","text","i"),"unicode"),) and
+            expr(separator["inner"][0])==("scanner.separator","ch") and
+            list(map(expr,separator["inner"][1]["inner"]))==
+                [("result.append",("fields","start","i")),("=","start",("+","i","1"))] and
+            guard(advance)==("!",("scanner.advance","ch")), "consume and remember raw fields")
+    checked(guard(complete)==("||",("!=","scanner.mode","Outside"),("!=","scanner.depth","0")) and
+            expr(final)==("result.append",("fields","start","end")) and
+            returned(done)==("if",("==",("result.size",),"expected"),"result",("rect",)),
+            "closed scanner and exact number of positions")
+    return """From Corelib Require Import Lists.ListDef.
+Require Import EditRender Metadata.
+Definition ended s:=match s with (Outside,0)=>true|_=>false end.
+Fixpoint slices (s:Scanner) start i (xs:Text) : option (list (nat*nat)) :=
+ match xs with
+ | []=>if ended s then Some [(start,i)] else None
+ | c::t=>if underflow s c then None else
+    if comma s c then option_map (cons (start,i)) (slices (next s c) (S i) (S i) t)
+    else slices (next s c) start (S i) t
+ end.
+Definition fields expected isArray count xs :=
+ if andb (andb (negb (Nat.eqb expected 0)) isArray) (Nat.eqb count expected) then
+ match slices top 1 1 xs with
+ | None=>None
+ | Some rs=>if Nat.eqb (length rs) expected then Some rs else None end
+ else None.
+"""
+
+
+def extract_field_ranges():
+    fn=editor_declaration("../document/edit.cpp","(anonymous namespace)::fields",
+                          "FunctionDecl","fields",definition=True)
+    return field_ranges(fn)

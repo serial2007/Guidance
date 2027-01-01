@@ -20,8 +20,8 @@ def extract_decoration():
 
 def lower(m):
     collect=m["collectDecorations"]
-    expect(init(collect[1],"layout"),("if","window",("window.paintLines",("block.blockNumber",)),("block.layout",)))
-    expect(collect[3],("collect","frame.highlights","block","layout","box",("frame.viewport.translated","frame.offset")))
+    expect(init(collect[0],"layout"),("visualLines","block"))
+    expect(collect[2],("collect","frame.highlights","block","layout","box",("frame.viewport.translated","frame.offset")))
     expect(collect[-1],("publish","segments","layout","frame.decorations"))
     returned(unique(m["sameBand"]),("&&",("==","a.row","b.row"),("==","a.kind","b.kind")))
     returned(unique(m["combine"]),("fields",("if",("==","kind","Under"),("qMax","a.y","b.y"),

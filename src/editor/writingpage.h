@@ -11,6 +11,7 @@
 #include "editor/batchprogress.h"
 #include "editor/dropinput.h"
 #include "editor/webformula.h"
+#include "editor/webcode.h"
 #include "editor/selectionmime.h"
 #include "editor/inputmethod.h"
 #include "editor/codescroll.h"
@@ -955,7 +956,8 @@ public:
   std::function<void(QTextDocument *)> zoomFragment;
   std::function<void(Rendering::BlockRange)> afterPaste;
   std::function<void()> formatAsMarkdown;
-  std::function<bool(const QString &)> pasteSourceRows;
+  using PasteTarget = ClipboardInput::Target<WritingPage>;
+  std::function<bool(const PasteTarget &,const QString &,const QTextDocument *)> pasteSourceRows;
   std::function<void(QTextTable *,bool,int,int)> beforeTableResize;
   std::function<void(QMenu &, int, const QString &)> linkMenu;
   std::function<void(QMenu &, const QPoint &)> readingMenu;
@@ -1463,10 +1465,10 @@ public:
   QRect bodyRowRect(const QTextCursor &c, QRect rect) const {
     const int step = surface.rowStep(c.block());
     if (step > 0) {
-      const auto line = c.block().layout()->lineForTextPosition(c.positionInBlock());
-      if (line.isValid()) {
+      const auto line = surface.lineBox(c);
+      if (line.number >= 0) {
         const auto rows = surface.readingRows(c.block());
-        const auto row = rows.value(line.lineNumber(), {line.lineNumber() * step, step});
+        const auto row = rows.value(line.number, {line.number * step, step});
         rect.moveTop(qRound(surface.blockOrigin(c.block()).y() + row.top));
         rect.setHeight(row.height);
       }
@@ -1525,8 +1527,8 @@ public:
       return {};
     auto rect = cursorRect(cursor);
     const auto b = cursor.block();
-    const auto line = b.layout()->lineForTextPosition(cursor.positionInBlock());
-    if (!line.isValid() || b.layout()->lineCount() < 2)
+    const auto *lines = Rendering::ViewportLayout::visualLines(b);
+    if (!lines || lines->lineCount() < 2 || surface.lineBox(cursor).number < 0)
       return {};
     const auto row = bodyRowRect(cursor, rect);
     rect.setTop(qMin(rect.top(), row.top()));
@@ -1587,9 +1589,9 @@ public:
       }
       const auto b = edge.block();
       const auto start = surface.blockOrigin(b);
-      const auto line = b.layout()->lineForTextPosition(pos - b.position());
-      if (line.isValid())
-        MonoMetrics::addSelection(area, b, start, selection, line.lineNumber());
+      const auto line = surface.lineBox(edge);
+      if (line.number >= 0)
+        MonoMetrics::addSelection(area, b, start, selection, line.number);
     };
     add(span.first);
     add(span.end - 1);
@@ -1676,7 +1678,8 @@ public:
     }
     alignTabGroups(first, stop);
   }
-  qreal tabGrid(const QTextCharFormat &format, bool code, const QTextDocument *doc) const {
+  struct TabPitch { qreal advance; bool fixed; };
+  TabPitch tabGrid(const QTextCharFormat &format, bool code, const QTextDocument *doc) const {
     auto font = format.font().resolve(doc->defaultFont());
     if (code || format.fontFixedPitch()) {
       const auto family = MonoMeta::family(format, codeFontFamily());
@@ -1685,7 +1688,7 @@ public:
         font.setPointSizeF(base * ZoomMeta::factor(doc));
       font.setFamilies({family});
       font.setLetterSpacing(QFont::AbsoluteSpacing, 0);
-      return MonoMetrics::tabWidth(font, viewport());
+      return {MonoMetrics::tabWidth(font,viewport()),true};
     }
     // Automatic Latin/CJK runs share a grid, even when the preceding
     // character switches script. A Song full-width glyph occupies one em.
@@ -1694,10 +1697,10 @@ public:
     else if (format.boolProperty(FontMeta::AutoFamily))
       font.setFamilies(doc->defaultFont().families());
     if (isMonospaceFamily(font.family()))
-      return MonoMetrics::tabWidth(font, viewport());
+      return {MonoMetrics::tabWidth(font,viewport()),true};
     const int em = font.pixelSize() > 0 ? font.pixelSize()
                                         : qRound(font.pointSizeF() * viewport()->logicalDpiY() / 72.0);
-    return 2 * qMax(1, em);
+    return {2.0*qMax(1,em),false};
   }
   void setTabGrid(const QTextBlock &b, QTextBlockFormat &f, int side = -1, bool metadataOnly = false) const {
     const auto text = b.text();
@@ -1708,22 +1711,35 @@ public:
     auto *table = QTextCursor(b).currentTable();
     const bool code = Markdown::verbatim(b);
     // Coalesce adjacent tabs using the same grid, even across script runs.
-    QList<QPair<int, qreal>> grids;
+    struct TabRun { int first; qreal step; int origin; };
+    QList<TabRun> grids;
+    int monoStart=-1;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       const auto fragment = it.fragment();
       const int start = fragment.position() - b.position();
+      const auto face=fragment.charFormat();
+      if (code) monoStart=0;
+      else if (!face.fontFixedPitch() || face.isImageFormat()) monoStart=-1;
+      else if (monoStart<0) monoStart=start;
       const int at = QStringView(text).mid(start, fragment.length()).indexOf(u'\t');
       if (at < 0)
         continue;
-      const auto step = tabGrid(fragment.charFormat(), code, doc);
-      if (grids.isEmpty() || grids.last().second != step)
-        grids.append({start + at, step});
+      const auto pitch=tabGrid(face,code,doc);
+      // A fixed-pitch body family also uses the column origin, even
+      // when there is no explicit inline-code span.
+      const int anchor=pitch.fixed ? qMax(0,monoStart) : -1;
+      if (grids.isEmpty() || grids.last().step!=pitch.advance || grids.last().origin!=anchor)
+        grids.append({start+at,pitch.advance,anchor});
       if (metadataOnly || code || text.indexOf('\t', start + fragment.length()) < 0)
         break;
     }
-    const auto grid = grids.first().second;
-    if (code && qFuzzyCompare(grid, doc->defaultTextOption().tabStopDistance()))
+    if (grids.isEmpty()) return;
+    const auto grid=grids.first().step;
+    if (code && qFuzzyCompare(grid,doc->defaultTextOption().tabStopDistance())) {
+      f.clearProperty(LayoutMeta::TabGrid);
+      if (!f.boolProperty(LayoutMeta::ScrollTabs)) f.clearProperty(QTextFormat::TabPositions);
       return;
+    }
     f.setProperty(LayoutMeta::TabGrid, grid);
     if (metadataOnly || f.boolProperty(LayoutMeta::ScrollTabs))
       return; // CodeScroll owns the translated stops while clipped.
@@ -1731,13 +1747,14 @@ public:
     const qreal indent = depth * doc->indentWidth() + f.textIndent();
     const qreal available = table ? Rendering::TableGeometry::cellWidth(table, b.position(), doc->textWidth()) : doc->textWidth();
     const qreal width = qMax(1.0, available - f.leftMargin() - f.rightMargin() - indent - 1);
-    const qreal offset = code || table ? 0 : f.leftMargin() + indent - surface.canvasInset() - (side < 0 ? currentSide : side);
+    const qreal margin=code || table ? 0 : f.leftMargin()+indent-surface.canvasInset()-(side<0 ? currentSide : side);
+    qreal offset=grids.first().origin<0 ? margin : 0;
     QList<QTextOption::Tab> stops;
-    auto next = [offset](qreal x, qreal step) {
+    auto next = [&offset](qreal x, qreal step) {
       return (qFloor((x + offset) / step) + 1) * step - offset;
     };
     qreal x = 0;
-    if (grids.size() > 1) {
+    if (grids.size()>1 || grids.first().origin>0) {
       // Qt accepts one stop list per paragraph. Shape the fields once to
       // find the next multiple of each tab's own grid, excluding earlier tabs.
       QTextLayout measure(b);
@@ -1747,24 +1764,31 @@ public:
       measure.setTextOption(option);
       measure.beginLayout();
       auto line = measure.createLine();
-      line.setNumColumns(b.length());
+      if (line.isValid()) line.setNumColumns(b.length());
       measure.endLayout();
+      if (!line.isValid()) return;
       int field = 0, run = 0;
       for (int i = tab; i >= 0; i = text.indexOf('\t', i + 1)) {
         if (run + 1 < grids.size() && i >= grids[run + 1].first)
           ++run;
-        x = next(x + qMax(0.0, line.cursorToX(i) - line.cursorToX(field)), grids[run].second);
+        const auto &lane=grids.at(run);
+        if (lane.origin<0) offset=margin;
+        else if (lane.origin>=field)
+          offset=-(x+qMax(0.,line.cursorToX(lane.origin)-line.cursorToX(field)));
+        x=next(x+qMax(0.,line.cursorToX(i)-line.cursorToX(field)),lane.step);
         if (x >= width)
           break;
         stops.append(QTextOption::Tab(x, QTextOption::LeftTab));
         field = i + 1;
       }
     }
-    for (x = next(x, grid); x < width; x += grid)
-      stops.append(QTextOption::Tab(x, QTextOption::LeftTab));
-    // One last stop at the text edge: Qt wraps subsequent tabs instead
-    // of falling back to its unrelated default interval in the margin.
-    stops.append(QTextOption::Tab(width, QTextOption::LeftTab));
+    const auto step=grids.last().origin>=0 ? grids.last().step : grid;
+    if (x<width) x=next(x,step);
+    for (;x<width;x+=step)
+      stops.append(QTextOption::Tab(x,QTextOption::LeftTab));
+    // Keep the last code stop on its grid. Inventing a margin stop
+    // makes the final tab narrower than the other columns.
+    stops.append(QTextOption::Tab(grids.last().origin>=0 ? x : width,QTextOption::LeftTab));
     f.setTabPositions(stops);
   }
   void alignTabGroups(QTextBlock first, QTextBlock stop) const {
@@ -2919,7 +2943,12 @@ public:
   std::function<void()> restoreNativeZoom;
   const Logical::BlockSummary *selectionIndex = nullptr;
   bool textOnly() const {
-    return selectionIndex ? selectionIndex->textOnly(textCursor()) : Markdown::sourceLine(textCursor().block());
+    const auto c=textCursor();
+    if (selectionIndex) return selectionIndex->textOnly(c);
+    const int a=c.selectionStart(),z=qMax(a,c.selectionEnd()-1);
+    for (auto b=document()->findBlock(a);b.isValid() && b.position()<=z;b=b.next())
+      if (Markdown::sourceLine(b)) return true;
+    return false;
   }
   std::function<bool()> supportsWindow;
 
@@ -3785,9 +3814,21 @@ public:
     }
     return {};
   }
+  bool readClipboardHtml(QTextDocument &fragment,const QString &html,const QString &plain) const {
+    if (Markdown::WebCode::read(fragment,html)) return true;
+    // An unverified fragment must not leak a token or overwrite the
+    // selection with a different set of objects. Warn before fallback.
+    QToolTip::showText(mapToGlobal(rect().center()),plain.isEmpty()
+        ? QStringLiteral("无法确认剪贴板代码的位置，已保留原选区。")
+        : QStringLiteral("无法确认剪贴板代码的位置，改用纯文本粘贴。"));
+    return false;
+  }
   static QString clipboardText(const QString &html) {
-    return EditHistory::textUnits(QTextDocumentFragment::fromHtml(Markdown::independentCells(html)).toRawText(),
-                                  EditHistory::TextSpace::PlainClipboard);
+    QTextDocument fragment;
+    fragment.setLayoutEnabled(false);
+    fragment.setUndoRedoEnabled(false);
+    if (!Markdown::WebCode::read(fragment,html)) Markdown::readHtml(fragment,html);
+    return EditHistory::captureUnits(&fragment,EditHistory::TextSpace::PlainClipboard);
   }
   QString htmlVisibleText(const QString &html, bool *grid=nullptr) const {
     if (html.isEmpty())
@@ -3890,12 +3931,9 @@ public:
     bool onlySource = true;
     bool hasSource = false;
   };
-  SelectedText selectionPlainText(const QTextCursor &c) const {
+  SelectedText selectionPlainText(const Logical::Selection &selection) const {
     auto *doc = document();
-    if (!doc || !c.hasSelection())
-      return {};
-    const Logical::Selection selection(c);
-    if (!selection.current(doc))
+    if (!doc || !selection.current(doc))
       return {};
     SelectedText value;
     auto &result = value.text;
@@ -3904,8 +3942,8 @@ public:
       const bool source = Markdown::sourceLine(b);
       value.onlySource &= source;
       value.hasSource |= source;
-      if (source) {
-        // Source rows own literal units even if Qt retained a previous
+      if (source || Markdown::code(b)) {
+        // Literal rows own their selected units even if Qt retained a previous
         // object's presentation. The block separator is emitted below.
         if (start < end) result += EditHistory::captureUnits(doc, start, end-start);
       } else {
@@ -3930,6 +3968,7 @@ public:
     });
     if (selection.rectangular() && result.endsWith('\n'))
       result.chop(1);
+    result.replace(QChar::LineSeparator,u'\n');
     return value;
   }
   static QTextCharFormat selectedObjectFormat(QTextCursor cursor) {
@@ -3940,7 +3979,8 @@ public:
   QMimeData *selectionMime(bool rich, CopyTarget target = CopyTarget::Formatted) const {
     const auto c = textCursor();
     auto *doc = document();
-    const auto selection = selectionPlainText(c);
+    const Logical::Selection range(c);
+    const auto selection = selectionPlainText(range);
     if (EditKernel::copySource(selection.hasSource,selection.onlySource))
       return EditorInput::sourceMime(selection.text, rich);
     const auto &plain = selection.text;
@@ -3957,12 +3997,8 @@ public:
     fragmentDoc.setDefaultFont(doc->defaultFont());
     fragmentDoc.setProperty("guidanceZoomFactor", ZoomMeta::factor(doc));
     QTextCursor fc(&fragmentDoc);
-    fc.insertFragment(QTextDocumentFragment(c));
-    const auto first = doc->findBlock(c.selectionStart());
-    if (first.isValid() && !first.textList() && !QTextCursor(first).currentTable() &&
-        (c.selectionStart() == first.position() || Markdown::sourceLine(first))) {
-      QTextCursor(fragmentDoc.begin()).setBlockFormat(first.blockFormat());
-    }
+    Markdown::copySelection(fc,range);
+    if (!range.current(doc)) return mime;
     // Mixed selections keep surrounding objects and rich runs. Strip the
     // error row's grid, shading and syntax ink on the detached copy only.
     if (selection.hasSource) {
@@ -4116,17 +4152,12 @@ public:
         fc.insertText(QString(it->text).replace('\n', QChar::LineSeparator), it->format);
     }
     fc.endEditBlock();
-    auto html = Ruby::toHtml(&fragmentDoc, true);
-    // Office consumers may import only the marked fragment. Qt places the
-    // markers inside the first and last paragraph, losing list/table wrappers.
-    html.remove("<!--StartFragment-->").remove("<!--EndFragment-->");
-    html.replace("<body>", "<body><!--StartFragment-->");
-    html.replace("</body>", "<!--EndFragment--></body>");
+    mime->setText(plain);
+    const auto html=Ruby::toHtml(&fragmentDoc,true);
     mime->setHtml(html);
     if (rich)
-      mime->setData("text/markdown", markdown);
+      mime->setData("text/markdown",markdown);
     addNative();
-    mime->setText(plain);
     return mime;
   }
   QMimeData *createMimeDataFromSelection() const override {
@@ -4249,7 +4280,57 @@ public:
                             bool imagesPrepared = false) {
     return pasteText(ClipboardInput::Target(this), pasted, forceMarkdown, imagesPrepared);
   }
-  using PasteTarget = ClipboardInput::Target<WritingPage>;
+  // Literal insertion is a property of the entire replacement, never
+  // of whichever endpoint happens to be the focus. A partial overlap
+  // with a code span cannot turn a mixed selection into one program.
+  bool literalTarget(const QTextCursor &c) const {
+    if (c.hasComplexSelection()) return false;
+    if (textOnly()) return true;
+    if (!c.hasSelection())
+      return Markdown::verbatim(c.block()) ||
+             (!currentCharFormat().isImageFormat() && currentCharFormat().fontFixedPitch());
+    const int a=c.selectionStart(),z=c.selectionEnd();
+    auto b=document()->findBlock(a);
+    if (Markdown::verbatim(b)) {
+      while (b.position()+b.length()<=z) {
+        if (!Markdown::sameVerbatim(b,b.next())) return false;
+        b=b.next();
+      }
+      return true;
+    }
+    if (z>=b.position()+b.length()) return false;
+    for (const auto &range : Formatting::inlineCodeRanges(b))
+      if (ScopeKernel::inside(a,z,range.first,range.second)) return true;
+    return false;
+  }
+  void pasteLiteral(const PasteTarget &grant,QTextCursor c,const QString &input,bool literal,int start) {
+    const auto head=document()->findBlock(start);
+    const bool span=literal && !textOnly() && !Markdown::verbatim(head);
+    auto text=input;
+    auto face=currentCharFormat();
+    if (span) {
+      text.replace(u'\n',QChar::LineSeparator);
+      if (c.hasSelection()) {
+        QTextCursor first(head);
+        first.setPosition(start+1);
+        face=first.charFormat();
+      }
+    }
+    commitPaste(grant,[&] {
+      history.applyText(c,text,[&] {
+        const auto style=inputFormat();
+        beginReplacement(c);
+        if (span) c.insertText(text,face);
+        else if (literal) c.insertText(text);
+        else Formatting::insertProse(c,text,style);
+        c.endEditBlock();
+      });
+      setTextCursor(c);
+      if (!literal) finishPaste(start);
+      else if (codeCheckTimer.isActive() && !layoutTimer.isActive()) applyMonoMetrics(c.block());
+      else reflowLayout();
+    });
+  }
   bool pasteText(const PasteTarget &grant, const QString &pasted, bool forceMarkdown,
                  bool imagesPrepared = false) {
     if (pasted.isEmpty())
@@ -4257,32 +4338,17 @@ public:
     if (!grant.current()) return true;
     auto c = textCursor();
     const int start = c.selectionStart();
-    const bool literalCode = textOnly() || Markdown::code(c.block()) || c.charFormat().fontFixedPitch();
+    const bool literalCode=literalTarget(c);
     const bool insertAsSource =
         !forceMarkdown &&
         preferences().value("insertAsSource", false).toBool();
     if (literalCode || insertAsSource) {
-      commitPaste(grant, [&] {
-        history.applyText(c,pasted,[&] {
-          const auto style = inputFormat();
-          beginReplacement(c);
-          if (literalCode) c.insertText(pasted);
-          else Formatting::insertProse(c,pasted,style);
-          c.endEditBlock();
-        });
-        setTextCursor(c);
-        if (!literalCode)
-          finishPaste(start);
-        else if (codeCheckTimer.isActive() && !layoutTimer.isActive())
-          applyMonoMetrics(c.block());
-        else
-          reflowLayout();
-      });
+      pasteLiteral(grant,c,pasted,literalCode,start);
       return true;
     }
     // A source preview is not a styled fragment. Parse at the destination
-    // before any CSS stripping or QTextDocumentFragment conversion.
-    if (pasteSourceRows && pasteSourceRows(pasted)) return true;
+    // before any CSS stripping or detached fragment conversion.
+    if (pasteSourceRows && pasteSourceRows(grant,pasted,nullptr)) return true;
     if (!grant.current()) return true;
     QString markdownText = pasted;
     static const QRegularExpression styledTag(
@@ -4330,7 +4396,7 @@ public:
     if (!imagesPrepared && !preparePastedImages(grant, temp)) return true;
     if (EditorInput::emptyPaste(temp))
       return false;
-    commitPaste(grant, [&] { insertBodyFragment(temp, false); });
+    commitFragment(grant,temp,false);
     return true;
   }
   template<class Edit>
@@ -4351,11 +4417,11 @@ public:
     }
     Markdown::WebFormula math;
     const QString html = math.prepare(webImages(mime->html()));
-    if (math.hasSources() || html.contains(u"<table",Qt::CaseInsensitive)) {
+    if (math.hasSources() || Markdown::WebCode::present(html) || htmlHasStructuredContent(html)) {
       QTextDocument grid;
       grid.setBaseUrl(clipboardBase(html,mime));
-      Markdown::readHtml(grid,html);
-      if (math.hasSources() || !Markdown::tables(&grid).isEmpty()) {
+      if (!readClipboardHtml(grid,html,mime->text())) return {};
+      if (math.hasSources() || !EditorInput::emptyPaste(grid)) {
         Markdown::flattenNestedTables(&grid);
         normalizeWebBody(grid,mime->text());
         normalizeWebLinks(grid,!grid.baseUrl().isLocalFile());
@@ -4373,7 +4439,7 @@ public:
     QTextDocument fragment;
     fragment.setBaseUrl(clipboardBase(html, mime));
     if (hasImage) {
-      Markdown::readHtml(fragment,html);
+      if (!readClipboardHtml(fragment,html,mime->text())) return {};
       Markdown::flattenNestedTables(&fragment);
       normalizeWebLinks(fragment, !fragment.baseUrl().isLocalFile());
     }
@@ -4442,7 +4508,7 @@ public:
   // A clipboard can offer a table alongside TSV or a Markdown caption.
   // Inspect the structured alternatives before choosing a fallback flavor.
   bool acceptsTableMime(const QMimeData *mime, Paste mode, const QTextCursor &target) {
-    if (mode == Paste::Plain || Markdown::verbatim(target.block()) || target.charFormat().fontFixedPitch())
+    if (mode == Paste::Plain || literalTarget(target))
       return true;
     QTextDocument incoming;
     incoming.setLayoutEnabled(false);
@@ -4450,9 +4516,9 @@ public:
     auto allowed = [&](const QString &text, bool html) {
       if (!text.contains('<') && (html || !text.contains('|')))
         return true;
-      if (html)
-        Markdown::readHtml(incoming,text);
-      else
+      if (html) {
+        if (!Markdown::WebCode::read(incoming,text)) return true; // no table will be imported
+      } else
         Markdown::read(&incoming, RawCode::normalized(text));
       return acceptTableFragment(this, target, incoming);
     };
@@ -4462,7 +4528,7 @@ public:
       return false;
     // The plain alternative of a code block omits its fences. Only parse
     // that alternative when it is actually the source of Markdown.
-    const auto markdown = ClipboardInput::markdown(mime);
+    const auto markdown = Markdown::WebCode::formatted(mime,ClipboardInput::markdown(mime));
     if (!markdown.isEmpty())
       return allowed(markdown, false);
     return !rich.isEmpty() || (mode == Paste::Rich && htmlHasStructuredContent(html)) ||
@@ -4481,13 +4547,13 @@ public:
   // Resolve clipboard formats, prompts and remote resources before an
   // input range or history block is opened. Only a completed insertion
   // and its optional readings may share the replacement's undo unit.
-  void commitPaste(const PasteTarget &grant, const std::function<void()> &insert) {
+  void commitPaste(const PasteTarget &grant, const std::function<void()> &insert,bool annotated=false) {
     if (!grant.current()) return;
     grant.committing();
     const auto destination = textCursor();
-    const auto intent = inputRange.bind(destination, !automaticReading);
+    const auto intent = inputRange.bind(destination, !automaticReading || annotated);
     const auto replacement = history.expectReplacement(destination);
-    if (!automaticReading || textOnly() || Markdown::code(destination.block()) || currentCharFormat().fontFixedPitch())
+    if (!automaticReading || annotated || literalTarget(destination))
       return insert();
     // Track what was actually inserted after parsing Markdown or rich text.
     // A replacement, its generated readings and context updates undo together.
@@ -4506,11 +4572,61 @@ public:
       history.setUndoSelection(anchor, position);
     finishLayout();
   }
+  // Only the detached selection is encoded. Feed exactly that spelling
+  // to the destination parser before Qt can merge its boundary formats.
+  void commitFragment(const PasteTarget &grant,QTextDocument &fragment,bool rich) {
+    if (!grant.current()) return;
+    splitHeadingImages(&fragment);
+    const bool structural=pasteSourceRows && (fragment.blockCount()>1 || !Markdown::bodyLine(fragment.begin()));
+    const bool annotated=structural && automaticReading;
+    if (structural) {
+      if (annotated) {
+        QTextCursor all(&fragment);
+        all.select(QTextCursor::Document);
+        Readings::annotate(all,readingLanguage(),Readings::Action::Typed,readingCategories());
+      }
+      const auto spelling=Markdown::writeInsertedFrames(fragment.begin(),fragment.lastBlock(),pureMarkdown);
+      if (!spelling.isEmpty() && pasteSourceRows(grant,spelling,&fragment)) return;
+    }
+    commitPaste(grant,[&] { insertBodyFragment(fragment,rich); },annotated);
+  }
+  // Inserting a file must not bypass the selection, resource and
+  // document-structure contracts of the corresponding clipboard flavor.
+  void insertDocument(const PasteTarget &grant,const QString &name,const QString &content) {
+    if (!grant.current() || content.isEmpty()) return;
+    const auto suffix=QFileInfo(name).suffix().toLower();
+    const bool html=suffix.startsWith("htm");
+    const bool markdown=suffix=="md" || suffix=="markdown";
+    const bool literal=literalTarget(textCursor());
+    const bool asSource=preferences().value("insertAsSource",false).toBool();
+    bool fenced=false;
+    if (!literal && !asSource && !markdown && !html) {
+      for (auto line:QStringView(content).tokenize(u'\n')) {
+        if (!RawCode::FenceBoundary::read(line).marker) continue;
+        fenced=true;
+        break;
+      }
+    }
+    QMimeData mime;
+    switch (ClipboardKernel::fileMode(literal,asSource,html,markdown,fenced)) {
+    case ClipboardKernel::FileMode::FileLiteral:
+      return pasteLiteral(grant,textCursor(),content,literal,textCursor().selectionStart());
+    case ClipboardKernel::FileMode::FileWeb:
+      mime.setHtml(content);
+      return insertClipboard(grant,&mime,Paste::Rich,QUrl::fromLocalFile(name));
+    case ClipboardKernel::FileMode::FileMarkup:
+      pasteText(grant,content,true);
+      return;
+    case ClipboardKernel::FileMode::FileText:
+      mime.setText(content);
+      return insertClipboard(grant,&mime,Paste::Plain,{});
+    }
+  }
   void insertClipboard(const PasteTarget &grant, const QMimeData *mime, Paste mode, const QUrl &origin) {
     if (!grant.current()) return;
     const auto target = textCursor();
     const int pasteStart = target.selectionStart();
-    if (textOnly() || Markdown::code(target.block()) || currentCharFormat().fontFixedPitch()) {
+    if (literalTarget(target)) {
       // Protect code before handling internal fragments, CSS or image URLs.
       auto text = RawCode::normalized(mime->text());
       if (text.isEmpty() && mime->hasHtml())
@@ -4523,7 +4639,8 @@ public:
         pasteText(grant, text, false);
       return;
     }
-    const auto markdown = RawCode::normalized(ClipboardInput::markdown(mime));
+    const auto supplied=RawCode::normalized(ClipboardInput::markdown(mime));
+    const auto markdown=mode==Paste::Plain ? supplied : Markdown::WebCode::formatted(mime,supplied);
     auto plain = RawCode::normalized(mime->text());
     if (mode==Paste::Plain && plain.isEmpty())
       plain=markdown.isEmpty() ? clipboardText(mime->html()).remove(QChar::ObjectReplacementCharacter) : markdown;
@@ -4573,7 +4690,7 @@ public:
           return;
         }
         normalizeHeadings(&temp, document()->defaultFont().pointSizeF() / ZoomMeta::factor(document()), 1, false);
-        commitPaste(grant, [&] { insertBodyFragment(temp, true); });
+        commitFragment(grant,temp,true);
         return;
       }
     }
@@ -4581,12 +4698,13 @@ public:
     const QString html = math.prepare(webImages(officeLists(mime->html())));
     const bool htmlImage = html.contains("<img", Qt::CaseInsensitive);
     bool webGrid=false;
-    const bool imageOnly = htmlVisibleText(html,&webGrid).isEmpty() && !webGrid && !math.hasSources();
+    const bool webCode=Markdown::WebCode::present(html);
+    const bool imageOnly = htmlVisibleText(html,&webGrid).isEmpty() && !webGrid && !math.hasSources() && !webCode;
     const bool preferMarkdown = PasteFormulaKernel::prefer(mode!=Paste::Plain,!markdown.isEmpty(),htmlImage,
         imageOnly,webGrid,webGrid && !markdown.isEmpty() && !SourceFormat::tableRows(markdown).isEmpty());
     // A language or file type never turns program text into a block.
     // Only Markdown structure or an existing code destination can do so.
-    const bool structured = webGrid || htmlHasStructuredContent(html);
+    const bool structured = webGrid || webCode || math.hasSources() || htmlHasStructuredContent(html);
     if (preferMarkdown) {
       pasteMarkdownFlavor(markdown);
       return;
@@ -4635,7 +4753,7 @@ public:
     // With no text or Markdown alternative, import visible HTML through
     // the same structured path. Empty browser scaffolding is not an edit.
     const bool htmlFallback = ClipboardKernel::externalMarkup(
-        mode == Paste::Markdown,plain.isEmpty(),imageOnly,webGrid);
+        mode == Paste::Markdown,plain.isEmpty(),imageOnly,structured);
     if (!html.isEmpty() && (mode == Paste::Rich || htmlFallback ||
                             ((imageOnly || mode == Paste::Markdown) && !formulaSource && htmlImage))) {
       if (!plain.isEmpty() && !structured && looksLikeMarkdown(plain)) {
@@ -4646,11 +4764,12 @@ public:
       fragment.setBaseUrl(clipboardBase(html, mime, origin));
       fragment.setDefaultFont(document()->defaultFont());
       const bool asMarkdown = (markdownDefault || mode == Paste::Markdown) && !imageOnly;
+      // Strip web styles before Qt turns CSS into semantic emphasis.
       if (asMarkdown) {
-        // Strip web styles before Qt turns CSS into semantic emphasis.
-        Markdown::readHtml(fragment,Markdown::WebMarkup::project(html,Markdown::WebMarkup::Mode::Strip));
+        if (!readClipboardHtml(fragment,Markdown::WebMarkup::project(html,Markdown::WebMarkup::Mode::Strip),plain))
+          return pasteFallback();
       } else {
-        Markdown::readHtml(fragment,normalizeClipboardHtml(html));
+        if (!readClipboardHtml(fragment,normalizeClipboardHtml(html),plain)) return pasteFallback();
       }
       if (!acceptTableFragment(this, target, fragment))
         return;
@@ -4672,7 +4791,7 @@ public:
       if (EditorInput::emptyPaste(fragment))
         return pasteFallback();
       if (mode == Paste::Rich && !markdownDefault)
-        return commitPaste(grant, [&] { insertBodyFragment(fragment, true); });
+        return commitFragment(grant,fragment,true);
       commitPaste(grant, [&] {
         auto c = textCursor();
         // Use the destination's text style. Only the image reference and alt
@@ -4795,7 +4914,7 @@ public:
     if (mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
       return false;
     const int key = event->key();
-    const QString unit = QStringLiteral("    ");
+    const auto &unit=MonoMetrics::indentation();
     const bool lineBreak = key == Qt::Key_Return || key == Qt::Key_Enter;
     const bool reverseTab = key == Qt::Key_Backtab ||
                             (key == Qt::Key_Tab &&
@@ -5250,12 +5369,11 @@ public:
       target.clearProperty(QTextFormat::BlockBottomMargin);
   }
   // Query the selection before beginEditBlock increments Qt's revision.
-  // Native fragment insertion handles a non-prose selection itself.
-  void beginReplacement(QTextCursor &c, bool fragment = false) {
+  void beginReplacement(QTextCursor &c) {
     const bool joinLines = selectedBodyLines(c);
     c.beginEditBlock();
     if (!joinLines) {
-      if (!fragment && c.hasSelection())
+      if (c.hasSelection())
         c.removeSelectedText();
       return;
     }
@@ -5287,31 +5405,21 @@ public:
     const auto intent = inputRange.bind(c, !automaticReading);
     const auto replacement = history.expectReplacement(c);
     const int pasteStart = c.selectionStart();
-    // An imported code block owns its entire first and last paragraph.
-    // Split only where text survives the replacement, within the same
-    // Edit. Otherwise Qt merges the outer runs with the surrounding prose.
-    const bool startsCode = Markdown::verbatim(fragment.begin());
-    const bool endsCode = Markdown::verbatim(fragment.lastBlock());
-    beginReplacement(c, rich && !startsCode && !endsCode);
-    if (startsCode && !c.atBlockStart())
-      c.insertBlock();
-    if (endsCode && !c.atBlockEnd()) {
-      const int edge = c.position();
-      c.insertBlock(c.blockFormat(), c.blockCharFormat());
+    // Split around structural owners before installing content. The
+    // paragraph before a table is shared with its opening frame.
+    const auto head=fragment.begin(), end=fragment.lastBlock();
+    const bool standalone=!Markdown::bodyLine(head) || Markdown::verbatim(head);
+    const bool terminal=!Markdown::bodyLine(end) || Markdown::verbatim(end);
+    beginReplacement(c);
+    if (standalone && !c.atBlockStart()) c.insertBlock();
+    if (terminal && !c.atBlockEnd()) {
+      const int edge=c.position();
+      c.insertBlock(c.blockFormat(),c.blockCharFormat());
       c.setPosition(edge);
     }
-    if (startsCode || (!rich && c.block().text().isEmpty() && !fragment.begin().textList() &&
-        (fragment.begin().blockFormat().headingLevel() ||
-         fragment.begin().blockFormat().intProperty(QTextFormat::BlockQuoteLevel))))
-      c.setBlockFormat(fragment.begin().blockFormat());
-    splitHeadingImages(&fragment);
-    // RichDocument and CSS carry logical sizes. Scale only the incoming
-    // fragment, before insertion, so undo/redo sees the same size metadata.
-    if (zoomFragment)
-      zoomFragment(&fragment);
-    if (c.block().text().isEmpty() && fragment.begin().blockFormat().headingLevel() &&
-        !fragment.begin().textList())
-      c.setBlockFormat(fragment.begin().blockFormat());
+    if (zoomFragment) zoomFragment(&fragment);
+    const bool mergeFirst=!standalone && (!rich || joinTable || c.block().length()!=1 ||
+                                          !Markdown::bodyLine(c.block()));
     const bool multiline = !joinTable && fragment.blockCount() > 1 && Markdown::bodyLine(c.block()) &&
                            Markdown::bodyLine(fragment.begin()) && Markdown::bodyLine(fragment.lastBlock());
     const auto tail = LayoutMeta::logicalSpacing(c.blockFormat());
@@ -5321,25 +5429,12 @@ public:
       copySeparator(first, incoming);
       c.setBlockFormat(first);
     }
-    // Qt may split off an empty paragraph before a leading list even
-    // when the insertion already starts at a paragraph boundary. Only
-    // consume a separator created by this insertion, never a source line.
-    const int start = c.selectionStart();
-    const bool startsList = fragment.begin().textList() && !c.hasComplexSelection() &&
-                            document()->findBlock(start).position() == start;
-    c.insertFragment(QTextDocumentFragment(&fragment));
+    c=Markdown::installContents(c,fragment,mergeFirst);
     if (joinTable) {
       QTextCursor first(document());
       first.setPosition(pasteStart + 1);
       if (auto *table = first.currentTable())
         table->setProperty("guidanceParagraphBefore", true);
-    }
-    if (startsList) {
-      const auto gap = document()->findBlock(start);
-      const auto first = gap.next();
-      if (gap.length() == 1 && first.isValid() && first.position() < c.position() &&
-          first.textList() && Markdown::bodyLine(gap))
-        QTextCursor(gap).deleteChar();
     }
     if (multiline && Markdown::bodyLine(c.block())) {
       auto last = LayoutMeta::logicalSpacing(c.blockFormat());
@@ -5349,7 +5444,7 @@ public:
       c.setBlockFormat(last);
     }
     c.endEditBlock();
-    if (joinTable && !automaticReading)
+    if (joinTable)
       history.setUndoSelection(anchor, position);
     setTextCursor(c);
     finishPaste(pasteStart);
@@ -6345,7 +6440,9 @@ public:
     const auto object = surface.lineBox(cursor, 1);
     if (object.number < 0) return {};
     QRectF frame(object.bounds.topLeft(), QSizeF(img.width(), img.height()));
-    const auto line = cursor.block().layout()->lineAt(object.number);
+    const auto *lines=Rendering::ViewportLayout::visualLines(cursor.block());
+    if (!lines || object.number>=lines->lineCount()) return {};
+    const auto line=lines->lineAt(object.number);
     if (line.isValid() && !FormulaMeta::formulaOnlyLine(cursor.block(), line))
       frame.translate(0, object.ascent - FormulaMeta::baselineFromTop(img, object.ascent));
     return frame;
@@ -6400,8 +6497,8 @@ public:
     if (!b.isValid() || lookupStart + lookupLength >= b.position() + b.length())
       return ink;
     const auto origin = document()->documentLayout()->blockBoundingRect(b).topLeft();
-    const auto *layout = b.layout();
-    if (!layout->preeditAreaText().isEmpty())
+    const auto *layout=Rendering::ViewportLayout::visualLines(b);
+    if (!layout || !layout->preeditAreaText().isEmpty())
       return ink;
     const int from = lookupStart - b.position(), to = from + lookupLength;
     auto line = layout->lineForTextPosition(from);
@@ -6463,7 +6560,7 @@ public:
       const auto run = codeScroll.fences.span(b.blockNumber());
       if (!run.valid()) continue;
       const int n = b.blockNumber() - run.first + 1;
-      const auto rect = surface.lineBox(QTextCursor(b)).bounds;
+      const auto rect=row.firstLine.translated(-frame.offset);
       if (rect.height() <= 0 || rect.bottom() < 0 || rect.top() >= viewport()->height())
         continue;
       p.drawText(QRectF(rect.left() - gutter, rect.top(), gutter - 8, rect.height()),
@@ -6837,8 +6934,9 @@ public:
             return;
           }
         }
-        if (Markdown::code(b) && b.layout()->lineCount()) {
-          const auto line = b.layout()->lineForTextPosition(hit.positionInBlock());
+        const auto *lines=Rendering::ViewportLayout::visualLines(b);
+        if (Markdown::code(b) && lines && lines->lineCount()) {
+          const auto line=lines->lineForTextPosition(hit.positionInBlock());
           const qreal right = hit.currentTable() ? box.right() :
               document()->textWidth() - b.blockFormat().rightMargin() - horizontalScrollBar()->value();
           const bool beyondText = line.isValid() &&

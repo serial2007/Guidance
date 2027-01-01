@@ -209,7 +209,7 @@ def grid_program(m):
     expect(t[42],("c.removeSelectedText",))
     expect(t[43],("c.setBlockFormat",("if","keepAnchor","oldFormat",("standardParagraphFormat","doc"))))
     expect(t[44],("c.setBlockCharFormat",("if","keepAnchor","oldMarker",("rect",))))
-    expect(t[45],("c.insertFragment",("construct","QTextDocumentFragment",("parsed.get",))))
+    expect(t[45],("installContents","c",("operator*","parsed"),"keepAnchor"))
     expect(t[46],("c.endEditBlock",))
     var(47,"visible","this.bodyBaseline.visible.text")
     var(48,"value",("captureUnits",("parsed.get",),"BodyIndex"))

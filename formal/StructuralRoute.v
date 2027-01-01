@@ -26,7 +26,7 @@ Definition agreesWith pure a b :=
  map (visibleGrid pure) (tables a)=map (visibleGrid pure) (tables b).
 Theorem equivalent_iff pure a b : equivalent pure a b=true <-> agreesWith pure a b.
 Proof.
- unfold equivalent,agreesWith. split.
+ unfold equivalent,renderGate,agreesWith. split.
  - intro H. apply andb_iff in H as [L R]. apply andb_iff in L as [T _].
    apply andb_iff in R as [G U]. apply equal_iff in T. apply grid_keys in G.
    apply same_owner_iff in U as [Y N]. auto.
@@ -37,35 +37,87 @@ Proof.
    + apply same_owner_iff. auto.
 Qed.
 
-Theorem structural_iff current sized pure view parse draft candidate :
- structuralSpelling current sized pure view parse draft=Some candidate <->
- current=true /\ sized=true /\ draft=Some candidate /\ agreesWith pure view (parse candidate).
+Theorem structural_iff current sized hit draft candidate :
+ structuralSpelling current sized hit draft=Some candidate <->
+ current=true /\ sized=true /\ draft=Some candidate /\ hit candidate=true.
 Proof.
  unfold structuralSpelling. split.
  - destruct current,sized;try discriminate. destruct draft as [x|];[|discriminate].
-   cbn [andb]. destruct (equivalent _ _ _) eqn:E;[|discriminate].
-   intro H. injection H as H. subst x. apply equivalent_iff in E. auto.
- - intros [-> [-> [-> A]]]. apply equivalent_iff in A. now rewrite A.
+   cbn [andb]. destruct (hit x) eqn:E;[|discriminate].
+   intro H. injection H as H. subst x. auto.
+ - intros [-> [-> [-> A]]]. now rewrite A.
 Qed.
 
-(* This checks every optional path other than the separately handled
-   literal cell. The general writer remains a total value, not an error. *)
-Theorem structural_or_general current sized pure view parse draft sibling old general same :
- let hit:=fun wire=>equivalent pure view (parse wire) in
- let option_:=structuralSpelling current sized pure view parse draft in
- let result:=projectBody None option_ sibling old general same hit in
- agreesWith pure view (parse result) \/ result=general.
+(* Rejected attempts carry the exact live export to recovery. Only
+   a successful replay of the very same wire gives a staging candidate. *)
+Definition replayed (check:Text->bool) (output:Text) (r:Offer) :=
+ if snd r then check (fst r)=true else fst r=output.
+
+Lemma try_replay check output wire more :
+ replayed check output more -> replayed check output (tryWire check wire more).
 Proof.
- intros hit option_ result. unfold result. cbn [projectBody].
- destruct option_ as [x|] eqn:E.
- - left. unfold option_ in E. apply structural_iff in E. tauto.
- - unfold hit. destruct sibling as [text|].
-   + destruct (equivalent pure view (parse text)) eqn:C.
-     * left. now apply equivalent_iff.
-     * destruct (andb _ _) eqn:A;[left|now right].
-       apply andb_iff in A as [_ U]. now apply equivalent_iff.
-   + destruct (andb _ _) eqn:A;[left|now right].
-     apply andb_iff in A as [_ U]. now apply equivalent_iff.
+ intros A. destruct wire as [x|];[|exact A]. cbn [tryWire].
+ destruct (check x) eqn:E;[exact E|exact A].
+Qed.
+
+Theorem baseline_replay old prev visible text output absent a check :
+ replayed check output (baselineOffer old prev visible text output absent a check).
+Proof.
+ unfold baselineOffer. destruct (directOutput _ _ _ _ _ _).
+ - unfold replayed. cbn. now destruct (check output).
+ - assert (M:replayed check output (output,false)) by reflexivity.
+   assert (I:replayed check output
+     (if orb (equal visible text) (negb (balanced a output)) then (output,false)
+      else if insertionsOnly a then tryWire check (expanded a) (output,false) else (output,false))).
+   { destruct (orb _ _);[exact M|]. destruct (insertionsOnly a);auto using try_replay. }
+   destruct (equal visible text) eqn:E; [|apply try_replay,try_replay];
+    destruct (merged a) as [x|];try exact I;
+    destruct (orb (equal x output) (balanced a x)); [apply try_replay| |apply try_replay| ];exact I.
+Qed.
+
+Lemma cell_cut check x rest :
+ (forall y,rest=Some y->check y=true) ->
+ forall y,checkedWire check x rest=Some y->check y=true.
+Proof.
+ intro R. destruct x as [z|];[|exact R]. cbn [checkedWire].
+ destruct (check z) eqn:E;[|exact R]. intros y H. now injection H as <-.
+Qed.
+
+Theorem literal_replay c check :
+ forall y,cellOffer c check=Some y->check y=true.
+Proof.
+ unfold cellOffer. destruct (andb _ _);[|intros;discriminate].
+ destruct (protect c);[|apply cell_cut,cell_cut];
+ destruct (escaped c);try apply cell_cut,cell_cut;intros;discriminate.
+Qed.
+
+Theorem body_replay hit b :
+ replayed hit (liveExport b)
+   (projectBody hit b).
+Proof.
+ unfold projectBody. destruct (cellOffer _ _) as [cell|] eqn:C.
+ - exact (literal_replay _ _ C).
+ - destruct (structuralSpelling _ _ _ _) as [wire|] eqn:S.
+   + apply structural_iff in S as [_ [_ [_ R]]]. exact R.
+   + apply try_replay. destruct (andb _ _) eqn:E.
+     * now apply andb_iff in E as [_ R].
+     * apply baseline_replay.
+Qed.
+
+Theorem stage_replay hit b noTables :
+ let result:=projectBody hit b in
+ stageable result noTables (editText b) (beforeText b) (sourceWire b)=true ->
+ hit (fst result)=true /\
+ (noTables=false -> editText b<>beforeText b -> fst result<>sourceWire b).
+Proof.
+ intro r. pose proof (body_replay hit b) as H. fold r in H.
+ unfold stageable. intro K. apply andb_iff in K as [A S].
+ split.
+ - unfold replayed in H. now rewrite A in H.
+ - intros -> D E. rewrite E in S.
+   assert (X:equal (sourceWire b) (sourceWire b)=true) by now apply equal_iff.
+   rewrite X in S. destruct (equal (editText b) (beforeText b)) eqn:Y;[|discriminate].
+   now apply equal_iff in Y.
 Qed.
 
 Lemma min_exact a z : a<=z -> Nat.min a z=a.
@@ -98,6 +150,9 @@ Proof.
  now rewrite (@clamp_exact x z _ B U).
 Qed.
 Print Assumptions structural_iff.
-Print Assumptions structural_or_general.
+Print Assumptions baseline_replay.
+Print Assumptions literal_replay.
+Print Assumptions body_replay.
+Print Assumptions stage_replay.
 Print Assumptions no_widen.
 Print Assumptions exact_inner.

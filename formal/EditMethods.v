@@ -68,19 +68,25 @@ Theorem applyText limit s a b payload receipt out :
  let i:=PlanProgram.position receipt in let n:=PlanProgram.removed receipt in
  i+n<=length s /\ length out<=limit /\ out=firstn i s++payload++skipn (i+n) s.
 Proof. apply prepare_inside. Qed.
-(* Positions are decoded as half-open edges. A missing glyph cannot
-   authorize swallowing unknown text on the other side of a boundary. *)
-Definition recover left right first last missing rebase :=
- let l:=if orb rebase missing then
-     match first with Some x=>x | None=>if missing then right else left end else left in
- if andb missing (match first with None=>true|_=>false end) then (right,right)
- else (l,if orb rebase (Nat.eqb right 0) then match last with Some x=>x|None=>l end else right).
+(* Input positions are optional inclusive raw offsets. The native
+   recovery bounds are half-open. A real offset zero is not a missing
+   right neighbour, even though both lower-clamp to zero. *)
+Require GapBinding.
 Theorem recover_empty left right last rebase :
- recover left right None last true rebase=(right,right).
+ GapBinding.recover left right None last true rebase=
+    (GapBinding.startOf right,GapBinding.startOf right).
 Proof. reflexivity. Qed.
 Theorem recover_known left right first last missing :
- recover left right (Some first) (Some last) missing true=(first,last).
-Proof. now destruct missing. Qed.
+ GapBinding.recover left right (Some first) (Some last) missing true=(first,S last).
+Proof. now destruct missing,right. Qed.
+Theorem retained_right left right first last :
+ GapBinding.recover left (Some right) first last false false=
+    (GapBinding.afterOf left,right).
+Proof. now destruct first. Qed.
+Theorem without_right left first last :
+ GapBinding.recover left None first (Some last) false false=
+    (GapBinding.afterOf left,S last).
+Proof. now destruct first. Qed.
 
 Theorem construct_ranges src basis target size runs gs :
  rawGrants src basis target size runs=Some gs ->

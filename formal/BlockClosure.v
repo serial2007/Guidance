@@ -72,13 +72,14 @@ Proof.
  assert (T:units (asString next)=next).
  { pose proof (valid_splice s p 0 (asString v)) as F.
    unfold spliceString,splice in F. now rewrite V,<-plus_n_O in F. }
- assert (step:forall d a,
-     receive limit (paired d (freshView c (source d))) (c,a)=
-     paired (intent limit d a) (freshView c (source (intent limit d a)))).
- { intros d a. exact (synchronized limit [(c,a)] c d). }
- unfold forth,back,live,openFile. rewrite initial_exact.
- replace (freshView c s) with (freshView c (source (beginDocument s))) by reflexivity.
- rewrite step,H,step,step.
+ assert (State:forth=live).
+ { apply exact_state. unfold forth,back,live. rewrite !step_frame,!step_store.
+   change (store (openFile c s)) with (beginDocument s). rewrite H.
+   cbn [intent send beginDocument replace currentEnd undoStack redoStack composition
+       clip source textOf store pixelsIn RenderModel.shown freshView]. reflexivity. }
+ rewrite State.
+ unfold forth,back,live. rewrite !step_frame,!step_store.
+ change (store (openFile c s)) with (beginDocument s). rewrite H.
  cbn [intent send beginDocument replace currentEnd undoStack redoStack composition
       clip source textOf store pixelsIn RenderModel.shown freshView].
  unfold readString. rewrite read_pieces,exact_string. repeat split;assumption.

@@ -47,7 +47,24 @@ def extract_clock(record):
             "revision":(("operator->","document.lifetime"),"revision")} and
             handle["type"]["qualType"] == "const std::weak_ptr<const Document::Lifetime>",
             "ticket must not extend document lifetime")
-    return rollover_program(record)
+    observation=unique(x for x in doc["inner"] if x.get("name")=="Observation")
+    make=unique(x for x in observation["inner"] if x.get("kind")=="CXXConstructorDecl" and
+                x["type"]["qualType"]=="void (const Document &)")
+    capture={x["anyInit"]["name"]:expr(x["inner"][0]) for x in make["inner"] if "anyInit" in x}
+    fields={x["name"]:x["type"]["qualType"] for x in observation["inner"] if x["kind"]=="FieldDecl"}
+    checked(capture=={"owner":"doc.lifetime","revision":(("operator->","doc.lifetime"),"revision")} and
+            fields=={"owner":"const std::weak_ptr<const Lifetime>","revision":"const quint64"},
+            "read-only observation of the same source clock")
+    current=unique(x for x in observation["inner"] if x.get("name")=="current")
+    take,decide=current["inner"][-1]["inner"]
+    checked(expr(take["inner"][0]["inner"][0])==("this.owner.lock",),"lifetime reacquired")
+    gate=lower(expr(decide["inner"][0]),{
+        ("live.operator bool",):"alive",
+        ("publishable",True,True,"this.revision",(("operator->","live"),"revision")):
+            "(Kernel.publishable true true issued now)"})
+    return rollover_program(record)+f"""Require Kernel.
+Definition observation (alive:bool) (issued now:nat):={gate}.
+"""
 
 
 def extract_publication(record=None):

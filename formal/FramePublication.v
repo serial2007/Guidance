@@ -72,7 +72,7 @@ Theorem replace_with_frames limit capacity cap repair readings ticket d v rich e
  length (baseline v)=z+n -> covered v=q+n -> covered v=length (visible v) ->
  replacesLine v a z a q line -> a<=q ->
  content d=l++old++r -> rawLine line=(length l,length l+length old) ->
- length old<>0 -> soundRoot d -> hasOwnerMarker (content d)=false ->
+ length old<>0 -> soundRoot d -> hasLegacyFooter (content d)=false ->
  unchanged ticket (atStart readings) -> unchanged ticket (atSwap readings) ->
  length (content d)<=capacity ->
  let value:=emit (tableOwner line a z q) in

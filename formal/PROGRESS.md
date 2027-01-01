@@ -2,11 +2,66 @@
 
 编号沿用 [1:2027-26 清单](OPEN_OBLIGATIONS.md)。生成模块在 [check.py](check.py) 登记。下述定理量化输入及观察结果，Rocq 内核检查推导。提取器读取 Clang AST 时会核对分支、数据与调用参数，手写的循环翻译及 Clang 仍属于可信边界。证明没有给 Qt 通知或屏幕像素预设正确性。对观察不完整的路径，只能使用定理明确给出的条件结论。
 
+## 总入口和可信边界
+
+[OwnerView.from_open](OwnerView.v) 用具体读回器核对规范域内的版本。[TransferClosure.from_open](TransferClosure.v) 组合以下操作序列、实际回调、候选核对和历史转移。成立条件、调用证据与未覆盖的生产路径见[写入证明的假设与核验](ASSUMPTIONS.md)。
+
+### 修改后的文档
+
+[StyledPayload.mixed_row](StyledPayload.v) 证明受保护的文字、公式、图片和代码在行内重新分词后的载荷。[OwnerSequence.round_trip](OwnerSequence.v) 从一串原文读回有序的段落和代码块，解码器没有预先获知宽度、数量及类型。[InlineOwners.any_sequence](InlineOwners.v) 对独立行内代码和代码块免除额外词法前提。带样式内容和受保护的混合行须为普通单行段落。[OwnerPublication.published](OwnerPublication.v) 读取发布后的实际切片，再将它与两侧保留区间组合。详见[适用条件](ASSUMPTIONS.md)。
+
+### 布局与复制
+
+[OwnerSurface.listing_rows](OwnerSurface.v) 将重读得到的代码拆成首行和续行。[OwnerRows.same_selection](OwnerRows.v) 从相同的现场观察取回一组代码的末尾，同时约束原文、复制的三个通道与行框。质量检查以非空有效行框及实际可见区域为条件。对连续两个相同语言的块，分组还依赖块身份和单元格归属。
+
+- [VisualRows](VisualRows.v) 窗口排版使用实际绘制的分片。共同的行框负责正文、选区、装饰、公式定位与光标附近的重绘。`visible_owner` 对有正尺寸、正行距且已进入视口的有效代码行推导行号及底色。没有假定 Qt 的编辑镜像等同于显示布局。
+- [TabGrid](TabGrid.v) 等宽制表位按四个实测空格的宽度计算，对齐下一格。DPI 换算按精确比例证明，设备舍入是外部条件。
+- [ClipboardWhitespace](ClipboardWhitespace.v) 在空白可观察的 UTF-16 序列上证明代码选区的三个公开通道。HTML 代码由 [ClipboardHtml](../src/document/ruby.cpp) 按代码组一次输出。`exact_packet` 约束语义内容及归一化后的换行，`no_padding` 排除凭空插入字符。[ClipboardIngress.terminal_owner](ClipboardIngress.v) 约束快速插入路径不能吞掉末尾普通空段。
+
 ## 操作入口
 
 [SemanticProjection.at_every_action](SemanticProjection.v) 以操作前缀推导正文基线，允许操作没有文字通知。[普通通知定理](BodyProjection.v) 只在通知范围可信时用于计算正文。格式和结构的核验独立于此条件。对任意重新解析的候选，[逐片段比较](AuthoredFormat.v) 和 [结构比较](SemanticChange.v) 将复用约束扩展到标题、任务、编号、缩进、段落样式、代码、公式、图片、链接、注音和表格。比较使用当前模式参与保存的属性，Qt 返回值与解析上下文仍需可靠采集。
 
 [SourceSurvival.next_version](SourceSurvival.v) 把本次实际选择的载荷接到下一版本的原文树及新词法流。它对已通过容量、边界和版本条件的局部提交成立。失效命令、原生控件观察和任意编码器产生的内容仍各有条件。
+
+## 写回路径的接合
+
+### 逐块写回
+
+[OwnerVersions.write_version](OwnerVersions.v) 对一次有计划的块写回同时给出新版本、逐块观察、实际写入位置、幸存原文和新词法流。证明的输入条件集中在 `validVersion` 和 `authority`。其中 `Export` 表示重新生成改过的块，`Reconcile` 表示先按块合并输入回执再决定保留或重写。
+
+| 生产函数 | 从前一步得到的证据 | 还需区分的范围 |
+| --- | --- | --- |
+| `EditedBlocks::plan` | [covers_all](ReceiptSelection.v) 把非空输入间隙对应到现场块，`plan_provenance` 排除无输入的多余块。 | 有计划才使用这条路径。正文列、行索引和旧版坐标取自输入观察。 |
+| `reconcileWritten` | [recombine](BatchAssembly.v) 将分组结果合回同一条原始改动序列。每个块消费非空的一段，末尾没有剩余项。相同文字按原文起点和计划次序区分。[recorded_exact](BatchAssembly.v) 把原事务的实际写出值和长度接到该结果。 | 旧事务直接复用时，原事务的保留段可能比整块重写更细。等价的是输出字符串，不能把两套区间当作相同的物理树。 |
+| `replaysOwner`、`exportEditedBlock` | [native_replay](OwnerAcceptance.v) 根据实际比较的片段推出块签名、各位置的属性和表格边界。[fresh_sound 与 corrected_sound](OwnerAcceptance.v) 覆盖原拼写、压缩后拼写、现场导出和插入帧。 | 单个读窗内的观察不自动代表合并后的全篇语境。新导出也必须通过重读。局部方案未获证据时继续走其他保存路径。 |
+| `freezePlan`、`publishFrozen` | [coordinates](BoundPublication.v) 从有序范围、原始切口和新载荷推导拼接合法性。[change_prefix](IntermediateSeams.v) 证明改动前缀不影响后续隔开的切口。[packing](AdjacentOwners.v) 把相接的改动按真实保留段归入同一个间隙。 | 容量检查覆盖中间峰值。底层存储要求新输入的代理对合法。没有给任意输入字符串预设此性质。 |
+| `Edit::stage`、`Edit::commit` | [checked_publication](BoundPublication.v) 由上述条件推导写入成功、版本内容、每个块的新切片及未授权位置逐单元保持。每次转移都使用同一份新根。 | 普通路径仍要求活跃版本一致、原文树自洽且没有需要联动重写的旧版位置记录。 |
+| 后续操作 | [packed_origins](PublishedRuns.v) 证明合并相邻写入不改变归属关系。[next_root](PublishedRuns.v) 对新的完整拼写重新派生词法流，并给出下一步可用的原文存活关系。 | 这里计算的是逻辑归属。物理页缓存、异步更新以及操作后实际 Qt 再次提供的块、位置和格式仍是独立观察。 |
+
+### 全文候选与局部恢复
+
+[SemanticProjection.checked_offer](SemanticProjection.v) 和 [stale_result](SemanticProjection.v) 对 `flushContent` 选取的原文候选同时给出字符串和精确标志。[提取器](reconciliation.py) 读取表格字面拼接、结构候选、列表同级项、旧原文及 `Baseline::apply` 的空导出、标准导出、左右切口、合并与仅插入路径。只有拟提交的同一串通过重读才可用作精确提议。新旧导出串相同不能绕过核对。
+
+[StructuralRoute.body_replay](StructuralRoute.v) 的重读输入是整篇投影。投影包括原始单元、块序列、行内属性、表格对齐和按模式保留的布局。若现场与上次观察不同，候选重读却仍是上次观察，则该候选不可经精确路径提交。程序继续尝试其他已有的保存路径。此结论未给 `publishGaps` 最终拼装的每个结果赋予精确标志。
+
+### 区间恢复
+
+[NoteOrder](NoteOrder.v) 对任务标记与表格样式的原文区间证明页摘要在分组后不变。已登记区间在同一版本内按序，删除其中任意子序列不改变剩余顺序。这里使用既有子树裁剪得到原有顺序的子序列这一条件。冷页读取与物理对象共享另需核对。
+
+[RecoveryBounds](RecoveryBounds.v) 从右侧固定标记和左侧已处理位置推出所有候选范围的取值界。即使可见坐标映射不可靠，正反两次扫描也不能越过已预留的隐藏区间。该性质不能单独识别重复文字中正确的编辑目标。
+
+[GapProgress](GapProgress.v) 计算变化中的私有文本树坐标，证明逐次裁掉公共边缘与保留完整授权区间给出同一份原文。[RecoveryBatch.publish](RecoveryBatch.v) 将隐藏标记、现场编码、区间次序、版本检查及最终提交接合。实际回执可以为零宽，载荷可以为空。对没有旧版尾注的版本，结论包含每次发出的切片、授权外逐位置保持与重新分词。确定载荷的具体编码器需要另行推导。
+
+### 编辑与历史
+
+[SessionHistory.every_action](SessionHistory.v) 对从打开的文档开始、由 `Step` 构成的任意长度序列，给出每个前后状态的版本、原文归属、紧凑撤销栈与完整快照栈的关系。写入范围来自现场块计划，重做分支、合并和历史裁剪分别处理。[RestoreVersion](RestoreVersion.v) 把回放端点接到 `Edit::restore`。复原使用保存的原文和片段序列，保留当前文档的换行依据，修订号随发布前进。拒绝回放不会弹出记录。
+
+[CapturedRows](CapturedRows.v) 从同一份历史内容派生当前块的字符和对象数据。逐行比较保留相同位置的公式源码和显示模式、图片路径、说明、标题。模式相关的外观和图像布局仍从属性观察中取得。输入日程必须匹配旧块并通过跨度检查。可以从已获证据的块计划或按输入间隙的恢复写回建立新版本。任意历史事件与原生 UI 调用之间的完备性还没有证明。
+
+[RecoverySites](RecoverySites.v) 从两条坐标轴上的有序片段推出请求集合与非空输入间隙的双向对应。[RecoveryInputs](RecoveryInputs.v) 将实际请求中的新旧端点用于裁剪和重读。[RecoveryWindow](RecoveryWindow.v) 检查可见范围、表格身份和首个通过的候选。恢复回调的表格与普通文字仍有部分分支依赖外部值。
+
+[ObjectRange](ObjectRange.v) 与 [ObjectDelivery](ObjectDelivery.v) 在单段、无外层样式且选中的片段都是图片或公式的范围内，从 UTF-16 裁剪长度计算重复次数，证明实体、两侧可选分隔注释与对象重读的顺序。图片键使用已编码的标题与尺寸字段。真实旋转记录、全局语法环境及外部读取器仍有单独条件。
 
 ## 7　竞争与重新配对
 
@@ -74,6 +129,8 @@
 
 ## 12　表格
 
+[CellEdges](CellEdges.v) 将单元格边缘空白编码为可逐个反解的实体，证明内部内容保持，列填充剥离不改变已保护的字段。字面复选框在非列表字段中不构成任务，实际任务项在有无标签时都保留标记。整表和整格恢复共用 [CellField](../src/document/markdowntable.h) 的前缀与字段收尾，部分选区不添加结构前缀。
+
 [CellSelection](CellSelection.v) 从行列范围和 `cellAt` 观察推导锚点访问次数。合并区域的别名不会重复处理，同文单元格按坐标区分。复制保留合法跨度，正文删除绕过单元格框架。[CellClearing](CellClearing.v) 的 `accepted_iff` 对任意两份通知区间给出验收的充要条件。`planned` 证明倒序物理删除与正序回执的一致性。[StepReceipts](StepReceipts.v) 的 `group_cells` 从一组非空切口恢复每个中间长度和幸存原文。[CellIdentity](CellIdentity.v) 将这些回执接到任意一套位置标识，证明物理删除和撤销记录保留完全相同的出现序列。
 
 结构删行列由 [GridCommand](GridCommand.v) 和 `checked_action` 校验范围。[GridHistory](GridHistory.v) 恢复列和行格式以及两端光标。[RootRoute](RootRoute.v) 和 [WholeReplay](WholeReplay.v) 覆盖跨框架历史。[BreakOwnership](BreakOwnership.v) 处理尾段。合并跨度来自导入及复制时的逻辑格网，任意第三方缺损网格、嵌套表格与 Qt 自身合并拆分算法不在该结论中。
@@ -98,6 +155,12 @@
 - [GridEvidence.certified_grid](GridEvidence.v) 对源码和公式输入框检查实际格式覆盖，忽略输入法借用的临时位置。`only_gap` 和 `never_leaks` 证明裁掉跨预输入区间的格式不会剥掉区间外原本覆盖的文字。字体文件是否存在、字符能否栅格化仍取决于系统。
 
 ## 剪贴板的两个方向
+
+[ClipboardPolicy](ClipboardPolicy.v) 按有序的选区边界判断粘贴目标。直接比较 HTML 与 Markdown 中的行、单元格归属、文字、图片和公式出现序列。代码区域还要按已识别的标记恢复并核对实际载荷。
+
+[输入到重读的完整路径与条件](TRANSFER.md) 按实际的源码、正文和历史状态说明核验范围。原始标记丢失时，正文和源码可能一起退化成相同的普通文字。为排除这种情况，[ClipboardReceipt](ClipboardReceipt.v) 在恢复全部标记后重新读取片段，要求单元格、文字、语言和代码属性都符合输入。没有通过核对的临时文档不用于富文本写入。
+
+[DirectPaste](DirectPaste.v) 从原文切片的发布结果计算新根和幸存位置。[ClipboardTrace](ClipboardTrace.v) 将这次写入置于同一条历史轨迹。[TransferClosure](TransferClosure.v) 接合上述证据与后续复制的可观察内容。完整条件和最早分歧见 [AuthorityTrace](AuthorityTrace.v)。
 
 [WebCarriers](WebCarriers.v)、[PasteScan](PasteScan.v)、[ClipboardMath](ClipboardMath.v)、[PasteDelivery](PasteDelivery.v) 将浏览器提供的显式公式源、显示副本、图片、链接、代码和表格分开。先在独立片段中取回公式，再进入普通文字转义。保留多对象，不从位图猜测 TeX。外部 HTML、Qt 的导入结果以及嵌入对象名称的实际对应仍是观察条件。
 

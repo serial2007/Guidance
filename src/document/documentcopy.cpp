@@ -10,11 +10,14 @@ class DocumentCopy final {
   QSet<QUrl> images;
   const bool includeImages;
 
-  void paragraph(QTextCursor &cursor, const QTextBlock &source, bool fresh) {
+  void paragraph(QTextCursor &cursor, const QTextBlock &source, bool fresh,
+                 const Logical::Span *cut=nullptr,bool merge=false) {
     auto format = source.blockFormat();
     format.setObjectIndex(-1);
+    if (cut && !cut->empty() && cut->first>source.position() &&
+        !verbatim(source) && !source.textList()) format=QTextBlockFormat();
     auto initial = source.charFormat();
-    if (fresh) {
+    if (fresh && !merge) {
       cursor.setBlockFormat(format);
       // A frame or cell already owns the preceding separator. Its text
       // style still belongs to the source paragraph, including an empty one.
@@ -22,18 +25,28 @@ class DocumentCopy final {
       initial.setObjectIndex(separator.objectIndex());
       if (initial != separator)
         cursor.setBlockCharFormat(initial);
-    } else {
+    } else if (!fresh) {
       cursor.insertBlock(format, initial);
     }
     if (const auto *group = source.textList()) {
       auto *&list = lists[group];
-      if (!list)
-        list = cursor.createList(group->format());
-      else
+      if (!list) {
+        auto f=group->format();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        if (cut) {
+          const auto start=qint64(ListMarkers::start(f))+qMax(0,ListMarkers::rank(group,source));
+          if (start<=(std::numeric_limits<int>::max)()) f.setStart(int(start));
+        }
+#endif
+        list=cursor.createList(f);
+      } else
         list->add(cursor.block());
     }
     for (auto i = source.begin(); !i.atEnd(); ++i) {
       const auto run = i.fragment();
+      const Logical::Span extent{run.position(),run.position()+run.length()};
+      const auto kept=cut ? extent.intersect(*cut) : extent;
+      if (kept.empty()) continue;
       const auto style = run.charFormat();
       const auto *frame = style.isImageFormat() && style.objectIndex() >= 0
           ? qobject_cast<const QTextFrame *>(source.document()->objectForFormat(style)) : nullptr;
@@ -47,7 +60,7 @@ class DocumentCopy final {
         auto *local = qobject_cast<QTextFrame *>(cursor.document()->objectForFormat(inserted));
         if (local) local->setFrameFormat(frame->frameFormat());
       } else {
-        cursor.insertText(run.text(), style);
+        cursor.insertText(run.text().mid(kept.first-run.position(),kept.length()), style);
       }
       if (includeImages && style.isImageFormat()) {
         const auto *doc = source.document();
@@ -88,17 +101,20 @@ class DocumentCopy final {
     return table;
   }
 
-  void contents(QTextCursor cursor, QTextFrame::iterator it, QTextFrame::iterator end) {
+  QTextCursor contents(QTextCursor cursor, QTextFrame::iterator it, QTextFrame::iterator end,
+                       bool mergeFirst=false) {
     // A new document, each cell and the end of each inserted frame already
     // supply an empty paragraph. Only consecutive paragraphs need a split.
     bool fresh = true;
     for (; it != end; ++it) {
       const auto *frame = it.currentFrame();
       if (!frame) {
-        paragraph(cursor, it.currentBlock(), fresh);
+        paragraph(cursor,it.currentBlock(),fresh,nullptr,mergeFirst);
+        mergeFirst=false;
         fresh = false;
         continue;
       }
+      mergeFirst=false;
       QTextFrame *target;
       if (const auto *table = qobject_cast<const QTextTable *>(frame))
         target = grid(cursor, table);
@@ -109,9 +125,65 @@ class DocumentCopy final {
       cursor.setPosition(target->lastPosition()+1);
       fresh = true;
     }
+    return cursor;
   }
 
 public:
+  // The same logical walk supplies plain text and rich channels. A
+  // rectangular selection is never enlarged to its linear bounding box.
+  void selection(QTextCursor target,const Logical::Selection &selection) {
+    const auto cut=selection.endpoints().ordered();
+    const QTextTable *input=nullptr;
+    QTextTable *output=nullptr;
+    bool fresh=true, separator=false;
+    selection.visit([&](const QTextBlock &b,Logical::BlockSlice slice) {
+      const auto *table=QTextCursor(b).currentTable();
+      if (table && (selection.rectangular() ||
+                    (cut.first<table->firstPosition() && cut.end>table->lastPosition()))) {
+        const auto rows=selection.rectangular() ? selection.selectedRows() : Logical::Span{0,table->rows()};
+        const auto cols=selection.rectangular() ? selection.selectedColumns() : Logical::Span{0,table->columns()};
+        const auto cell=table->cellAt(b.position());
+        if (!cell.isValid() || !rows.contains(cell.row()) || !cols.contains(cell.column())) return;
+        if (input!=table) {
+          input=table;
+          auto format=table->format();
+          if (cols.length()!=table->columns()) {
+            const auto widths=format.columnWidthConstraints();
+            if (widths.size()==table->columns())
+              format.setColumnWidthConstraints(widths.mid(cols.first,cols.length()));
+          }
+          output=target.insertTable(rows.length(),cols.length(),format);
+          output->setProperty("guidanceParagraphBefore",table->property("guidanceParagraphBefore"));
+        }
+        const int r=cell.row()-rows.first,c=cell.column()-cols.first;
+        const bool initial=b==cell.firstCursorPosition().block();
+        if (initial && ScopeKernel::spanning(cell.rowSpan(),cell.columnSpan()))
+          output->mergeCells(r,c,qMin(cell.rowSpan(),rows.end-cell.row()),
+                                 qMin(cell.columnSpan(),cols.end-cell.column()));
+        auto dest=output->cellAt(r,c);
+        if (initial) {
+          auto style=cell.format();
+          style.clearProperty(QTextFormat::TableCellRowSpan);
+          style.clearProperty(QTextFormat::TableCellColumnSpan);
+          dest.setFormat(style);
+        }
+        auto write=dest.lastCursorPosition();
+        paragraph(write,b,initial,&slice.text);
+        target.setPosition(output->lastPosition()+1);
+        fresh=true;
+        separator=false;
+        return;
+      }
+      paragraph(target,b,fresh,&slice.text);
+      fresh=false;
+      separator=slice.separator;
+    });
+    if (separator) target.insertBlock(QTextBlockFormat(),QTextCharFormat());
+  }
+  QTextCursor install(QTextCursor cursor,const QTextDocument &source,bool mergeFirst) {
+    const auto *root=source.rootFrame();
+    return contents(cursor,root->begin(),root->end(),mergeFirst);
+  }
   explicit DocumentCopy(bool resources) : includeImages(resources) {}
   std::unique_ptr<QTextDocument> copy(const QTextDocument *source, bool layout) {
     if (LayoutTrace::current) ++LayoutTrace::current->clones;
@@ -150,6 +222,14 @@ public:
   }
 };
 } // namespace
+
+void copySelection(QTextCursor target,const Logical::Selection &selection) {
+  DocumentCopy(false).selection(target,selection);
+}
+
+QTextCursor installContents(QTextCursor cursor,const QTextDocument &source,bool mergeFirst) {
+  return DocumentCopy(false).install(cursor,source,mergeFirst);
+}
 
 std::unique_ptr<QTextDocument> cloneDocument(const QTextDocument *source, bool layout) {
   return DocumentCopy(true).copy(source, layout);

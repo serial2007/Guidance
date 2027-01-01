@@ -96,7 +96,7 @@ def lower(m):
         "fence","lang"),"10"),("lines.join","10")),"10"),"fence"))
     returned(m["write"][-1],((("blocks.join","10"),"replace"),"LineSeparator","10","default"))
     selection=m["selectionMime"]
-    expect(init(selection[4],"plain"),"selection.text")
+    expect(init(selection[5],"plain"),"selection.text")
     expect(init(selection[17],"internal"),("if","rich",((("write",("&","fragmentDoc")),"toUtf8"),),("rect",)))
     expect(init(selection[18],"original"),("if","rich",((("write",("&","fragmentDoc"),True,"default"),"toUtf8"),),("rect",)))
     private=init(selection[19],"addNative")["inner"][-1]["inner"][0]["inner"]
@@ -116,10 +116,10 @@ def lower(m):
     expect(init(latex,"latex"),((("formula","cf"),"repeated"),("frag.length",)))
     expect(put,("replacements.append",("fields",("frag.position",),("frag.length",),"text","latex")))
     checked(next_["kind"]=="ContinueStmt","no image export for formula text")
-    expect(init(selection[34],"html"),("toHtml",("&","fragmentDoc"),True))
-    expect(selection[-5],("mime.setHtml","html"))
-    assign(selection[-4]["inner"][1],"text/markdown","markdown")
-    expect(selection[-2],("mime.setText","plain"))
+    expect(init(selection[35],"html"),("toHtml",("&","fragmentDoc"),True))
+    expect(selection[36],("mime.setHtml","html"))
+    assign(selection[37]["inner"][1],"text/markdown","markdown")
+    expect(selection[34],("mime.setText","plain"))
     text=unique(x for row in m["selectionPlainText"] for x in walk(row) if x.get("kind")=="LambdaExpr")["inner"][-1]
     hit=unique(x for x in walk(text) if x.get("kind")=="IfStmt" and any(
         y.get("referencedDecl",{}).get("name")=="isFormula" for y in walk(x["inner"][0])))
@@ -141,7 +141,7 @@ def lower(m):
 
 program="""From Corelib Require Import Lists.ListDef.
 Require Import EditRender SourceLex MathProgram MathScope FormulaWriterProgram FenceLexer.
-Require PublicKernel.
+Require PublicKernel FenceWriter.
 Definition symbol c:Text:=if PublicKernel.escape c then 92::[c] else [c].
 Definition literal text:=flat_map symbol text.
 Definition choice m s:=PublicKernel.formula m (headIs (Nat.eqb 36) s)
@@ -250,14 +250,14 @@ def containers(m):
     checked(strings(quote)==["> "],"quote prefix")
     expect(output,("blocks.append","text"))
     lang=m["blockCode"]
-    expect(init(lang[2],"tilde"),("lang.contains","96","default"))
-    expect(init(lang[3],"width"),"3")
-    value,size,put,stop,advance=lang[5]["inner"][-1]["inner"]
-    expect(init(value,"line"),("block.text",))
-    expect(size,("=","width",((("read","line"),"enclosingWidth"),"tilde","width")))
-    expect(put,("lines.append","line"))
-    expect(stop["inner"][0],("!",("sameCodeBlock","first",("block.next",))))
-    expect(advance,("operator=","block",("block.next",)))
+    expect(init(lang[0],"lang"),((((((("block.blockFormat",),"stringProperty"),"BlockCodeLanguage"),"simplified"),),"section"),"32","0","0","default"))
+    expect(init(lang[1],"tilde"),("lang.contains","96","default"))
+    expect(lang[2]["inner"][0],("&&","tilde",("lang.startsWith","126","default")))
+    expect(lang[2]["inner"][1],("lang.prepend","32"))
+    expect(init(lang[3],"lines"),("takeCodeLines","block"))
+    expect(init(lang[4],"width"),"3")
+    expect(lang[5]["inner"][1]["inner"][0]["inner"][-1],"lines")
+    expect(lang[5]["inner"][-1],("=","width",((("read","line"),"enclosingWidth"),"tilde","width")))
     checked([expr(x) for x in init(lang[6],"fence")["inner"]]==["width",("if","tilde","126","96")],"fence")
     grid=m["grid"]
     expect(init(grid[1],"portable"),True)
@@ -306,14 +306,15 @@ def containers(m):
     expect(m["columnAlignment"][1]["inner"][-1]["inner"][-1],
            ("operator+=","result",("if",("marker.isNull",),("construct","QChar","45"),"marker")))
     clip=m["selectionPlainText"]
-    body=clip[6]["inner"][-1]["inner"][-1]["inner"][4]["inner"][2]["inner"][0]["inner"][-1]["inner"]
+    body=clip[4]["inner"][-1]["inner"][-1]["inner"][4]["inner"][2]["inner"][0]["inner"][-1]["inner"]
     expect(init(body[1],"from"),("qMax","start",("frag.position",)))
     expect(init(body[2],"to"),("qMin","end",("+",("frag.position",),("frag.length",))))
     expect(body[3]["inner"][0],(">=","from","to"))
-    expect(clip[7]["inner"][0],("&&",("selection.rectangular",),("result.endsWith","10","default")))
-    expect(clip[7]["inner"][1],("result.chop","1"))
+    expect(clip[5]["inner"][0],("&&",("selection.rectangular",),("result.endsWith","10","default")))
+    expect(clip[5]["inner"][1],("result.chop","1"))
+    expect(clip[6],("result.replace","LineSeparator","10","default"))
     mail=m["selectionMime"]
-    cond,send=mail[7]["inner"]
+    cond,send=mail[8]["inner"]
     expect(cond,("||","this.linkPage",("&&",("!","rich"),("||",("!","oneImage"),("isFormula",("selectedObjectFormat","c"))))))
     expect(send["inner"][0],("mime.setText","plain"))
     returned(send["inner"][1],"mime")
@@ -369,7 +370,7 @@ Inductive FieldBlock:=
  | Body (level:nat) (listMarker:Text) (rule:bool) (groups:list Group).
 Definition fieldBlock b:=match b with
  | Literal s=>s | CellCode s=>code s | Body n m r gs=>contents n m r gs end.
-Record Field:=field { lead:bool; paragraphs:list FieldBlock; before:nat; after:nat }.
+Record Field:=field { lead:bool; paragraphs:list FieldBlock; before:nat; after:nat; columnSpan:nat }.
 Definition cell c:=if lead c then joined 10 (map fieldBlock (paragraphs c)) else [].
 Definition padded c:=32::copies (before c) 32++cell c++copies (after c) 32++32::[124].
 Definition rowText (portable:bool) row:=
@@ -380,14 +381,19 @@ Definition grid (portable:bool) widths rows:=
  match rows with []=>[] | x::t=>
  joined 10 (rowText portable x::
    ((if portable then [124::flat_map bar widths] else [])++map (rowText portable) t)) end.
+Definition wave info:=any (Nat.eqb 96) info.
+Definition labelToken info :=
+ if andb (wave info) (headIs (Nat.eqb 126) info) then 32::info else info.
+Definition outer info rows :=
+ copies (FenceWriter.measureWidth (wave info) 3 rows) (if wave info then 126 else 96).
 Inductive Block:=
  | Prose (depth:nat) (value:FieldBlock)
- | Listing (tilde:bool) (width:nat) (info:Text) (lines:list Text)
+ | Listing (info:Text) (lines:list Text)
  | Table (portable:bool) (widths:list (nat*bool*bool)) (rows:list (list Field)).
 Definition render b:=match b with
  | Prose d f=>repeat (62::[32]) d++fieldBlock f
- | Listing t w info lines=>let fence:=copies w (if t then 126 else 96) in
-    fence++info++10::joined 10 lines++10::fence
+ | Listing info lines=>let fence:=outer info lines in
+    fence++labelToken info++10::joined 10 lines++10::fence
  | Table p ws matrix=>grid p ws matrix end.
 Definition lineSep:=8232.
 Definition newline c:=if Nat.eqb c lineSep then 10 else c.
@@ -405,7 +411,7 @@ Definition exposed b:=
  boundary (sep b) (tab b).
 Fixpoint chop (s:Text):Text:=match s with
  | []=>[]| x::t=>match t with []=>if Nat.eqb x 10 then [] else [x]|_=>x::chop t end end.
-Definition plainText (rect:bool) slices:=let s:=flat_map exposed slices in if rect then chop s else s.
+Definition plainText (rect:bool) slices:=let s:=flat_map exposed slices in map newline (if rect then chop s else s).
 Definition lineBreak c:=if Nat.eqb c 10 then lineSep else c.
 Definition publicObject r:=map lineBreak (repeat (formula (large r) (mathSource r)) (length (raw r))).
 Definition htmlUnits r:=if isMath r then publicObject r else raw r.

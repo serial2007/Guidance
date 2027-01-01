@@ -53,12 +53,6 @@ void linkStyle(QTextCharFormat &format, const QString &url, const QString &title
   if (!title.isEmpty()) format.setToolTip(title);
 }
 
-void codeFace(QTextCharFormat &format) {
-  // A code marker selects a face, never an authored size.
-  format.setFontFixedPitch(true);
-  format.setFontFamilies(QFontDatabase::systemFont(QFontDatabase::FixedFont).families());
-}
-
 QColor cssColor(const QString &value) {
   if (!value.startsWith("rgb")) return QColor(value);
   static const QRegularExpression rgb(

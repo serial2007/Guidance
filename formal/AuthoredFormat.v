@@ -50,8 +50,10 @@ Definition header style fence language (isCode:bool) :=
 Theorem code_style a b x y l m:
  header a x l true=header b y m true ->a=b /\ x=y /\ l=m.
 Proof. intro E. apply injective in E. now injection E as -> -> ->. Qed.
-Definition observed pure verbatim (fragments:list (nat*Attributes)) :=
- map (fun f=>run (fst f) (key pure verbatim (snd f))) fragments.
+Fixpoint observedFrom pure verbatim cursor (fragments:list (nat*Attributes)) :=
+ match fragments with []=>[] | (z,a)::t=>
+   run cursor z (key pure verbatim a)::observedFrom pure verbatim z t end.
+Definition observed pure verbatim :=observedFrom pure verbatim 0.
 Fixpoint atUnit p (fs:list (nat*Attributes)) :=
  match fs with
  | []=>None
@@ -59,8 +61,8 @@ Fixpoint atUnit p (fs:list (nat*Attributes)) :=
 Lemma located pure verbatim fs p :
  styleAt p (observed pure verbatim fs)=option_map (key pure verbatim) (atUnit p fs).
 Proof.
- induction fs as [|[z a] t IH];[reflexivity|].
- cbn [observed map styleAt endAt face atUnit fst snd]. destruct (Nat.ltb p z);[reflexivity|exact IH].
+ unfold observed. generalize 0. induction fs as [|[z a] t IH];intro start;[reflexivity|].
+ cbn [observedFrom styleAt endAt face atUnit]. destruct (Nat.ltb p z);[reflexivity|exact (IH z)].
 Qed.
 Theorem attribute_at pure verbatim fs gs p :
  styleAt p (observed pure verbatim fs)=styleAt p (observed pure verbatim gs) ->

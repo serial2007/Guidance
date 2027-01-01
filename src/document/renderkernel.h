@@ -4,6 +4,17 @@
 // formal rendering model. Geometry is measured before viewport clipping.
 namespace RenderKernel {
 using Size = unsigned long long;
+// An empty paragraph still has a measured layout band. An absent
+// editing mirror cannot turn that band into zero physical rows.
+constexpr Size displayedLines(Size shaped,bool empty,bool measured) {
+  return shaped==0ULL && empty && measured ? 1ULL : shaped;
+}
+constexpr bool usePitch(bool fixed,Size rows) {
+  return fixed && 0ULL<rows;
+}
+constexpr bool useGlyphBox(bool hasWidth,bool hasHeight) {
+  return hasWidth && hasHeight;
+}
 // Inclusive dirty edges in the old block index. The caller maps them
 // to leaves before splicing. The new upper edge shifts with the edit.
 constexpr Size predecessor(Size first) {

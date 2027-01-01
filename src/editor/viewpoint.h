@@ -69,6 +69,7 @@ public:
       // QTextLayout's origin in frame coordinates. A plain row's bounds
       // describe the native caret, whose edges have already been rounded.
       QPointF origin = bounds.topLeft();
+      QRectF firstLine = bounds;
     };
     struct CodeShade { QRectF bounds; QBrush brush; };
     struct Decoration {
@@ -635,11 +636,9 @@ public:
     if (!body || cursor.isNull() || cursor.document() != document() || publishing()) return {};
     if (auto *layout = readLayout(); layout &&
         (!layout->current() || !layout->blocks().contains(cursor.blockNumber()))) return {};
-    const auto block = cursor.block();
-    const auto box = document()->documentLayout()->blockBoundingRect(block);
-    const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
-    if (!line.isValid()) return {};
-    return qCeil(box.top()+line.y()+line.height()) - offset().y();
+    const auto line = lineBox(cursor);
+    if (line.number < 0 || line.bounds.height() <= 0) return {};
+    return qCeil(line.bounds.bottom());
   }
   void setTrackLimit(int maximum) const { area().verticalScrollBar()->setMaximum(qMax(0, maximum)); }
   template<class Host>
@@ -1173,7 +1172,7 @@ public:
     auto resolve=[&] {
       const auto origin=blockOrigin(block);
       const auto local=QPointF(point)-origin;
-      const auto *layout=block.layout();
+      const auto *layout=ViewportLayout::visualLines(block);
       if (!layout || !layout->preeditAreaText().isEmpty()) return;
       for (int i=0;i<layout->lineCount();++i) {
         const auto line=layout->lineAt(i);
@@ -1206,7 +1205,7 @@ public:
     if (!document() || cursor.isNull() || cursor.document() != document() || cursor.hasSelection())
       return {};
     const auto block = cursor.block();
-    const auto *layout = block.layout();
+    const auto *layout = ViewportLayout::visualLines(block);
     if (!layout || layout->lineCount() < 2 || !layout->preeditAreaText().isEmpty())
       return {};
     const int pos = cursor.positionInBlock();
@@ -1416,8 +1415,7 @@ private:
     return result;
   }
   void collectDecorations(Frame::Data &frame, const QTextBlock &block, const QRectF &box) const {
-    const auto *window=readLayout();
-    const auto *layout=window ? window->paintLines(block.blockNumber()) : block.layout();
+    const auto *layout=ViewportLayout::visualLines(block);
     if (!layout) return;
     HighlightBands::collect(frame.highlights,block,layout,box,frame.viewport.translated(frame.offset));
     const auto preedit=MonoMetrics::Preedit::of(layout);
@@ -1484,6 +1482,23 @@ private:
     }
     TextDecoration::publish(segments,layout,frame.decorations);
   }
+  struct RowGeometry { QRectF bounds, first, ink; };
+  static RowGeometry rowGeometry(const QTextBlock &b,QRectF rect,int pitch) {
+    const auto *lines=ViewportLayout::visualLines(b);
+    const int count=lines ? lines->lineCount() : 0;
+    const auto rows=RenderKernel::displayedLines(count,b.length()==1,rect.height()>0);
+    if (RenderKernel::usePitch(pitch>0,rows)) rect.setHeight(qreal(pitch)*rows);
+    // Width of visible text is allowed to vanish. Placement and
+    // paragraph decorations still own the measured paragraph box.
+    auto first=count ? lines->lineAt(0).rect().translated(rect.topLeft()) : rect;
+    if (pitch>0 && rows) {
+      first.moveTop(rect.top());
+      first.setHeight(pitch);
+    }
+    const auto glyphs=count ? lines->boundingRect().translated(rect.topLeft()) : QRectF{};
+    const auto ink=RenderKernel::useGlyphBox(glyphs.width()>0,glyphs.height()>0) ? glyphs : rect;
+    return {rect,first,ink};
+  }
   void collectBodyRows(Frame::Data &frame) {
     const QRectF clip = frame.viewport.translated(frame.offset);
     const auto *doc = document();
@@ -1494,20 +1509,21 @@ private:
       const int n = b.blockNumber();
       if (!b.isVisible())
         continue;
-      auto rect = doc->documentLayout()->blockBoundingRect(b);
+      const auto measuredBox=doc->documentLayout()->blockBoundingRect(b);
       const bool mono = Markdown::verbatim(b);
       const int pitch = mono ? rowStep(b) : 0;
-      if (pitch > 0) rect.setHeight(qreal(pitch)*b.layout()->lineCount());
+      const auto geometry=rowGeometry(b,measuredBox,pitch);
+      const auto rect=geometry.bounds;
       if (!Band{rect.top(), rect.bottom()}.intersects({clip.top(), clip.bottom()}))
         continue;
-      frame.rows.append({n, rect});
+      frame.rows.append({n,rect,rect.topLeft(),geometry.first});
       collectDecorations(frame, b, rect);
       // Code joins are frame data. Only inspect the neighbouring block's
       // semantic identity at an edge, never request its offscreen layout.
       if (mono) {
         const auto brush = displayBlockFormat(b).background();
         if (brush.style() != Qt::NoBrush) {
-          auto ink = b.layout()->boundingRect().translated(rect.topLeft());
+          auto ink=geometry.ink;
           // Native block backgrounds cover glyphs only. Include the
           // leading of the first and last row, even for a one-line block.
           if (pitch > 0) {
@@ -1613,7 +1629,8 @@ public:
         if (!row) return false;
         const auto b = document()->findBlockByNumber(block);
         if (!b.isValid() || position < 0 || position >= b.length() - 1) return false;
-        const auto *layout = b.layout();
+        const auto *layout=ViewportLayout::visualLines(b);
+        if (!layout) return false;
         if (layout->preeditAreaPosition() >= 0 && position >= layout->preeditAreaPosition())
           position += int(qMin<qsizetype>(layout->preeditAreaText().size(),
                                            (std::numeric_limits<int>::max)()-position));

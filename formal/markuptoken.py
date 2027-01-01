@@ -70,7 +70,7 @@ def lower(m):
     expect(init(mask[1],"tokenPrefix"),("reserve","Math","source"))
     expect(mask[2]["inner"][1],("operator=",("*","tokenPrefixOut"),"tokenPrefix"))
     expect(mask[-3]["inner"][1]["inner"][-1],("operator+=","out",("formulaPlaceholder","index","tokenPrefix")))
-    html=m["toHtml"]
+    html=m["toHtml"][1:]
     expect(init(html[7],"reserve"),"RubyHtml")
     expect(html[8],("reserve.observe",("doc.toRawText",)))
     expect(html[9],("reserve.observe",("operator()","exportHtml","doc")))

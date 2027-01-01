@@ -92,7 +92,7 @@ Proof.
 Qed.
 
 Theorem publication limit capacity cap repair r ticket d v attached negative doc rev stable rich emit dest :
- soundRoot d -> hasOwnerMarker (content d)=false ->
+ soundRoot d -> hasLegacyFooter (content d)=false ->
  writePlan limit capacity cap repair r ticket d v attached negative doc rev stable rich emit=(true,dest) ->
  exists bs, makePlan v (length (content d)) attached negative=Some bs /\
  let p:=interpretation (content d) 0 (outputs emit bs) in

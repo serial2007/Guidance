@@ -254,18 +254,12 @@ struct Baseline {
   template<class Map, class Verify>
   Projection apply(const QString &source, const QString &text, const QString &output,
                    Map mapSource, Verify verify) const {
-    if (output == exported)
-      return {source, true};
-    if (output.isEmpty())
-      return {QString{}, true};
-    // An explicit format operation covering every visible owner leaves
-    // no untouched run to which the old formatting can still belong.
-    if (visible.runs.isEmpty() && !text.isEmpty() && visible.text == text)
-      return {output, true};
-    if (source == exported) {
-      const auto projected = project(source, exported, output);
-      return projected ? Projection{*projected, true} : Projection{output, false};
-    }
+    // An identical export can hide an edit (for instance a list role).
+    // The caller already tried the old source against the live document.
+    // Even an empty or canonical export is only a proposal.
+    if (output.isEmpty() || source == exported ||
+        (visible.runs.isEmpty() && !text.isEmpty() && visible.text == text))
+      return {output, verify(output)};
     // Text changes may span multiple disjoint runs, even within one word.
     // Replay them on the original only if the result renders as edited.
     if (visible.text != text) {
@@ -283,7 +277,7 @@ struct Baseline {
     const auto merged = project(source, exported, output);
     // The importer tolerates orphan tags for display. Do not mistake
     // that recovery for a valid source edit when merging formatting.
-    if (merged && (*merged == output || (SourceFormat::balancedStyles(*merged) && verify(*merged))))
+    if (merged && (*merged == output || SourceFormat::balancedStyles(*merged)) && verify(*merged))
       return {*merged, true};
     // A newly visible structural boundary may need additional markup.
     // Permit only insertions, and still require Edit to authorize every

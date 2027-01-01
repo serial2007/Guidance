@@ -7,14 +7,14 @@ Require Import EditRender Native NativeEdit Pieces Reload Lifetime Outside
  EditedProgram EditedBlocks.
 
 Lemma no_footer old result xs :
- hasOwnerMarker old=false -> reconcileRequired old result xs=false.
+ hasLegacyFooter old=false -> reconcileRequired old result xs=false.
 Proof.
  intro H. unfold reconcileRequired. rewrite H.
  destruct (andb _ _);[reflexivity|]. now destruct (negb _).
 Qed.
 
 Theorem direct_swap cap repair r ticket d b rich :
- hasOwnerMarker (content d)=false -> agrees b ->
+ hasLegacyFooter (content d)=false -> agrees b ->
  let tx:=sealed ticket d b in
  doCommit cap repair r tx rich=
  if liveAt tx (atStart r) then
@@ -46,7 +46,7 @@ Definition writeOwners limit capacity cap repair r ticket d bs doc rev stable gs
  end.
 
 Theorem committed_owner limit capacity cap repair r ticket d bs doc rev stable gs raw diff rich dest :
- soundRoot d -> hasOwnerMarker (content d)=false ->
+ soundRoot d -> hasLegacyFooter (content d)=false ->
  writeOwners limit capacity cap repair r ticket d bs doc rev stable gs raw diff rich=(true,dest) ->
  let p:=interpretation (content d) 0 bs in
  doc=false /\ rev=false /\ stable=true /\

@@ -6,7 +6,7 @@ From Corelib Require Import Lists.ListDef Setoids.Setoid.
 Require Import EditRender Operations Rendering StringEditor Native NativeEdit Rank Balance
  Selection Restriction Damage Bridge Reload IndexedRows ScopeBoundaries OwnerKernel
  OwnerPath OwnerReplay SemanticProgram SemanticChange StructuralIntent AuthoredFormat.
-Require SourceSurvival PageUpdate PageSplice QtSliceProgram QtCalls SignalHistory SignalRecovery BodyProjection
+Require FragmentCoverage SourceSurvival PageUpdate PageSplice QtSliceProgram QtCalls SignalHistory SignalRecovery BodyProjection
  StructuralProgram StructuralRoute RecoveryTotal FrozenPairing Commands.
 
 (* Each face is the exact tuple of authored properties for the fragment
@@ -48,18 +48,44 @@ Proof.
  rewrite same_owner_iff,all_equal. destruct xs;cbn [map];intuition discriminate.
 Qed.
 
-(* Soundness is one-way. A fragmented observation may be conservatively
-   regenerated. Only a successful traversal can authorize old spelling. *)
+Definition completeRow r:=covers (length (data r)) 0 (runs r).
+Fixpoint completeRows xs :=
+ match xs with []=>True | h::t=>completeRow h /\ completeRows t end.
+Lemma same_range n : forall p l r,
+ lookupRange p n l=lookupRange p n r ->
+ forall i,i<n ->styleAt (p+i) l=styleAt (p+i) r.
+Proof.
+ induction n as [|n IH];intros p l r H [|i] L;try inversion L.
+ all:cbn [lookupRange] in H;injection H as A B.
+ all:try (rewrite <-plus_n_O;exact A).
+ all:rewrite <-plus_n_Sm;exact (IH (S p) l r B i (le_S_n _ _ L)).
+Qed.
+Theorem one_row a b :
+ nativeMatch a b=true <->signature a=signature b /\ completeRow a /\ completeRow b.
+Proof.
+ split.
+ - intro N. split;[apply pack_equal,complete_comparison,N|].
+   apply FragmentCoverage.native_iff in N. unfold completeRow. tauto.
+ - intros [K [A B]]. apply FragmentCoverage.native_iff.
+   unfold signature,inline in K. injection K as D S T.
+   rewrite <-D in T. split;[exact D|]. split;[exact S|]. split;[exact A|]. split;[exact B|].
+   exact (same_range _ _ _ _ T).
+Qed.
+Theorem all_rows xs : forall ys,
+ matchesRows xs ys=true <->
+ map signature xs=map signature ys /\ xs<>[] /\ completeRows xs /\ completeRows ys.
+Proof.
+ induction xs as [|x t IH];intros [|y u];try solve [cbn [map matchesRows];intuition discriminate].
+ cbn [matchesRows map completeRows]. rewrite parts.
+ destruct (nativeMatch x y) eqn:E.
+ - apply one_row in E. specialize (IH u).
+   destruct t,u;cbn [map completeRows] in *;intuition discriminate.
+ - split;[discriminate|]. intro H. assert (M:nativeMatch x y=true) by (apply one_row;tauto).
+   congruence.
+Qed.
 Lemma native_sound xs:forall ys,matchesRows xs ys=true ->
  sameOwner (map pack xs) (map pack ys)=true.
-Proof.
- induction xs as [|x xs IH];intros [|y ys] H;try discriminate.
- cbn [matchesRows] in H. destruct (nativeMatch x y) eqn:C;[|discriminate].
- apply complete_comparison in C. apply same_owner_iff. split;[|discriminate].
- cbn [map]. rewrite C. f_equal.
- destruct xs,ys;try discriminate;try reflexivity.
- exact (proj1 (proj1 (same_owner_iff _ _) (IH _ H))).
-Qed.
+Proof. intros ys H. apply reuse_iff. apply all_rows in H. tauto. Qed.
 Theorem replay_sound old generated live parse :
  finishWire old generated live parse<>generated ->
  old<>[] /\ finishWire old generated live parse=old /\
@@ -140,31 +166,107 @@ Lemma latest_cut prefix a rest:forall before,
  latest before (prefix++a::rest)=latest (sampled a) rest.
 Proof. induction prefix;intros before;[reflexivity|apply IHprefix]. Qed.
 Definition window (d:Surface) i k:=firstn k (skipn i (contents d)).
-Definition resolve p pure d (decode:Text->Surface) current sized draft sibling old general same :=
- let parse:=fun t=>project p (decode t) in
- let view:=project p d in
- StructuralProgram.projectBody None
-  (StructuralProgram.structuralSpelling current sized pure view parse draft)
-  sibling old general same (fun wire=>StructuralProgram.equivalent pure view (parse wire)).
-Theorem decoded_or_encoded p pure d decode current sized draft sibling old general same :
- let result:=resolve p pure d decode current sized draft sibling old general same in
- (appearance p pure d=appearance p pure (decode result) /\ contents d<>[]) \/ result=general.
+(* Whole-document verification compares Qt raw text before any paragraph
+   or table-edge normalization. It uses the very same fragment walk as
+   owner replay. Equal normalized text is insufficient for this gate. *)
+Definition nativeText d :=
+ let tape:=QtSliceProgram.wire (unitsOf d) in firstn (length tape-1) tape.
+Definition nativeGate pure d seen :=
+ StructuralProgram.renderGate pure (nativeText d) (nativeText seen)
+    (length (contents d)) (length (contents seen)) (frames d) (frames seen)
+    (matchesRows (contents d) (contents seen)).
+Theorem native_gate_iff pure a b :
+ nativeGate pure a b=true <->
+ nativeText a=nativeText b /\ contents a<>[] /\
+ map signature (contents a)=map signature (contents b) /\
+ completeRows (contents a) /\ completeRows (contents b) /\
+ map (StructuralRoute.visibleGrid pure) (frames a)=
+ map (StructuralRoute.visibleGrid pure) (frames b).
 Proof.
- intro result. destruct (@StructuralRoute.structural_or_general current sized pure (project p d)
-   (fun t=>project p (decode t)) draft sibling old general same) as [A|B].
- - left. apply full_observation,StructuralRoute.equivalent_iff. exact A.
- - right. exact B.
+ unfold nativeGate,StructuralProgram.renderGate.
+ rewrite !andb_iff,equal_iff,StructuralRoute.grid_keys,all_rows.
+ split;[tauto|]. intros [R [N [K [A [B G]]]]]. split;[|tauto].
+ apply (f_equal (@length _)) in K. rewrite !ScopeBoundaries.map_length in K.
+ split;[exact R|now rewrite K,self_equal].
 Qed.
-Lemma stale_result p pure d previous decode current sized draft sibling old general same :
+Theorem incomplete_rejected pure a b :
+ (~completeRows (contents a) \/ ~completeRows (contents b)) ->
+ nativeGate pure a b=false.
+Proof.
+ intro H. destruct (nativeGate _ _ _) eqn:E;[|reflexivity].
+ apply native_gate_iff in E. tauto.
+Qed.
+Print Assumptions native_gate_iff.
+Print Assumptions incomplete_rejected.
+Definition coveredRows d seen :=
+ forall i a b, atRow i (contents d)=Some a ->atRow i (contents seen)=Some b ->
+   covers (length (data a)) 0 (runs a) /\ covers (length (data a)) 0 (runs b) /\
+   (forall j,j<length (data a) ->exists f,
+      styleAt j (runs a)=Some f /\ styleAt j (runs b)=Some f).
+Definition observedAs p pure d seen :=
+ appearance p pure d=appearance p pure seen /\ contents d<>[] /\
+ nativeText d=nativeText seen /\ coveredRows d seen /\
+ forall mode,sameAttributes mode (contents d) (contents seen).
+
+Theorem gate_evidence p pure d seen :
+ nativeGate pure d seen=true ->observedAs p pure d seen.
+Proof.
+ unfold nativeGate,StructuralProgram.renderGate.
+ intro E. apply andb_iff in E as [[R _]%andb_iff [G U]%andb_iff].
+ apply equal_iff in R. apply StructuralRoute.grid_keys in G.
+ destruct (proj1 (reuse_iff _ _) (native_sound _ _ U)) as [K N].
+ split.
+ - assert (T:read p d=read p seen).
+   { change (map (QtSliceProgram.unitAt p) (nativeText d)=
+             map (QtSliceProgram.unitAt p) (nativeText seen)). now rewrite R. }
+   unfold appearance. now rewrite T,K,G.
+ - split;[exact N|]. split;[exact R|]. split;[|exact (all_attributes _ _ U)].
+   intros i a b A B. pose proof (matching_row _ _ U i) as M. rewrite A,B in M.
+   exact (complete_evidence _ _ _ _ _ _ M).
+Qed.
+Definition resolve pure d (decode:Text->Surface) b :=
+ StructuralProgram.projectBody (fun t=>nativeGate pure d (decode t)) b.
+Definition eligible b noTables r :=
+ StructuralProgram.stageable r noTables (StructuralProgram.editText b)
+   (StructuralProgram.beforeText b) (StructuralProgram.sourceWire b).
+
+(* No free "general" wire. This includes literal cell cuts and every
+   projection that bypasses the structural draft. Inexact outputs carry
+   the export to recovery but cannot be staged through the exact path. *)
+Theorem checked_offer p pure d decode b :
+ let r:=resolve pure d decode b in
+ (snd r=true -> observedAs p pure d (decode (fst r))) /\
+ (snd r=false -> fst r=StructuralProgram.liveExport b /\ forall tables,eligible b tables r=false) /\
+ (forall noTables,eligible b noTables r=true ->
+    observedAs p pure d (decode (fst r)) /\
+    (noTables=false -> StructuralProgram.editText b<>StructuralProgram.beforeText b ->
+      fst r<>StructuralProgram.sourceWire b)).
+Proof.
+ intro r. pose proof (StructuralRoute.body_replay (fun t=>nativeGate pure d (decode t)) b) as H. unfold StructuralRoute.replayed in H. fold (resolve pure d decode b) in H. fold r in H.
+ split.
+ - intro E. rewrite E in H. now apply gate_evidence.
+ - split.
+   + intro E. rewrite E in H. split;[exact H|]. intro tables.
+     unfold eligible,StructuralProgram.stageable. now rewrite E.
+   + intros noTables E.
+     destruct (StructuralRoute.stage_replay (fun t=>nativeGate pure d (decode t)) b noTables E) as [G D].
+     split;[now apply gate_evidence|exact D].
+Qed.
+
+Theorem stale_result p pure d previous decode b :
  appearance p pure d<>appearance p pure previous ->
- let result:=resolve p pure d decode current sized draft sibling old general same in
- appearance p pure (decode result)=appearance p pure previous -> result=general.
+ let result:=resolve pure d decode b in
+ appearance p pure (decode (fst result))=appearance p pure previous ->
+ snd result=false /\ fst result=StructuralProgram.liveExport b /\
+ forall tables,eligible b tables result=false.
 Proof.
- intros D result E.
- destruct (decoded_or_encoded p pure d decode current sized draft sibling old general same) as [[H _]|F].
- - exfalso. apply D. exact (eq_trans H E).
- - exact F.
+ intros D result E. destruct (checked_offer p pure d decode b) as [A [B _]].
+ fold result in A,B. destruct (snd result) eqn:F.
+ - exfalso. apply D. exact (eq_trans (proj1 (A eq_refl)) E).
+ - split;[reflexivity|apply B;reflexivity].
 Qed.
+Print Assumptions checked_offer.
+Print Assumptions stale_result.
 
 Module Physical.
 Import QtSliceProgram QtCalls SignalHistory SignalRecovery BodyProjection.
@@ -228,11 +330,14 @@ Theorem at_every_action p pure cap initial actions :
       result=prior /\ map signature (contents live)=map signature (contents previous) /\
       map (StructuralRoute.visibleGrid pure) (frames live)=
       map (StructuralRoute.visibleGrid pure) (frames previous) /\ contents live<>[]))) /\
- (appearance p pure live<>appearance p pure previous ->
+ (forall decode b,
+   let r:=resolve pure live decode b in
+   (snd r=true -> observedAs p pure live (decode (fst r))) /\
+   (appearance p pure live<>appearance p pure previous ->
     StructuralProgram.equivalent pure (project p live) (project p previous)=false /\
-    forall decode current sized draft sibling old general same,
-     let result:=resolve p pure live decode current sized draft sibling old general same in
-     appearance p pure (decode result)=appearance p pure previous -> result=general) /\
+    (appearance p pure (decode (fst r))=appearance p pure previous ->
+     snd r=false /\ fst r=StructuralProgram.liveExport b /\
+     forall tables,eligible b tables r=false))) /\
  (forall j m pre old post wire parse,
     let liveRows:=window live j m in let source:=pre++old++post in
     (finishWire old wire liveRows parse<>wire ->
@@ -266,8 +371,9 @@ Proof.
    + intros [A N]. injection A as X Y Z. auto.
    + intros [X [Y [Z N]]]. now rewrite X,Y,Z.
  - split.
-   + intro D. split;[now apply change_rejects|].
-     intros. eapply stale_result;[exact D|eassumption].
+   + intros decode b r. split;[exact (proj1 (checked_offer p pure live decode b))|].
+     intro D. split;[now apply change_rejects|].
+     exact (stale_result p pure live previous decode b D).
    + intros j m pre old post wire parse liveRows source. split;[apply replay_sound|].
      split;[|apply local_write]. intros base pages out.
      exact (retained_publication cap base pre old post wire liveRows parse pages out).

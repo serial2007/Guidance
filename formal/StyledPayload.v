@@ -79,10 +79,16 @@ Proof.
  induction s as [|c t IH];[exact empty|].
  exact (chain _ _ _ _ (atomic (labelUnit c) (TextRun [c]) I) IH).
 Qed.
-Lemma link_units refs es:forall fuel prior,length (assemble es)<=fuel ->
- Renders (lex fuel refs prior (assemble es)) (fun styles=>tagged styles (map expected es)).
+(* A link expands its label once. The very same protected units
+   in an ordinary row go through expandLabel at the top level. *)
+Definition pass refs top ts:=if top:bool then expandLabel refs ts else ts.
+Lemma passive_head refs top raw action ts:passive action ->
+ pass refs top (tokenAt raw action::ts)=tokenAt raw action::pass refs top ts.
+Proof. destruct top,action;cbn;tauto. Qed.
+Lemma protected_units refs top es:forall fuel prior,length (assemble es)<=fuel ->
+ Renders (pass refs top (lex fuel refs prior (assemble es))) (fun styles=>tagged styles (map expected es)).
 Proof.
- induction es as [|e xs IH];intros fuel prior H;[destruct fuel;exact empty|].
+ induction es as [|e xs IH];intros fuel prior H;[destruct fuel,top;exact empty|].
  destruct (raw_item refs prior e (assemble xs) (proj1 (safe_sequence xs)))
      as [N [action [E K]]].
  pose proof (atomic (piece e) action (@StyleFrames.single _ _ _ K)) as A.
@@ -92,12 +98,29 @@ Proof.
    rewrite (@take_one _ _ n _ _ _ N E).
    pose proof (@remaining _ _ _ N H) as R. destruct n as [|n];[inversion R|].
    rewrite (@take_one _ _ n separator (assemble xs) comment ltac:(discriminate) (silent _ _ _)).
+   rewrite (passive_head _ _ _ _ _ (@StyleFrames.single _ _ _ K)),(passive_head _ _ _ comment _ I).
    apply (chain _ _ _ _ A). apply (chain _ _ _ _ (hidden separator comment I eq_refl)).
    apply IH. exact (@remaining separator _ n ltac:(discriminate) R).
  - destruct fuel as [|n];[destruct (piece e);[contradiction|inversion H]|].
    rewrite (@take_one _ _ n _ _ _ N E).
+   rewrite (passive_head _ _ _ _ _ (@StyleFrames.single _ _ _ K)).
    apply (chain _ _ _ _ A),IH. exact (@remaining _ _ _ N H).
 Qed.
+
+Lemma link_units refs es:forall fuel prior,length (assemble es)<=fuel ->
+ Renders (lex fuel refs prior (assemble es)) (fun styles=>tagged styles (map expected es)).
+Proof. exact (protected_units refs false es). Qed.
+Theorem mixed_row refs es :
+ let final:=inspect refs (assemble es) in
+ held final=[] /\ faults final=[] /\ output (ink final)=tagged [] (map expected es).
+Proof.
+ destruct (protected_units refs true es _ None (le_n _)
+    (countIf (Nat.eqb 95) (assemble es)) initial [] I) as [last [E [H [F V]]]].
+ rewrite append_nil in E. unfold inspect,tokens. cbv zeta.
+ unfold pass in E. cbv iota in E.
+ rewrite E. exact (conj H (conj F V)).
+Qed.
+Print Assumptions mixed_row.
 
 Fixpoint requested f styles :list Ink:=
  match f with

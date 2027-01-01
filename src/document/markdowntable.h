@@ -2,6 +2,31 @@
 #include "document/markdownblocks.h"
 
 namespace Markdown {
+// A whole field owns the list markers of its paragraphs. An inline
+// slice owns only its characters, never a second copy of the marker.
+struct CellField final {
+  static void append(QString &field, const QTextBlock &block, const QString &text, bool whole) {
+    if (whole && block.textList()) {
+      auto prefix = BlockWriter::listPrefix(block);
+      if (block.length() == 1 && prefix.endsWith(' ')) prefix.chop(1);
+      field += prefix;
+    }
+    field += text;
+  }
+  static void protect(QString &field, qsizetype at) {
+    const auto ch = field.at(at);
+    if (ch.isSpace())
+      field.replace(at, 1, "&#" + LinkText::digits(ch.unicode()) + ";");
+  }
+  static void finish(QString &field, const QTextBlock &first) {
+    // Only an authored list can supply an interactive task prefix.
+    if (!first.textList() && SourceFormat::tableTaskPrefix(field))
+      field.replace(field.indexOf('['), 1, "&#91;");
+    // Protect the right edge first, while its position is still valid.
+    if (field.size() > 1) protect(field,field.size()-1);
+    if (!field.isEmpty()) protect(field,0);
+  }
+};
 template<class Inline>
 QString writeTable(QTextTable *table, Inline render) {
   const auto alignment = columnAlignment(table);
@@ -35,25 +60,9 @@ QString writeTable(QTextTable *table, Inline render) {
           field += RepairField::encode(block.text());
           continue;
         }
-        if (block.textList()) {
-          auto prefix = BlockWriter::listPrefix(block);
-          if (block.length() == 1 && prefix.endsWith(' ')) prefix.chop(1);
-          field += prefix;
-        }
-        field += render(block, alignment.at(col));
+        CellField::append(field,block,render(block,alignment.at(col)),true);
       }
-      // Preserve literal checkbox labels across export and reimport.
-      if (!first.textList() && SourceFormat::tableTaskPrefix(field))
-        field.replace(field.indexOf('['), 1, "&#91;");
-      // Protect actual edge whitespace before adding the column padding.
-      // A single escaped unit at each end also preserves interior spaces.
-      auto protect = [&](qsizetype at) {
-        const auto ch = field.at(at);
-        if (ch.isSpace())
-          field.replace(at, 1, "&#" + QString::number(ch.unicode()) + ";");
-      };
-      if (field.size() > 1) protect(field.size() - 1);
-      if (!field.isEmpty()) protect(0);
+      CellField::finish(field,first);
     }
     rows.append(std::move(fields));
   }

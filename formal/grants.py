@@ -68,7 +68,7 @@ def literal(edit):
             "only the middle of a proposal may reach replace")
 
 
-def gaps(edit):
+def extract_gaps(edit):
     writer = declaration("SourceEdit::GapWriter", complete=True)
     valid, removed, base, admit, old, part, store, ok = statements(writer, "append")
     checked(guard(valid) == ("||", ("||", ("<", "grant.first", "0"), ("<", "grant.last", "grant.first")),
@@ -107,10 +107,49 @@ def gaps(edit):
             expr(stage) == ("=", "edit.staged", True) and
             result(finish) == ((("move","edit"),"commit"),("move","rich")), "ordered gap publication")
 
+    # Preserve the distinction between annotation and callback. The
+    # iterated gap is already frozen, and neither arm can give it a new cut.
+    return """From Corelib Require Import Lists.ListDef.
+Require Import EditRender Kernel Native Pieces MiddleProgram WriteState WriteExec.
+Record Input := input {
+  first:nat; past:nat; annotation:option Text; spelled:Text; current:Live
+}.
+Definition value i :=
+ match annotation i with Some source=>source | None=>spelled i end.
+Definition pieceBase original total a := total-(original-a).
+Definition trim (piece:Text) args base a old wire :=
+ let '(l,n,r,k):=middle old wire in
+ if orb (negb (Nat.eqb n 0)) (negb (Nat.eqb k 0)) then
+   (splice piece (base+r) n (selected wire r k),
+    args++[Some (a+l,base+r,n,k)])
+ else (piece,args).
+Fixpoint assemble capacity ticket doc (xs:list Input) cursor (front piece:Text) notes :=
+ match xs with
+ | []=>Some (draft ticket doc true true (Some (cursor,front)) piece notes)
+ | i::rest=>
+   let original:=content doc in
+   let a:=first i in let z:=past i in let v:=value i in
+   if negb (isCurrent (touch ticket doc) true true (current i)) then None else
+   if orb (Nat.ltb z a) (Nat.ltb (length original) z) then None else
+   let n:=z-a in let base:=pieceBase (length original) (length piece) a in
+   if negb (spliceable (length piece) base n (length v) capacity) then None else
+   match nativeReplace original (Some (cursor,front)) (Some a) (Some n) v with
+   | None=>None
+   | Some (next,output)=>
+     let '(changed,receipts):=trim piece notes base a (selected original a n) v in
+     assemble capacity ticket doc rest next output changed receipts
+   end
+ end.
+Definition publishGaps capacity ceiling repair r ticket doc xs rich :=
+ match assemble capacity ticket doc xs 0 [] (spelling doc) [] with
+ | None=>None
+ | Some tx=>Some (doCommit ceiling repair r tx rich)
+ end.
+"""
+
 
 def extract_grants(edit):
     literal(edit)
-    gaps(edit)
     loop, checks, *_ = statements(edit, "replace")
     test, advance = map(expr, loop["inner"])
     grant = ("this.grants.at","this.index")
@@ -156,7 +195,7 @@ def extract_origins(edit):
     ctor = unique(f for f in edit["inner"] if f["kind"]=="CXXConstructorDecl"
                   and "Origins" in f["type"]["qualType"])
     code = unique(c for c in ctor["inner"] if c["kind"]=="CompoundStmt")["inner"]
-    source, before, verify, raw, _, _, _, _, _, _, initial, closure, visit, final, _ = code
+    source, before, verify, raw, _, _, _, _, _, _, initial, closure, visit, final, bind, _ = code
     direct = ("&&", ("!", "map"), ("!", "recovery"))
 
     def invalid(n):
@@ -236,4 +275,148 @@ Definition rawGrants src basis (target:Text) size runs :=
               if Nat.eqb (length target) m then gaps (length basis) m 0 0 runs else None
              else None
   end.
+"""
+
+
+def extract_binding(edit):
+    ctor = unique(f for f in edit["inner"] if f["kind"] == "CXXConstructorDecl"
+                  and "Origins" in f["type"]["qualType"])
+    code = unique(c for c in ctor["inner"] if c["kind"] == "CompoundStmt")["inner"]
+    proposal = var(code[11], "authorize")["inner"][-1]["inner"][10]
+    checked(expr(proposal["inner"][0]) == "recovery", "recovery draft")
+    _, bounds, add, done = proposal["inner"][1]["inner"]
+    checked(expr(var(bounds, "bounds")) == ("recover", "left", "right", "first", "last",
+            ("&&", "x", ("<", "left", "0")), "rebase") and done["kind"] == "ReturnStmt",
+            "visible cut")
+    checked(expr(add) == ("recovery.append", ("fields", ("fields", "x", ("-", "end", "x"),
+            "y", ("-", "newEnd", "y")), "first", "last", "bounds",
+            ("defaultValue", "std::shared_ptr<const SourceFormat::OriginRuns::Writeback>"))),
+            "pending visible input")
+    hidden = code[12]["inner"][-1]["inner"][3]
+    note, = hidden["inner"][1]["inner"]
+    get, test, use = note["inner"]
+    l, r = [(("operator->", "note"), field) for field in ("first", "last")]
+    checked(expr(hidden["inner"][0]) == ("&&", "recovery", "map") and
+            expr(var(get, "note")) == ("it.annotation",) and
+            expr(test) == ("&&", ("note.operator bool",), ("<=", r, ("source.size",))) and
+            expr(unique(use["inner"])) == ("recovery.append", ("fields", ("fields", "run.original",
+            "0", "run.start", "0"), ("-", "1"), ("-", "1"), ("fields", l, r), "note")),
+            "annotation attached to a surviving occurrence")
+    checked(tuple(map(expr,code[14]["inner"])) == ("recovery", ("bindRecovery", "source", ("*", "recovery"))),
+            "all bounds settled after final visible gap")
+
+    leading, trailing, pair = statements(edit, "recover")
+    known, missing = leading["inner"]
+    use, move, fallback = unique(missing["inner"])["inner"]
+    end, update = trailing["inner"]
+    checked(expr(known) == ("||", "rebase", "missingLeft") and expr(use) == (">=", "first", "0")
+            and expr(move) == ("=", "left", ("-", "first", "1")) and
+            guard(fallback, ("fields", "right", "right")) == "missingLeft" and
+            expr(end) == ("||", "rebase", ("<", "right", "0")) and
+            expr(update) == ("=", "right", ("if", (">=", "last", "0"), ("+", "last", "1"),
+                                             ("+", "left", "1"))) and
+            result(pair) == ("fields", ("+", "left", "1"), "right"), "missing edges")
+
+    top, reverse, bottom, forward = statements(edit, "bindRecovery")
+    start, _, cond, advance, loop = reverse["inner"]
+    checked(expr(var(top,"ceiling")) == ("source.size",) and expr(var(start,"it")) == ("inputs.rbegin",)
+            and expr(cond) == ("operator!=", "it", ("inputs.rend",)) and expr(advance) == ("operator++", "it"),
+            "right bound propagated from end")
+    note, fixed, free = unique(loop["inner"])["inner"]
+    item = ("operator->", "it")
+    first, last = [((item,"grant"), field) for field in ("first", "last")]
+    checked(expr(note) == (((item, "annotation"), "operator bool"),) and
+            expr(unique(fixed["inner"])) == ("=", "ceiling", first) and
+            list(map(expr, free["inner"])) ==
+              [("=", x, ("qBound", ("construct", "qsizetype", "0"), x, "ceiling")) for x in (first,last)],
+            "both endpoints before next annotation")
+    alias, guard_, keep = forward["inner"][-1]["inner"]
+    checked(expr(var(bottom,"floor")) == "0" and forward["kind"] == "CXXForRangeStmt" and
+            expr(forward["inner"][1]["inner"][0]["inner"][-1]) == "inputs" and
+            expr(var(alias, "g")) == "input.grant" and "&" in alias["inner"][0]["type"]["qualType"] and
+            "&" in forward["inner"][-2]["inner"][0]["type"]["qualType"] and
+            expr(guard_["inner"][0]) == ("!", ("input.annotation.operator bool",)) and
+            expr(keep) == ("=", "floor", "g.last"), "advance through actual input list")
+    a, left, b, right = guard_["inner"][1]["inner"]
+    checked(expr(a) == ("=", "g.first", ("qMax", "floor", "g.first")) and
+            expr(b) == ("=", "g.last", ("qMax", "g.first", "g.last")), "monotone cuts")
+    for loop, field, direction in ((left, "g.first", "++"), (right, "g.last", "--")):
+        checked(loop["kind"] == "WhileStmt" and tuple(map(expr, loop["inner"])) ==
+                (("!", ("boundary", "source", field)), (direction, field)), "inward alignment")
+    return """From Corelib Require Import Lists.ListDef.
+Require Import EditRender Native MiddleProgram WriteState GapProgram.
+(* Negative observations are None. A negative proposed bound is mapped
+   to zero here, exactly the lower clamp in the reverse pass. *)
+Definition startOf (x:option nat):=match x with Some a=>a|None=>0 end.
+Definition afterOf (x:option nat):=match x with Some a=>S a|None=>0 end.
+Definition recover left right first last (missing rebase:bool) :=
+ let atNext:=startOf right in
+ let beginAt:=if orb rebase missing then
+   match first with Some f=>f | None=>if missing then atNext else afterOf left end
+   else afterOf left in
+ let selectedEnd:=match last with Some z=>S z|None=>beginAt end in
+ let endAt:=match right with Some r=>if rebase then selectedEnd else r
+                          | None=>selectedEnd end in
+ match first with
+ | None=>if missing then (atNext,atNext) else (beginAt,endAt)
+ | Some _=>(beginAt,endAt)
+ end.
+Inductive Pending :=
+ | Fixed (a z:nat) (wire:Text) (obs:Live)
+ | Visible (a z:nat) (spell:nat->nat->Text) (obs:Live).
+Fixpoint upper (xs:list Pending) endAt : nat*list Pending :=
+ match xs with
+ | []=>(endAt,[])
+ | h::t=>let '(cap,ts):=upper t endAt in
+   match h with
+   | Fixed a z w obs=>(a,h::ts)
+   | Visible a z f obs=>(cap,Visible (Nat.min a cap) (Nat.min z cap) f obs::ts)
+   end
+ end.
+Definition inward source step pos :=
+ scan (fun i=>negb (seam source i)) step (length source) pos.
+Fixpoint bindLeft source floor xs : list Input :=
+ match xs with
+ | []=>[]
+ | Fixed a z w obs::rest=>input a z (Some w) [] obs::bindLeft source z rest
+ | Visible l r f obs::rest=>
+    let a:=inward source S (Nat.max floor l) in
+    let z:=inward source Nat.pred (Nat.max a r) in
+    input a z None (f a z) obs::bindLeft source z rest
+ end.
+Definition bindRecovery source xs := bindLeft source 0 (snd (upper xs (length source))).
+
+(* Ordered retained runs, annotations and table/escape token boundaries
+   are observations. Both gaps and the final position are computed. *)
+Require Origins NoteProgram LocationLoop Kernel.
+Definition retained:=(Origins.Retained*option NoteProgram.Note)%type.
+Record Delta:=delta { oldFirst:nat; oldLimit:nat; newFirst:nat; newLimit:nat }.
+Inductive InputSite := Region (d:Delta) | Annotation (note:NoteProgram.Note).
+Definition issue x z y q more:=
+ if andb (Nat.eqb x z) (Nat.eqb y q) then more else Region (delta x z y q)::more.
+Definition annotate len (note:option NoteProgram.Note) more :=
+ match note with Some m=>if Nat.leb (NoteProgram.past m) len then Annotation m::more else more
+              | None=>more end.
+Fixpoint sites len n m x y (runs:list retained):option (list InputSite):=
+ match runs with
+ | []=>Some (issue x n y m [])
+ | (r,note)::t=>
+   let a:=Origins.original r in let b:=Origins.destination r in let k:=Origins.width r in
+   if andb (Kernel.permits x n a k) (Kernel.permits y m b k) then
+    match sites len n m (a+k) (b+k) t with
+    | Some rest=>Some (issue x a y b (annotate len note rest))
+    | None=>None end
+   else None
+ end.
+Definition Map:=nat->option LocationLoop.Token.
+Record Edges:=edges { preceding:option nat; next:option nat; beginAt:option nat;
+                      final:option nat; missingLeft:bool }.
+Definition bounds len n (column:Map) d :=
+ let x:=oldFirst d in let z:=oldLimit d in
+ let prior:=match x with 0=>None|S j=>option_map LocationLoop.last (column j) end in
+ let following:=if Nat.ltb z n then option_map LocationLoop.first (column z) else Some len in
+ let low:=if Nat.ltb x n then option_map LocationLoop.first (column x) else None in
+ let high:=if Nat.ltb x z then option_map LocationLoop.last (column (z-1)) else None in
+ edges prior following low high
+   (match x,prior with S _,None=>true | _,_=>false end).
 """

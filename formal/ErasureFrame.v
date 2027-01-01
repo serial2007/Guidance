@@ -7,6 +7,7 @@ From Corelib Require Import Lists.ListDef.
 Require Import Kernel EditRender Operations Rendering Schedule StringEditor Native NativeEdit
   Selection Restriction Rank Balance DirectUpdate Damage Functions NativeEntries
   GrantProgram Grants Middle UnifiedEdit TypingProgram ErasureProgram Erasure.
+Require StructuralProgram.
 Set Implicit Arguments.
 
 Definition eraseRequest d (reverse:bool) :=
@@ -167,11 +168,16 @@ Proof.
   - unfold outerClip. rewrite (proj1 (le_bool _ _) (le_n (extent (x::xs)))). reflexivity.
   - unfold clearLeaf. rewrite !lower_exact,last_rank,!self_equal. reflexivity.
 Qed.
-Theorem erase_hidden_syntax branch xs first rest s :
+(* Erasure produces an empty proposal, even if both exports were
+   empty. Authority still depends separately on replay and the grant. *)
+Definition clearOffer old prev visible text absent attempts check :=
+ StructuralProgram.baselineOffer old prev visible text [] absent attempts check.
+Theorem erase_hidden_syntax branch xs prev s visible text absent attempts check :
+  let result:=clearOffer s prev visible text absent attempts check in
   clearRoot branch xs=Some [] /\
-  emptyProjection s (first::rest)=[] /\
-  proposeOne s (emptyProjection s (first::rest)) 0 (length s)=Some [].
-Proof. split;[apply no_survivors|]. split;[reflexivity|apply whole_grant_clear]. Qed.
+  fst result=[] /\ snd result=check [] /\
+  proposeOne s (fst result) 0 (length s)=Some [].
+Proof. intro result. split;[apply no_survivors|]. split;[reflexivity|]. split;[reflexivity|apply whole_grant_clear]. Qed.
 Print Assumptions lower_exact.
 Print Assumptions no_survivors.
 Print Assumptions erase_hidden_syntax.
@@ -198,13 +204,13 @@ Proof.
 Qed.
 
 Theorem erase_from_invocation w doc stamp reverse a widths branch l z literal
-    originalMark exportedTail normal stored verbatim rule blockFace currentFace
+    previousExport prior current absent attempts check normal stored verbatim rule blockFace currentFace
     broken cfg limit d payload pos local width extra :
   let pieces:=a::widths in let visible:=extent pieces in
   let args:=fullCall w doc stamp visible reverse in
   let freed:=releaseCall visible l z literal false false true args in
   let raw:=units (source d) in
-  let cleared:=emptyProjection raw (originalMark::exportedTail) in
+  let cleared:=fst (clearOffer raw previousExport prior current absent attempts check) in
   let edit:=eraseRequest d reverse in let m:=initial broken cfg d in
   let blank:=applyRequest broken cfg limit m edit in
   size (source d)<=limit -> size payload<=limit ->

@@ -103,7 +103,7 @@ def rectangular(m):
     expect(a,("style.clearProperty","TableCellRowSpan"))
     expect(b,("style.clearProperty","TableCellColumnSpan"))
     expect(put,("target.setFormat","style"))
-    expect(copy,("this.contents",("target.firstCursorPosition",),("cell.begin",),("cell.end",)))
+    expect(copy,("this.contents",("target.firstCursorPosition",),("cell.begin",),("cell.end",),"default"))
 
 
 def observe(m):

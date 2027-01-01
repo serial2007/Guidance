@@ -5,7 +5,6 @@ and grants.py. Here we also follow the regular (non-Version) call into
 PieceText::replace. A request for reconcileOwners is a separate outcome.
 No fallback is substituted for the metadata implementation.
 """
-import json
 
 if __package__:
     from .frames import methods, init, expect, early, returned, arrow
@@ -113,23 +112,13 @@ def assembly(edit, covers):
     checked(repair["kind"] == "IfStmt" and strip(test)["opcode"] == "&&" and
             expr(lhs) == ("&&", ("result.operator bool",), ("!", ("this.applied.isEmpty",))),
             "repair only after successful changes")
-    member, argument, sensitivity = strip(contains)["inner"]
-    expect(member, (("this.read",), "contains"))
-    expect(sensitivity, "default")
-    literal = strip(unique(strip(argument)["inner"]))
-    checked(literal["kind"] == "StringLiteral" and literal["value"] == '"<!--guidance-"',
-            "metadata marker")
-    marker = "::".join(str(ord(ch)) for ch in json.loads(literal["value"]))
+    expect(contains, ((("find", ("this.read",)), "operator bool"),))
     returned(yes, ("this.reconcileOwners", ("move", ("operator*", "result"))))
     returned(finish, "result")
     return f"""Definition coversOutput start added size := {check}.
-Definition ownerMarker : Text := {marker}::nil.
-Fixpoint hasOwnerMarker (s:Text) : bool :=
-  match s with
-  | []=>false
-  | _::tail=>if sameText (firstn (length ownerMarker) s) ownerMarker then true
-             else hasOwnerMarker tail
-  end.
+Require LegacyProgram.
+Definition hasLegacyFooter (s:Text) : bool :=
+  match LegacyProgram.find s with None=>false | Some _=>true end.
 
 (* Only the decision after successful builder assembly. Each receipt
    supplies its destination offset and inserted length. *)
@@ -138,7 +127,7 @@ Definition reconcileRequired old (result:Text) (applied:list (nat*nat)) :=
                | (p,k)::_=>coversOutput p k (length result)
                | []=>false end in
   if {shortcut} then false else
-  andb (negb (Nat.eqb (length applied) 0)) (hasOwnerMarker old).
+  andb (negb (Nat.eqb (length applied) 0)) (hasLegacyFooter old).
 """
 
 def frozen(m):

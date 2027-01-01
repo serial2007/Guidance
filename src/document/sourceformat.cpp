@@ -1,4 +1,5 @@
 #include "document/sourceformat.h"
+#include "document/edit.h"
 #include "document/columnkernel.h"
 #include "document/paragraphmarker.h"
 #include "document/markupkernel.h"
@@ -302,7 +303,7 @@ QString decodeDestination(QStringView text) {
 
 void Origins::reset(const QString &source, const QString &html) {
   *this = {};
-  if (html.isEmpty() && !source.contains("<!--guidance-"))
+  if (html.isEmpty() && !LegacyFooter::find(source) && !source.contains(tableContinuation))
     return;
   text = source;
   rich = html;
@@ -363,6 +364,14 @@ struct OriginRuns::Page {
   bool archived = false;
   QVector<Piece> rows() const { return cold ? cold->read() : entries; }
   int height = 0, first = 0, end = 0, units = 0, originals = 0;
+  // Immutable raw offsets, unaffected by lazy shifts of body positions.
+  // The two adjacent subtrees suffice to validate a new hidden edit.
+  int firstNote = -1, pastNote = -1;
+  void includeNotes(int begin, int stop) {
+    if (begin < 0) return;
+    if (firstNote < 0) firstNote = begin;
+    pastNote = stop;
+  }
 };
 
 void OriginRuns::measure(SessionCache::Usage &usage) const {
@@ -478,6 +487,8 @@ OriginRuns::Tree OriginRuns::leaf(QVector<Piece> entries) {
   page->first = page->end = entries.first().start;
   for (const auto &item : std::as_const(entries)) {
     Q_ASSERT(item.start >= page->end && item.length > 0);
+    if (item.retained() && item.writing && !item.writing->consumed)
+      page->includeNotes(item.writing->first, item.writing->last);
     page->end = item.end();
     page->units += item.length;
     page->originals += item.retained();
@@ -495,6 +506,7 @@ OriginRuns::Tree OriginRuns::branch(QVector<Tree> children) {
   for (const auto &child : std::as_const(children)) {
     Q_ASSERT(child.count() >= minimum && child.count() <= fanout);
     Q_ASSERT(child.node->height+1 == page->height && child.first() >= page->end);
+    page->includeNotes(child.node->firstNote, child.node->pastNote);
     page->end = child.end();
     page->units += child.node->units;
     page->originals += child.node->originals;
@@ -823,16 +835,22 @@ std::shared_ptr<const OriginRuns::Writeback> OriginRuns::annotationAt(int pos) c
   return unit && unit->retained() && unit->start == pos && unit->writing && !unit->writing->consumed
       ? unit->writing : nullptr;
 }
-bool OriginRuns::annotate(int position, int original, Writeback writing) {
+bool OriginRuns::annotate(QStringView source, int position, int original, Writeback writing) {
   const auto owner = lookup(root, position);
   if (!owner || !owner->retained() || owner->original+(position-owner->start) != original ||
       writing.units || writing.consumed || writing.body != original || writing.first < 0 ||
-      writing.last < writing.first || !writing.source.isValidUtf16()) return false;
+      writing.last < writing.first || !writing.source.isValidUtf16() ||
+      !SourceEdit::RangeBuilder<>::boundary(source, writing.first) ||
+      !SourceEdit::RangeBuilder<>::boundary(source, writing.last)) return false;
+  auto prior = clip(root, position, true);
+  auto next = clip(root, position+1, false);
+  if ((prior.node && prior.node->pastNote > writing.first) ||
+      (next.node && next.node->firstNote >= 0 && writing.last > next.node->firstNote)) return false;
   auto unit = *owner;
   unit.slice(position-unit.start, 1);
   writing.source = ownedText(std::move(writing.source));
   unit.writing = std::make_shared<const Writeback>(std::move(writing));
-  root = join(join(clip(root, position, true), leaf({unit})), clip(root, position+1, false));
+  root = join(join(prior, leaf({unit})), next);
   return true;
 }
 
@@ -1193,8 +1211,8 @@ Fields wholeFields(const QString &line, const Fields &raw, int expected) {
 
 QStringList row(const QString &line, int expected = 0) {
   QStringList cells;
-  for (auto [first,end] : tableCells(line,expected))
-    cells.append(QStringView(line).sliced(first, end-first).trimmed().toString());
+  for (auto range : tableCells(line,expected))
+    cells.append(cellValue(line,range));
   return cells;
 }
 

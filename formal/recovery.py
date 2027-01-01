@@ -212,13 +212,9 @@ def install(t,part):
     expect(init(part[7],"section"),("this.page.history.expectSection","c","next"))
     expect(part[8],("c.beginEditBlock",))
     expect(part[9],("c.removeSelectedText",))
-    gate,structured,flat=part[11]["inner"]
-    expect(gate,"structured")
-    expect(structured["inner"][-1],("c.insertFragment",("construct","QTextDocumentFragment",("&","next"))))
-    expect(flat["inner"][-1]["inner"][-1]["inner"][-1]["inner"][-1],
-           ("c.insertText",("run.text",),("run.charFormat",)))
-    expect(part[12],("c.endEditBlock",))
-    stop(part[13],("!","finish"))
+    expect(part[10],("installContents","c","next","default"))
+    expect(part[11],("c.endEditBlock",))
+    stop(part[12],("!","finish"))
 
 
 def check_fold(steps):

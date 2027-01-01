@@ -13,27 +13,30 @@ def extract_web_formula():
     m=methods('editor/webformula.h','Markdown::WebFormula',
               dict(prepare=1,hasSources=0,restore=3,collect=1,finish=3,plan=2,scan=5,barrier=1,fixed=1))
     m.update(methods('editor/writingpage.h','WritingPage',
-              dict(insertClipboard=4,pasteText=4,sourceClipboardMarkdown=2,insertBodyFragment=2,preparePastedImages=4)))
+              dict(insertClipboard=4,readClipboardHtml=3,pasteText=4,sourceClipboardMarkdown=2,insertBodyFragment=2,preparePastedImages=4)))
     return lower(m)
 
 
 def route(m):
     s=m["insertClipboard"]
-    checked(early(s[8],("operator()","pasteFallback"))==("==","mode","Plain"),"literal before HTML")
-    expect(init(s[17],"preferMarkdown"),("prefer",("!=","mode","Plain"),("!",("markdown.isEmpty",)),
+    checked(early(s[9],("operator()","pasteFallback"))==("==","mode","Plain"),"literal before HTML")
+    expect(init(s[19],"preferMarkdown"),("prefer",("!=","mode","Plain"),("!",("markdown.isEmpty",)),
         "htmlImage","imageOnly","webGrid",("&&",("&&","webGrid",("!",("markdown.isEmpty",))),
         ("!",((("tableRows","markdown"),"isEmpty"),)))))
-    expect(s[19]["inner"][0],"preferMarkdown")
-    expect(s[19]["inner"][1]["inner"][0],("operator()","pasteMarkdownFlavor","markdown","default"))
-    returned(s[19]["inner"][1]["inner"][1],None)
-    branch=s[27]["inner"][1]["inner"]
+    expect(s[21]["inner"][0],"preferMarkdown")
+    expect(s[21]["inner"][1]["inner"][0],("operator()","pasteMarkdownFlavor","markdown","default"))
+    returned(s[21]["inner"][1]["inner"][1],None)
+    branch=s[29]["inner"][1]["inner"]
     expect(init(branch[4],"asMarkdown"),("&&",("||","markdownDefault",("==","mode","Markdown")),("!","imageOnly")))
-    expect(init(s[13],"html"),("math.prepare",("webImages",("officeLists",("mime.html",)))))
+    expect(init(s[14],"html"),("math.prepare",("webImages",("officeLists",("mime.html",)))))
     returned(m["hasSources"][0],("!",("this.embedded.isEmpty",)))
     guard,stripStyle,keep=branch[5]["inner"]
     expect(guard,"asMarkdown")
-    expect(unique(stripStyle["inner"]),("readHtml","fragment",("project","html","Strip","default")))
-    expect(unique(keep["inner"]),("readHtml","fragment",("this.normalizeClipboardHtml","html")))
+    for node,arg in [(stripStyle,("project","html","Strip","default")),(keep,("this.normalizeClipboardHtml","html"))]:
+        checked(early(unique(node["inner"]),("operator()","pasteFallback"))==
+                ("!",("this.readClipboardHtml","fragment",arg,"plain")),"detached rejection uses text only")
+    checked(early(m["readClipboardHtml"][0],True)==("read","fragment","html"),"one import decision")
+    returned(m["readClipboardHtml"][-1],False)
     checked(early(branch[6],None)==("!",("acceptTableFragment","this","target","fragment")),"table admission")
     expect(branch[7],("normalizeWebBody","fragment","plain"))
     expect(branch[9],("math.restore","fragment",("this.document",),"asMarkdown"))
@@ -46,7 +49,8 @@ def route(m):
     expect(code["inner"][2],("operator()","pasteMarkdownFlavor",("write",("&","fragment"),True,"default"),True))
     returned(code["inner"][3],None)
     source=m["sourceClipboardMarkdown"][3]["inner"][1]["inner"]
-    expect(source[2],("readHtml","grid","html"))
+    checked(early(source[2],("defaultValue","QString"))==
+            ("!",("this.readClipboardHtml","grid","html",("mime.text",))),"no partial source")
     installed=source[3]["inner"][1]["inner"]
     expect(installed[3],("math.restore","grid",("this.document",),True))
     returned(installed[-1],("write",("&","grid"),True,"default"))
@@ -166,10 +170,10 @@ def lower(m):
 program="""From Corelib Require Import Lists.ListDef.
 Require Import EditRender Clipboard PasteFormulaKernel FormulaReceiptsProgram FormulaWriterProgram.
 Inductive Path := Literal | Supplied | ImportGrid | Other.
-Definition route plain md defaultMD provided img grid mdGrid emptyView plainEmpty other formula looks carrier :=
- let only:=andb (andb emptyView (negb grid)) (negb carrier) in
+Definition route plain md defaultMD provided img grid mdGrid emptyView plainEmpty other formula looks carrier code :=
+ let only:=andb (andb (andb emptyView (negb grid)) (negb carrier)) (negb code) in
  if plain:bool then Literal else if prefer true provided img only grid (andb grid (andb provided mdGrid)) then Supplied
- else match webChoice md (negb md) defaultMD plainEmpty false emptyView grid other img formula looks carrier
+ else match webChoice md (negb md) defaultMD plainEmpty false emptyView grid other img formula looks carrier code
       with WebFragment=>ImportGrid | _=>Other end.
 Record Value:=value {body:Text; display:bool}.
 Record Change:=change {lo:nat;hi:nat;tex:Value}.

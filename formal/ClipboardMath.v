@@ -8,8 +8,8 @@ Require Import EditRender Operations Rendering NativeEdit StringEditor Rank Bala
 Require PasteInput FormulaEdges FormulaReceipts InlineScope.
 Set Implicit Arguments.
 
-Theorem grid_precedence md defaultMode offered img realGrid emptyView plainEmpty other math looks carrier :
- route false md defaultMode offered img true realGrid emptyView plainEmpty other math looks carrier=
+Theorem grid_precedence md defaultMode offered img realGrid emptyView plainEmpty other math looks carrier code :
+ route false md defaultMode offered img true realGrid emptyView plainEmpty other math looks carrier code=
  if andb offered realGrid then Supplied else ImportGrid.
 Proof.
  unfold route,prefer.

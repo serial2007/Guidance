@@ -80,7 +80,7 @@ class WebFormula final {
         continue;
       }
       Element e{key,first,stop,parts.size()};
-      e.literal=key==u"code" || key==u"pre" || (!stack.isEmpty() && stack.last().literal);
+      e.literal=key==u"code" || key==u"tt" || key==u"pre" || (!stack.isEmpty() && stack.last().literal);
       e.value.display=!stack.isEmpty() && stack.last().value.display;
       bool script=false;
       for (const auto &field:WebMarkup::fields(tag,fields)) {

@@ -5,6 +5,11 @@ using Size=unsigned long long;
 constexpr bool list(bool sameStyle,bool samePrefix) {
   return sameStyle && samePrefix;
 }
+// Each fragment must own the next nonempty interval of a block.
+// Check the difference before computing the signed end in the caller.
+constexpr bool fragment(Size cursor,Size start,Size count,Size size) {
+  return cursor==start && start<=size && count>0ULL && count<=size-start;
+}
 constexpr bool grant(Size start,Size past,Size limit,bool blank) {
   return start<=past && past<=limit && (blank || start<past);
 }

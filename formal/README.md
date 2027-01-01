@@ -1,8 +1,10 @@
 # Guidance 直接编辑与屏幕更新核验
 
-本轮覆盖范围见[写入证明的范围与依据](PROGRESS.md)。[统一模型的推导和缺口](UNIFIED.md) 逐条列出单列删除的前提、多处写回的适用范围和仍需精化的 C++ 路径。运行 `python3 -B formal/check.py --audit /tmp/guidance-proof-audit` 可以导出全仓库证明依赖图。
+核验报告入口是 [OwnerView.from_open](OwnerView.v)，它将具体解码器代入[通用版本轨迹](TransferClosure.v)，前提和可信边界见 [ASSUMPTIONS.md](ASSUMPTIONS.md)。剪贴板、版本与显示的接合见 [TRANSFER.md](TRANSFER.md)。本轮覆盖范围见[写入证明的范围与依据](PROGRESS.md)。[统一模型的推导和缺口](UNIFIED.md) 逐条列出单列删除的前提、多处写回的适用范围和仍需精化的 C++ 路径。运行 `python3 -B formal/check.py --audit /tmp/guidance-proof-audit` 可以导出全仓库证明依赖图。
 
 [命题](STATEMENT.md) 以一次调用为单位，重开一致性是推论。最外层的源码、输入、剪贴板和历史端点都是有限字符串。每个字符位置对应一个 UTF-16 代码单元，字符串没有隐含的末尾段落标记。允许空串、损坏语法、重复字符串和未配对的代理单元。文件系统中的字节编码另有转换边界。
+
+[混合内容的往返定理](InlineOwners.v) 从实际编码的 UTF-16 串恢复逻辑段落、对象和代码块。对正文操作，`D′` 指编辑完成后的结果。定理没有判断用户是否希望这次编辑跨越结构边界。未被改动的原文仍由原文范围与存活页的定理约束。
 
 ## 复核
 
@@ -11,6 +13,18 @@
 ```sh
 python3 -B formal/check.py
 ```
+
+独立检查器对全部模块输出可信上下文。[check.py](check.py) 核对公理、类型层级、递归安全、正性和索引假设。当前核准的索引项仅为 Corelib 的 `eq` 与 `eq_true`。声明为公理的常量即使没有被选作主定理的依赖，也不能通过验收。
+
+加上 `--audit 目录` 后，[只读分析器](audit/proofgraph.ml) 在独立进程中读取内核项。需要 OCaml 编译器和 Rocq 的开发接口。输出包括以下文件。
+
+- `kernel-context.txt` 保存独立检查器的原始上下文。`manifest.json` 记录生产源码指纹、证明与提取脚本摘要、编译顺序和工具版本。`generated/` 保存本次检查的 Clang 翻译结果。
+- `interfaces.csv` 汇总命题定义、函数类型和记录构造器。
+- `proofs.html` 和 `derivation.csv` 可查定理、推导次序和引用。JSON 另列非定理定义、归纳类型和构造器。
+- `binders.csv` 列出类型中的量词、内层条件、命题定义体中的乘积以及函数参数。隐式设置来自 Rocq 的参数元数据。位于前提内部的条件只在该前提的作用域中解释。
+- `applications.csv` 按直接应用的位置记录证明中传给本项目命题的条件和函数实参。局部变量可能来自入参或分支内推导。部分应用的未传参数可能由上层继续提供。这里不按名字判断哪个前提已在 C++ 中成立。
+
+图中的引用不能代替对用户意图、观察有效性或代码翻译的证明。计数按出现位置统计，相同条件可在多处出现。内联化、谓词别名、间接调用和模式分支还应结合声明及证明项检查。
 
 ### 定界符如何定位
 
@@ -238,6 +252,7 @@ python3 -B formal/scope.py
 - [metadata.py](metadata.py) 从 edit.cpp 的字符扫描器和真实 QList 模板实例提取状态转移，核对按序搜索、旧区间换算和字段继承条件。输入是完整、按源序记录的对象位置。JSON 合法性由 Qt 提供。旧格式的识别、对象分词及写回调用方如何生成这些位置还需要独立核验。
 - [wire.py](wire.py) 核对 RawOffsets::advance、PhysicalText 和 utf8Document。逻辑与物理片段同源，输入法和编辑入口提交 LF 逻辑文本。在两个原有片段因删除而使裸 CR 后紧接 LF 时，在接缝补一个 LF，解码仍为两次换行。签名定理的输入是已编码的字节序列，未覆盖平台编解码器内部、磁盘故障或竞争写入。
 - [anchors.py](anchors.py) 提取 logicalanchors.h 中的 Replacement::valid、Anchor::apply、BlockSlice::of、Span::intersect 和 Span::contains。对数值检查、边界位置、替换后偏移和溢出限制逐项生成定义。
+- [clipboardpolicy.py](clipboardpolicy.py)、[clipboardcopy.py](clipboardcopy.py) 和 [clipboardtransfer.py](clipboardtransfer.py) 核对同一选区、导入前标记、实际安装位置与属性。对应的 [ClipboardCopy](ClipboardCopy.v)、[ClipboardReceipt](ClipboardReceipt.v) 和 [ClipboardTrace](ClipboardTrace.v) 分别给出区间裁剪、输入角色保真与写入后的轨迹约束。
 - [clipboard.py](clipboard.py) 核对 WritingPage::selectionPlainText 中源码分支的取值范围、分隔符追加和 EditorInput::sourceMime 中的文本格式，提取 selectionMime 在富文本导出前的分派。假定 Qt 交付同一份只读文档的连续文字单元。外部接收程序、系统剪贴板、非标量字符的 UTF-8 表示和混合对象的富文本导出未由此定理覆盖。
 - [clipboardkernel.h](../src/document/clipboardkernel.h) 生成 PasteProgram。提取器另核对获取载荷前绑定目标、转换之后的最终核验、剪切发布后的复查、图片等待结束到写入的顺序。剪贴板返回的文字和转换器输出各自可以任意。paste_frame 验证已选择的文字进入逻辑输入后的效果，依赖窗口投递相应的内容变更通知。富文本解析、系统 MIME 实现和每条 Qt 实际插入路径的等价性仍需分别证明。
 - [viewport.py](viewport.py) 从 ViewportLayout::install 中提取可比较条件、行框相等条件、有界更新条件和传给区域合并的两个实参。检查实际向外扩展和向外取整的调用形状。未解释的函数语句不能算作已证明。

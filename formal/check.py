@@ -6,6 +6,7 @@ expressions over bool and nonnegative sizes, with short-circuit control.
 Reject casts except lvalue reads and paired boolean promotions in equality.
 Reject every unchecked subtraction.
 """
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import re
@@ -22,7 +23,8 @@ if __package__:
     from .ime import extract_ime
     from .draft import extract_draft
     from .delimiter import extract_delimiter
-    from .entries import extract_entries
+    from .entries import extract_entries, prepare_build
+    from .scope import source_stamp
     from .lvs import extract_wiring
     from .qtnotice import extract_slices, extract_guards
     from .planned import extract_planned
@@ -56,6 +58,7 @@ if __package__:
     from .fields import extract_field
     from .tableframe import extract_table_frame
     from .cellspelling import extract_cell_spelling
+    from .cellfield import extract_cell_field
     from .inlinecode import extract_inline_code
     from .emphasis import extract_emphasis
     from .containerrepair import extract_container_repair
@@ -80,12 +83,18 @@ if __package__:
     from .address import extract_address
     from .offsets import extract_offsets
     from .adjacent import extract_merge
-    from .grants import extract_grants, extract_origins
-    from .metadata import extract_metadata
+    from .grants import extract_grants, extract_origins, extract_gaps, extract_binding
+    from .gaproute import extract_gap_route
+    from .metadata import extract_metadata, extract_field_ranges
     from .legacyfooter import extract_legacy_footer
+    from .tableanchors import extract_table_anchors
     from .wire import extract_wire, extract_signature
     from .projection import extract_projection
     from .clipboard import extract_clipboard
+    from .clipboardtransfer import extract_clipboard_transfer
+    from .clipboardcopy import extract_clipboard_copy
+    from .clipboardpolicy import extract_clipboard_policy
+    from .layoutpolicy import extract_layout_policy
     from .viewport import extract_install
     from .frames import extract_frames
     from .placement import extract_placement
@@ -111,6 +120,7 @@ if __package__:
     from .columns import extract_columns
     from .switchmapping import extract_switch_mapping
     from .originpage import extract_pages
+    from .noteorder import extract_notes
     from .originupdate import extract_update
     from .paragraph import extract_paragraph
     from .webformula import extract_web_formula
@@ -133,7 +143,8 @@ else:
     from ime import extract_ime
     from draft import extract_draft
     from delimiter import extract_delimiter
-    from entries import extract_entries
+    from entries import extract_entries, prepare_build
+    from scope import source_stamp
     from lvs import extract_wiring
     from qtnotice import extract_slices, extract_guards
     from planned import extract_planned
@@ -167,6 +178,7 @@ else:
     from fields import extract_field
     from tableframe import extract_table_frame
     from cellspelling import extract_cell_spelling
+    from cellfield import extract_cell_field
     from inlinecode import extract_inline_code
     from emphasis import extract_emphasis
     from containerrepair import extract_container_repair
@@ -191,12 +203,18 @@ else:
     from address import extract_address
     from offsets import extract_offsets
     from adjacent import extract_merge
-    from grants import extract_grants, extract_origins
-    from metadata import extract_metadata
+    from grants import extract_grants, extract_origins, extract_gaps, extract_binding
+    from gaproute import extract_gap_route
+    from metadata import extract_metadata, extract_field_ranges
     from legacyfooter import extract_legacy_footer
+    from tableanchors import extract_table_anchors
     from wire import extract_wire, extract_signature
     from projection import extract_projection
     from clipboard import extract_clipboard
+    from clipboardtransfer import extract_clipboard_transfer
+    from clipboardcopy import extract_clipboard_copy
+    from clipboardpolicy import extract_clipboard_policy
+    from layoutpolicy import extract_layout_policy
     from viewport import extract_install
     from frames import extract_frames
     from placement import extract_placement
@@ -222,6 +240,7 @@ else:
     from columns import extract_columns
     from switchmapping import extract_switch_mapping
     from originpage import extract_pages
+    from noteorder import extract_notes
     from originupdate import extract_update
     from paragraph import extract_paragraph
     from webformula import extract_web_formula
@@ -305,6 +324,9 @@ def translate(node, variables, guards=()):
     if op == "+":
         require(right == "1" and any(g.startswith(f"(Nat.ltb {left} ") for g in guards),
                 "unsigned addition may wrap")
+    if op in (">", ">="):
+        op = "<" if op == ">" else "<="
+        left, right = right, left
     name = {"&&": "andb", "||": "orb", "<=": "Nat.leb",
             "==": "Nat.eqb", "-": "Nat.sub", "+": "Nat.add", "<": "Nat.ltb"}[op]
     return f"({name} {left} {right})"
@@ -388,6 +410,75 @@ def check_isolation(out):
     print("Live program and row projection have no dependency on the reference answers.",flush=True)
 
 
+def check_kernel(out, files):
+    """Fail on additional trusted assumptions, even outside the selected root.
+
+    The summary is produced by the independent checker for all requested
+    libraries. Do not infer absence of axioms from vernacular or from the
+    exit status of rocq check, which accepts well-typed declarations.
+    """
+    run = subprocess.run(["rocq", "check", "-silent", "-o", *reversed(files)],
+                         cwd=out, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print(run.stdout, end="", flush=True)
+    run.check_returncode()
+    header, marker, fields = run.stdout.partition("CONTEXT SUMMARY")
+    require(marker and not header.strip(), "unexpected kernel diagnostics or missing context")
+    lines = [line.strip() for line in fields.splitlines() if line.strip()]
+    require(lines and set(lines[0]) == {"="}, "unrecognized Rocq context format")
+    expected = [
+        "* Theory: Set is predicative",
+        "* Theory: Rewrite rules are not allowed",
+        "* Axioms: <none>",
+        "* Constants/Inductives relying on type-in-type: <none>",
+        "* Constants/Inductives relying on unsafe (co)fixpoints: <none>",
+        "* Inductives whose positivity is assumed: <none>",
+        "* Inductives relying on indices not mattering:",
+    ]
+    require(lines[1:1+len(expected)] == expected,
+            "review kernel context before accepting this derivation")
+    indices = lines[1+len(expected):]
+    require(sorted(indices) == ["Corelib.Init.Datatypes.eq_true", "Corelib.Init.Logic.eq"],
+            ("unexpected index assumptions", indices))
+    (out/"kernel-context.txt").write_text(run.stdout)
+
+
+def proof_inputs():
+    """Identify the native inventory, all extraction scripts and proof sources."""
+    formal = ROOT / "formal"
+    files = [p for p in formal.glob("*.v")]
+    files += [p for p in formal.rglob("*.py") if "__pycache__" not in p.parts]
+    files += [formal/"compare/Independence.v", formal/"audit/proofgraph.ml", formal/"audit/report.html"]
+    return {"native":source_stamp(), "inputs":{
+        p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)
+    }}
+
+
+def require_same_inputs(expected):
+    current = proof_inputs()
+    if current != expected:
+        names = sorted(set(expected["inputs"]) | set(current["inputs"]))
+        changes = [name for name in names if expected["inputs"].get(name) != current["inputs"].get(name)]
+        if current["native"] != expected["native"]:
+            changes.insert(0, "native sources or compilation commands")
+        raise ValueError(("proof inputs changed during verification", changes))
+
+
+def write_manifest(out, files, generators, snapshot, dest):
+    require_same_inputs(snapshot)
+    hashes = {f:hashlib.sha256((out/(f+".v")).read_bytes()).hexdigest() for f in files}
+    for name in set(files)-set(generators):
+        require(snapshot["inputs"]["formal/"+name+".v"] == hashes[name], ("unstable proof",name))
+    # Include the translated terms, without sharing a generated .vo
+    # between separate runs. A human can inspect or recheck each carrier.
+    generated = dest / "generated"
+    generated.mkdir(exist_ok=True)
+    for name in generators:
+        shutil.copyfile(out/(name+".v"),generated/(name+".v"))
+    report = {**snapshot, "modules":hashes, "order":files, "generated":sorted(generators),
+              "rocq":subprocess.check_output(["rocq","--version"],text=True).strip()}
+    (dest/"manifest.json").write_text(json.dumps(report, indent=2, sort_keys=True)+"\n")
+
+
 def main():
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
@@ -396,6 +487,8 @@ def main():
     parser.add_argument("--audit",type=Path,metavar="DIRECTORY",
                         help="export proof terms and dependency index after Rocq verification")
     options=parser.parse_args()
+    prepare_build()
+    snapshot = proof_inputs()
     with tempfile.TemporaryDirectory(prefix="guidance-rocq-") as folder:
         out = Path(folder)
         # The same class definition supplies both the edit and external
@@ -405,6 +498,10 @@ def main():
             "FenceWriter": extract_fence_writer,
             "NativeEntries": extract_entries,
             "Clipboard": extract_clipboard,
+            "ClipboardTransferProgram": extract_clipboard_transfer,
+            "ClipboardCopyProgram": extract_clipboard_copy,
+            "ClipboardPolicyProgram": extract_clipboard_policy,
+            "LayoutPolicyProgram": extract_layout_policy,
             "RenderPolicy": lambda: translate_header(KERNEL.with_name("renderpolicy.h"), "RenderPolicy"),
             "EffectProgram": lambda: translate_header(KERNEL.with_name("effectkernel.h"), "EffectKernel"),
             "WriteExec": lambda: extract_write_exec(edit),
@@ -429,6 +526,7 @@ def main():
             "ColumnProgram": extract_columns,
             "SwitchMappingProgram": lambda: extract_switch_mapping(translate_header,KERNEL.with_name("switchkernel.h")),
             "PageProgram": extract_pages,
+            "NoteProgram": extract_notes,
             "PageUpdate": extract_update,
             "ParagraphKernel": lambda: translate_header(KERNEL.with_name("paragraphkernel.h"),"ParagraphKernel"),
             "ParagraphProgram": extract_paragraph,
@@ -465,6 +563,7 @@ def main():
             "FieldProgram": lambda: extract_field(translate_header),
             "TableFrameProgram": extract_table_frame,
             "CellSpellingProgram": extract_cell_spelling,
+            "CellFieldProgram": extract_cell_field,
             "CodeSpanProgram": extract_inline_code,
             "EmphasisProgram": extract_emphasis,
             "ContainerRepairProgram": extract_container_repair,
@@ -551,9 +650,14 @@ def main():
             "OffsetProgram": extract_offsets,
             "MergeProgram": extract_merge,
             "GrantProgram": lambda: extract_grants(edit),
+            "GapProgram": lambda: extract_gaps(edit),
+            "GapBinding": lambda: extract_binding(edit),
+            "GapRoute": extract_gap_route,
             "Origins": lambda: extract_origins(edit),
             "Metadata": extract_metadata,
+            "FieldIntervals": extract_field_ranges,
             "LegacyProgram": extract_legacy_footer,
+            "TableAnchors": extract_table_anchors,
             "WireProgram": extract_wire,
             "Projected": extract_projection,
             "ByteProgram": extract_signature,
@@ -575,6 +679,7 @@ def main():
                 for future in pending:
                     future.cancel()
                 raise
+        require_same_inputs(snapshot)
         # Include every checked-in proof. Keeping a second list of names
         # lets a new obligation look verified even if it was never built.
         for proof in sorted((ROOT / "formal").glob("*.v")):
@@ -588,8 +693,8 @@ def main():
         for name in files:
             subprocess.run(["rocq", "compile", "-q", name + ".v"], cwd=out, check=True)
         check_isolation(out)
-        context = ["-o"] if options.audit else []
-        subprocess.run(["rocq", "check", "-silent", *context, *reversed(files)], cwd=out, check=True)
+        check_kernel(out, files)
+        require_same_inputs(snapshot)
         print(f"Verified {len(files)} Rocq modules including {len(results)} generated from C++.",flush=True)
         if options.audit:
             if __package__:
@@ -597,6 +702,7 @@ def main():
             else:
                 from audit.report import generate
             generate(out,files,options.audit)
+            write_manifest(out, files, results, snapshot, options.audit)
         if options.compare:
             if __package__:
                 from .compare_readers import verify

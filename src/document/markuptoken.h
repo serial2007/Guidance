@@ -25,7 +25,7 @@ class MarkupToken final {
     return QString(counts[chosen]+1,QChar(base+chosen))+QChar(base+width);
   }
 public:
-  enum class Role { Repair=0xe000, Inline=0xe400, Math=0xe800, RubyHtml=0xec00, Cell=0xf000 };
+  enum class Role { Repair=0xe000, Inline=0xe400, Math=0xe800, RubyHtml=0xec00, Cell=0xf000, Clipboard=0xf400 };
   explicit MarkupToken(Role role):base(int(role)) {}
   void observe(QStringView source) {
     include(source);

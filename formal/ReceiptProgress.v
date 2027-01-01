@@ -65,18 +65,22 @@ Proof.
  - eexists. split;[rewrite H;exact G|exact S].
 Qed.
 
-Theorem successful_publication limit capacity cap repair r ticket d v attached negative rich emit bs ds rs n :
+(* The source builder keeps the individual owner edits. The raw stage
+   only observes their two spellings and the retained runs. *)
+Theorem staged_partition limit capacity cap repair r ticket d v attached negative rich emit bs ds rs n q :
  makePlan v (length (content d)) attached negative=Some bs ->
  freezeLoop limit (length (content d)) 0 0 false false true (outputs emit bs)=Some (ds,rs,n) ->
  let p:=interpretation (content d) 0 (outputs emit bs) in
- soundRoot d -> hasOwnerMarker (content d)=false ->
+ before q=before p -> after q=after p -> planRuns 0 0 q=planRuns 0 0 p ->
+ soundRoot d -> hasLegacyFooter (content d)=false ->
  unchanged ticket (atStart r) -> unchanged ticket (atSwap r) ->
- 1<=length (instructions 0 0 p) -> separated true p -> NativeEdit.legal (content d) 0 p ->
- length (content d)<=capacity -> length (after p)<=capacity -> privateReady capacity [] p ->
+ NativeEdit.legal (content d) 0 p ->
+ 1<=length (instructions 0 0 q) -> separated true q -> NativeEdit.legal (before q) 0 q ->
+ length (content d)<=capacity -> length (after p)<=capacity -> privateReady capacity [] q ->
  writePlan limit capacity cap repair r ticket d v attached negative false false true rich emit=
  replaceRoot cap ticket (whole (after p) rich (endingBasis d)).
 Proof.
- intros P F p D N X Y Has Sep L A B K.
+ intros P F p Qold Qnew Qruns D N X Y Orig Has Sep L A B K.
  pose proof (freeze_exact (content d) limit _ _ (own_ranges (outputs emit bs))
        0 0 ds rs n eq_refl F) as [Old [_ [_ [R T]]]].
  fold p in Old,R,T. change (before p=content d) in Old.
@@ -87,9 +91,9 @@ Proof.
   rawGrants (content d) (content d) (after p) (Some n) rs=Some gs /\
   rawStage capacity (content d) (after p) gs (rawDeltas (length (content d)) n 0 0 rs)=
    Some (after p,after p,notes)).
- { rewrite <-Old in L,A |- *. rewrite <-R,T.
-   clear F S R T. clearbody p.
-   destruct p as [tail|l gone value rest].
+ { rewrite <-Old,<-Qold in A |- *. rewrite <-Qnew in B. rewrite <-R,T,<-Qruns,<-Qnew.
+   clear F S R T Qold Qnew Qruns.
+   destruct q as [tail|l gone value rest].
    - inversion Has.
    - destruct rest as [tail|k e w rest].
      + destruct Sep as [_ [Changed _]]. destruct K as [Ready _]. cbn [app before] in Ready.
@@ -109,6 +113,24 @@ Proof.
  { intros [s|] M;[|contradiction]. unfold liveAt. cbn [sealed issued].
    destruct (equalTicket _ _);[reflexivity|]. unfold unchanged in M. congruence. }
  now rewrite (J _ X),(J _ Y),O.
+Qed.
+Theorem successful_publication limit capacity cap repair r ticket d v attached negative rich emit bs ds rs n :
+ makePlan v (length (content d)) attached negative=Some bs ->
+ freezeLoop limit (length (content d)) 0 0 false false true (outputs emit bs)=Some (ds,rs,n) ->
+ let p:=interpretation (content d) 0 (outputs emit bs) in
+ soundRoot d -> hasLegacyFooter (content d)=false ->
+ unchanged ticket (atStart r) -> unchanged ticket (atSwap r) ->
+ 1<=length (instructions 0 0 p) -> separated true p -> NativeEdit.legal (content d) 0 p ->
+ length (content d)<=capacity -> length (after p)<=capacity -> privateReady capacity [] p ->
+ writePlan limit capacity cap repair r ticket d v attached negative false false true rich emit=
+ replaceRoot cap ticket (whole (after p) rich (endingBasis d)).
+Proof.
+ intros P F p D N X Y Has Sep L A B K.
+ pose proof (proj1 (EditedBlocks.local_write _ _ _ _ _ _ _ _ _ F)) as E.
+ fold p in E.
+ exact (staged_partition limit capacity cap repair r ticket d v attached negative rich emit bs ds rs n p
+          P F eq_refl eq_refl eq_refl D N X Y L Has Sep
+          (eq_ind_r (fun s=>NativeEdit.legal s 0 p) L E) A B K).
 Qed.
 Print Assumptions successful_publication.
 
@@ -166,7 +188,7 @@ Qed.
 Theorem admitted_edit limit capacity cap repair r ticket d v rich emit bs :
  makePlan v (length (content d)) true false=Some bs ->
  let p:=interpretation (content d) 0 (outputs emit bs) in
- soundRoot d -> hasOwnerMarker (content d)=false ->
+ soundRoot d -> hasLegacyFooter (content d)=false ->
  unchanged ticket (atStart r) -> unchanged ticket (atSwap r) ->
  length (after p)<=limit ->
  separated true p -> NativeEdit.legal (content d) 0 p ->
