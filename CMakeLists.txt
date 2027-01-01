@@ -118,7 +118,7 @@ target_compile_definitions(GuidanceSupport PUBLIC GUIDANCE_VERSION="${GUIDANCE_V
     GUIDANCE_LANGUAGE_DATA_DIR="${GUIDANCE_LANGUAGE_DATA_DIR}")
 target_link_libraries(GuidanceSupport PUBLIC Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Xml Qt6::Concurrent ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB ${guidance_md4c_target})
 if(WIN32)
-  target_link_libraries(GuidanceSupport PUBLIC shell32 shlwapi)
+  target_link_libraries(GuidanceSupport PUBLIC shell32 shlwapi dwmapi)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(Qt6 6.5 REQUIRED COMPONENTS DBus)
   target_link_libraries(GuidanceSupport PUBLIC Qt6::DBus)
