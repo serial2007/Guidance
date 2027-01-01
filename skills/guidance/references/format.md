@@ -12,7 +12,7 @@
 | portable | 软件启动时的工作目录下的 `.Guidance` |
 | custom | `customDataLocation` 指向的目录本身 |
 
-以 `src/storage/atlas.cpp` 为准。根标记为 `{"version":"20261221","layout":"paths"}`。旧版集中索引应按仓库 MIGRATE.md 在独立副本上转换。
+以 `src/storage/atlas.cpp` 为准。根标记为 `{"version":"20261221","layout":"paths"}`。
 
 - 图鉴用 `main/资料/README.md` 或外部目录的首页定位。文档与同名子目录决定层级。CLI 使用返回的 `file` 路径，移动后重新定位。
 - 仅为非默认项创建 `assets/guidance/正文相对路径.json`。例如 `assets/guidance/专题/小节.md.json` 可以只包含 `{"version":"20261221","readOnly":true}`。清除最后一项时删除文件。禁止保存额外身份字段或顺序列表。

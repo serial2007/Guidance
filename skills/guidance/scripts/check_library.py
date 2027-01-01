@@ -49,7 +49,7 @@ def mount_root(root, link):
 def index(root):
     root = root.absolute()
     marker = json.loads(read(root / "notebook.json").decode("utf-8-sig"))
-    require(marker == {"version": "20261221", "layout": "paths"}, "目录格式不符，请按 MIGRATE.md 迁移副本")
+    require(marker == {"version": "20261221", "layout": "paths"}, "日记本目录格式不符")
     items, paths, parents = {}, set(), {}
 
     def metadata(base):

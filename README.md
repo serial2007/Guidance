@@ -30,4 +30,4 @@
 | 导入与导出 | 导入网页和 EPUB，导出 Markdown、HTML、PDF、ODT、EPUB 等格式。 |
 | 命令行 | 用脚本检索、批量编辑笔记，或连接正在编辑的窗口。 |
 
-[旧版迁移](MIGRATE.md) · [MIT 许可证](LICENSE) · [第三方署名](docs/credits.md)
+[MIT 许可证](LICENSE) · [第三方署名](docs/credits.md)

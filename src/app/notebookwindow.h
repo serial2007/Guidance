@@ -3988,7 +3988,7 @@ class NotebookWindow : public QMainWindow {
     const bool existing = QFileInfo::exists(nextPath);
     if (existing ? !MdStore::readIndex(nextPath, items, &revision)
                  : !MdStore::discover(QDir(dir), items)) {
-      QMessageBox::critical(this, "读取失败", nextPath + "\n请检查同步是否完整、元数据是否冲突。旧格式请按 MIGRATE.md 迁移。");
+      QMessageBox::critical(this, "读取失败", nextPath + "\n请检查同步是否完整、元数据是否冲突。");
       return false;
     }
     // Retain the current tree and lock until every target entry is validated.
@@ -5859,7 +5859,7 @@ private:
     if (!(existing ? MdStore::readIndex(path, items, &indexRevision) : MdStore::discover(dir, items)) ||
         !loadItems(items, dir.absolutePath())) {
       timer.stop();
-      QMessageBox::critical(this, "读取失败", path + "\n请检查同步是否完整、元数据是否冲突。旧格式请按 MIGRATE.md 迁移。");
+      QMessageBox::critical(this, "读取失败", path + "\n请检查同步是否完整、元数据是否冲突。");
       return false;
     }
     return finishLibraryLoad(existing);

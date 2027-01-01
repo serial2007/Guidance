@@ -434,7 +434,7 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
   Index index;
   QString version;
   if (!MdStore::readIndex(path, rows, &indexRevision, &version) || !index.build(rows))
-    return fail("无法读取日记本。请检查同步是否完整、元数据是否冲突。旧格式请按 MIGRATE.md 迁移。");
+    return fail("无法读取日记本。请检查同步是否完整、元数据是否冲突。");
   if (cmd == "index") {
     if (r["clear-private"].toBool()) {
       if (privacy || r["rebuild"].toBool())
