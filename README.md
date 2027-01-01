@@ -6,10 +6,19 @@
 <p align="center">C++17 · Qt 6 · <a href="formal/README.md">Rocq 形式化验证</a> · Linux / Windows</p>
 <p align="center">
   <a href="https://github.com/serial2007/Guidance/releases">下载</a> ·
+  <a href="docs/cli.md#ai-协作">AI 协作指南</a> ·
   <a href="docs/guide.md">使用指南</a> ·
   <a href="docs/cli.md">命令行</a> ·
   <a href="docs/build.md">安装与构建</a>
 </p>
+
+## AI 协作与文档热更新
+
+> 把这份 PDF 里的习题补到我正在看的章节末尾，保留公式，给每道题加上原文页码链接。
+
+**AI 协作**　Codex 等能运行本地命令的 AI 助手可通过 [Guidance CLI](docs/cli.md#ai-协作) 读取当前窗口的正文和选区，直接在文档里修改。改动在原窗口可见，也可以撤销。
+
+**文档热更新**　外部工具改写文件后，Guidance 会自动刷新已打开的文档。若窗口里还有未保存的编辑，Guidance 会保留本地内容并提示冲突。
 
 ![Guidance 编辑摄影笔记，正文包含 LaTeX 公式、曝光参数表和链接](resources/screenshot.png)
 
