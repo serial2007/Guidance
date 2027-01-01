@@ -289,8 +289,8 @@ QJsonObject changeMount(const QDir &dir, const Index &index, QJsonObject atlas,
           describeStyle(reply, source, style);
           return reply;
         }
-        if (!batch.remove(source, std::nullopt, error, &oldRev) ||
-            !batch.remove(MdStore::richFile(source), std::nullopt, error, &style.revision))
+        if (!batch.remove(source, std::nullopt, error, &oldRev, MdStore::Removal::Relocated) ||
+            !batch.remove(MdStore::richFile(source), std::nullopt, error, &style.revision, MdStore::Removal::Relocated))
           return fail(error, 4);
         if (!body.isEmpty() || !rich.isEmpty()) {
           if (dir.exists(file))
@@ -704,8 +704,8 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
         if (!copy) {
           const auto full = dir.filePath(before);
           const auto style = MdStore::readFileStyle(full, rev);
-          if (!style.problem.isEmpty() || !batch.remove(full, std::nullopt, error, &rev) ||
-              !batch.remove(MdStore::richFile(full), std::nullopt, error, &style.revision))
+          if (!style.problem.isEmpty() || !batch.remove(full, std::nullopt, error, &rev, MdStore::Removal::Relocated) ||
+              !batch.remove(MdStore::richFile(full), std::nullopt, error, &style.revision, MdStore::Removal::Relocated))
             return fail(style.problem.isEmpty() ? error : style.problem, 4);
         }
       }

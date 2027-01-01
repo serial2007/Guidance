@@ -103,3 +103,54 @@ Qed.
 Print Assumptions selection_keeps_view.
 Print Assumptions explicit_reveal.
 Print Assumptions edge_drag.
+
+(* The measured geometry is the sole input that can authorize a reveal.
+   In particular the provisional placement cannot leak even if its
+   requested offset depends on a transient wrap or an empty paragraph. *)
+Theorem line_placement valid selected provisional limits start attempt :
+ fits start limits ->placeLine valid selected provisional limits start attempt=start.
+Proof. intro F. destruct valid;[apply restore;exact F|reflexivity]. Qed.
+Theorem settled_line valid selected provisional stable limits start attempt reveal :
+ fits start limits ->
+ lineEdit valid selected provisional stable limits start attempt reveal=
+ if prepare false valid selected true stable then reveal start else start.
+Proof. intro F. unfold lineEdit. now rewrite line_placement. Qed.
+Theorem stale_line valid selected provisional stable limits start attempt reveal :
+ fits start limits ->projected stable=true ->
+ publishing stable=true \/pendingEdit stable=true ->
+ lineEdit valid selected provisional stable limits start attempt reveal=start.
+Proof.
+ intros F P B. rewrite settled_line by exact F.
+ unfold prepare. destruct valid;[|reflexivity]. rewrite P.
+ destruct B as [->|H];[now destruct selected|]. rewrite H. now destruct selected,(publishing stable).
+Qed.
+Print Assumptions line_placement.
+Print Assumptions settled_line.
+Print Assumptions stale_line.
+
+Require EditRender Operations StringEditor NativeEdit.
+Theorem adjacent_bottom first past height step fallback :
+ let target:=targetY false false true true first past past height step fallback in
+ target=height-step /\
+ (step<=height ->target+step=height) /\
+ (height<=step ->target=0).
+Proof.
+ unfold targetY. rewrite NativeEdit.self_equal. cbn [near negb andb Nat.max].
+ split;[reflexivity|]. revert step. induction height as [|h IH];intros [|s].
+ - now split.
+ - split;[intro X;inversion X|reflexivity].
+ - split;[intro;symmetry;apply plus_n_O|intro X;inversion X].
+ - cbn [Nat.sub]. rewrite <-plus_n_Sm. split;intro X;apply le_S_n in X.
+   + f_equal. now apply (proj1 (IH s)).
+   + now apply (proj2 (IH s)).
+Qed.
+Theorem distant_unchanged direction page valid occupied first past n height step fallback :
+ direction=true \/ page=true \/ valid=false \/ occupied=false \/
+ (Nat.eqb n past=false /\ Nat.eqb (S n) first=false) ->
+ targetY direction page valid occupied first past n height step fallback=fallback.
+Proof.
+ unfold targetY,near. destruct direction,page,valid,occupied;try reflexivity.
+ intros [H|[H|[H|[H|[A B]]]]];try discriminate. now rewrite A,B.
+Qed.
+Print Assumptions adjacent_bottom.
+Print Assumptions distant_unchanged.

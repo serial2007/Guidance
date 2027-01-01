@@ -5,7 +5,7 @@ From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations Rendering StringEditor NativeEdit Rank Balance
  Selection Restriction Damage ScopeBoundaries OwnerSurface SemanticProgram
  PaintPassProgram LayoutPolicyProgram.
-Require OwnerSequence RowIntervals ClipboardWhitespace PublicTransfer PublicProgram
+Require TableDocument TablePayload OwnerSequence RowIntervals ClipboardWhitespace PublicTransfer PublicProgram
  OwnerPublication VisualRows TabGrid CodeGroupProgram CodeOwners SourceLex.
 
 Definition Column:=(nat*option (bool*Text*Text*Text*bool)*option bool)%type.
@@ -20,36 +20,54 @@ Fixpoint continuation (rs:list Presented):list Presented :=
 Definition take rs:=match rs with
  | []=>[]|h::t=>if code (fst h) then h::continuation t else [] end.
 Definition address t items:=map (packet t) (flat_map (expand t) items).
-Lemma new_owner t items:boundary (address t items).
-Proof. destruct items as [|[xs|s l] tail];exact I || reflexivity. Qed.
-Lemma continued t lang xs items :
- continuation (map (cell lang true) xs++address t items)=map (cell lang true) xs.
+Definition following t items (extra:list Row):=map (packet t) (flat_map (expand t) items++extra).
+Lemma new_owner t items extra:boundary (map (packet t) extra) ->boundary (following t items extra).
 Proof.
- induction xs.
- - pose proof (new_owner t items) as B. cbn [map app].
-   destruct (address t items);[reflexivity|]. cbn [continuation]. now rewrite B.
- - change (cell lang true a::continuation (map (cell lang true) xs++address t items)=
+ intro B. destruct items as [|[xs|s l|g|n title|] tail];try exact B;try reflexivity.
+ assert (G:forall rows n h w suffix,boundary (map (packet t)
+         ((down t h w n rows++[exitRow])++suffix))).
+ { induction rows as [|[|x xs] rest IH];intros n h w suffix;[reflexivity|apply IH|].
+   destruct x as [|[ink|label css text_] xs'];reflexivity. }
+ unfold following. cbn [flat_map expand]. rewrite <-app_assoc. apply G.
+Qed.
+Definition preceding t items:=match items with
+ | []=>[]|_=>map (packet t) (opening items++flat_map (expand t) items) end.
+Lemma at_join before item after:opening (before++item::after)=
+ (match before with []=>opening [item] | _=>opening before end).
+Proof. destruct before as [|b t_];[now destruct item|reflexivity]. Qed.
+Lemma continued t lang xs items extra :boundary (map (packet t) extra) ->
+ continuation (map (cell lang true) xs++following t items extra)=map (cell lang true) xs.
+Proof.
+ intro X. induction xs.
+ - pose proof (new_owner t items extra X) as B. cbn [map app].
+   destruct (following t items extra);[reflexivity|]. cbn [continuation]. now rewrite B.
+ - change (cell lang true a::continuation (map (cell lang true) xs++following t items extra)=
            cell lang true a::map (cell lang true) xs). now rewrite IHxs.
 Qed.
 Lemma read_text lang prior x:text (cell lang prior x)=x.
 Proof. induction x;[reflexivity|]. change (a::text (cell lang prior x)=a::x). now rewrite IHx. Qed.
 Lemma skip {A:Type} (pre rest:list A):skipn (length pre) (pre++rest)=rest.
 Proof. induction pre;[reflexivity|assumption]. Qed.
-Definition at_rank t before actual:=take (skipn (length (address t before)) actual).
+Definition at_rank t before actual:=take (skipn (length (preceding t before)) actual).
 Theorem exactly_one t before s lang after actual :
  actual=map (packet t) (OwnerSurface.layout t (before++OwnerSequence.Listing s lang::after)) ->
  at_rank t before actual=
  cell lang false (headRow (split s))::map (cell lang true) (tailRows (split s)).
 Proof.
  intro E. unfold at_rank. rewrite E.
+ set (extra:=closing (before++OwnerSequence.Listing s lang::after)).
  assert (D:OwnerSurface.layout t (before++OwnerSequence.Listing s lang::after)=
-     flat_map (expand t) (before++OwnerSequence.Listing s lang::after))
-   by (now destruct before).
- rewrite D,flat_join,RowIntervals.map_join. fold (address t before). rewrite skip.
- cbn [flat_map]. rewrite RowIntervals.map_join,listing_rows.
+     (match before with []=>[]|_=>opening before++flat_map (expand t) before end)++
+     flat_map (expand t) (OwnerSequence.Listing s lang::after)++extra).
+ { destruct before as [|x before];[reflexivity|]. unfold OwnerSurface.layout.
+   rewrite flat_join,<-!app_assoc. reflexivity. }
+ assert (K:map (packet t) (match before with []=>[]|_=>opening before++flat_map (expand t) before end)=preceding t before)
+    by now destruct before.
+ rewrite D,RowIntervals.map_join,K,skip.
+ cbn [flat_map]. rewrite <-app_assoc,RowIntervals.map_join,listing_rows.
  change (cell lang false (headRow (split s))::
-    continuation (map (cell lang true) (tailRows (split s))++address t after)=cell lang false (headRow (split s))::map (cell lang true) (tailRows (split s))).
- now rewrite continued.
+    continuation (map (cell lang true) (tailRows (split s))++following t after extra)=cell lang false (headRow (split s))::map (cell lang true) (tailRows (split s))).
+ rewrite continued;[reflexivity|apply closing_boundary].
 Qed.
 Definition exported (actual:list Presented):=match actual with
  | []=>None
@@ -178,8 +196,8 @@ Definition delivery t items actual:=
  (forall pre r post,actual=pre++r::post ->visible r) /\
  forall before s lang after,items=before++OwnerSequence.Listing s lang::after ->
  let observed:=at_rank t before actual in
- issued (skipn (length (address t before)) actual) s lang /\
- placement (length (address t before)) observed /\
+ issued (skipn (length (preceding t before)) actual) s lang /\
+ placement (length (preceding t before)) observed /\
  match exported observed with
  | None=>False
  | Some (label,lines)=>label=lang /\ lines=physical s /\

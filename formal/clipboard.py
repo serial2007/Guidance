@@ -250,7 +250,7 @@ def web_choice(body):
     expect(init(s[17],"webCode"),("present","html"))
     expect(init(s[5],"markdown"),("if",("==","mode","Plain"),"supplied",("formatted","mime","supplied")))
     leaves={"webCode":"code",((("this.htmlVisibleText","html",("&","webGrid")),"isEmpty"),):"emptyView",
-            "webGrid":"grid",("math.hasSources",):"carrier",("this.htmlHasStructuredContent","html"):"otherStructure",
+            "webGrid":"grid",("math.hasSources",):"carrier",("structured","html"):"otherStructure",
             "imageOnly":"onlyImage","markdownDefault":"defaultMD","structured":"complex",
             ("plain.isEmpty",):"plainEmpty",("html.isEmpty",):"htmlEmpty",
             ("==","mode","Markdown"):"md",("==","mode","Rich"):"rich",

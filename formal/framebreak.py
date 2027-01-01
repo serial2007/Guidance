@@ -33,7 +33,7 @@ def blank_dispatch(page,end):
         ("operator!=",((("this.document",),"characterAt"),"at"),"ParagraphSeparator"):"(negb separator)"})
     expect(s[11],("c.setPosition","at","default"))
     expect(s[12],("c.setPosition",("+","at","1"),"KeepAnchor"))
-    expect(s[13],("this.eraseText","c"))
+    expect(s[13],("this.eraseAndLayout","c"))
     returned(s[-1],True)
     last,test,other=end
     expect(init(last,"last"),("doc.lastBlock",))

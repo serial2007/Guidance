@@ -1,6 +1,7 @@
 #pragma once
 #include "document/htmlmask.h"
 #include "document/webkernel.h"
+#include <QRegularExpression>
 #include <functional>
 
 namespace Markdown {
@@ -10,6 +11,12 @@ class WebMarkup final {
   friend class WebFormula;
   friend class WebCode;
 public:
+  static bool structured(const QString &html) {
+    static const QRegularExpression re(
+        QStringLiteral("<\\s*(?:ul|ol|li|table|tr|td|th|h[1-6]|hr|strong|b|em|i|u|s|strike|del|a|img|pre|code|tt|blockquote|figure|section|article|header|footer)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    return re.match(html).hasMatch();
+  }
   enum class Mode { Cells, Strip, Scale, Images };
   using Scale=std::function<QString(QStringView)>;
 private:

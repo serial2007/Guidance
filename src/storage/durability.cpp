@@ -97,13 +97,17 @@ bool privateDirectory(const QString &path, QString &error) {
 }
 
 bool apply(const QString &path, const Bytes &expected, const Bytes &next, QString &error,
-           const ByteProgress &progress = {}) {
+           const ByteProgress &progress = {}, Removal removal = Removal::Internal) {
   RevisionGuard tx(expected);
   Bytes current;
   if (physical(path) != path || !readOptional(path, current) || current != tx.read())
     return fail(error, "文件已被外部修改：" + path);
   return std::move(tx).commit(current, next, [&](const Bytes &data) {
     if (!data) {
+      // The journal contains the original bytes. If the trash is not
+      // available, use the normal transaction rollback, never unlink.
+      if (removal == Removal::Trash)
+        return recycle(path) || fail(error, "无法移入系统回收站：" + path);
       if (QFile::remove(path))
         return true;
       return fail(error, "无法删除：" + path);
@@ -378,12 +382,15 @@ bool SaveBatch::commit(QString &error, const ByteProgress &writing, const BytePr
       return fail(error, "文件已被外部修改，请重新打开：" + change.path);
     const auto key = AppCache::pathId(path);
     if (staged.contains(key)) {
-      if (plan.at(staged.value(key)).after != change.after)
+      auto &prior = plan[staged.value(key)];
+      if (prior.after != change.after)
         return fail(error, "同一文件有多个保存目标：" + path);
+      // Coalescing equal changes cannot downgrade a trash request.
+      if (change.removal == Removal::Trash) prior.removal = Removal::Trash;
       continue;
     }
     staged.insert(key, plan.size());
-    plan.append({path, change.before, change.after});
+    plan.append({path, change.before, change.after, change.removal});
     const auto file = document(path);
     if (MdStore::supportedDocument(file) && change.before != change.after)
       documents.insert(file);
@@ -475,7 +482,8 @@ bool SaveBatch::commit(QString &error, const ByteProgress &writing, const BytePr
   qsizetype done = 0;
   publish.start();
   for (const auto &change : std::as_const(plan)) {
-    if (!apply(change.path, change.before, change.after, error, publish.next(change.path, change.after)))
+    if (!apply(change.path, change.before, change.after, error, publish.next(change.path, change.after),
+               change.removal))
       break;
     ++done;
   }

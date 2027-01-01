@@ -11,7 +11,7 @@ Require FragmentState SemanticProgram CapturedRows AuthoredFormat OwnerPath
  CodeStream StyledPayload RowIntervals Lifetime DirectPaste ClipboardDelivery.
 
 Require Import OwnerSurface.
-Require OwnerRows.
+Require OwnerRows OwnerCells OwnerOffer.
 
 (* This is a clause on any version of the very same trace. The decoder
    consumes only the persisted root. Its result determines both the
@@ -23,6 +23,7 @@ Definition agrees refs themeOf (survey:nat->Observation) n s :=
  (forall cuts,OwnerPublication.receipt refs (readFile (pieces cuts (raw (doc s)))) entries) /\
  map (ClipboardOrigin.packetRow (dictionary (survey n))) (blocks s)=
    map (packet t) (layout t wanted) /\
+ OwnerCells.delivered t wanted (map (ClipboardOrigin.packetRow (dictionary (survey n))) (blocks s)) /\
  OwnerRows.delivery t wanted (map (ClipboardOrigin.packetRow (dictionary (survey n))) (blocks s)).
 Theorem observed refs themeOf survey n s :
  TransferClosure.outward (reader refs themeOf) survey n s ->
@@ -31,7 +32,8 @@ Proof.
  intros [F _] entries W t wanted. split.
  - intro cuts. rewrite read_pieces,W. apply OwnerPublication.read_back.
  - unfold reader in F. rewrite W,InlineOwners.any_sequence in F. rewrite F.
-   split;[|apply OwnerRows.same_selection];exact (numbered t (layout t wanted) []).
+   pose proof (numbered t (layout t wanted) []) as H.
+   split;[exact H|]. split;[apply OwnerCells.same_cells|apply OwnerRows.same_selection];exact H.
 Qed.
 
 (* At an insertion the new source equation is a conclusion. Only the
@@ -49,6 +51,10 @@ Definition installed refs themeOf (survey:nat->Observation) n s cmd u:=
  (forall cuts,OwnerPublication.receipt refs (readFile (pieces cuts (raw (doc u)))) all) /\
  map (ClipboardOrigin.packetRow (dictionary (survey n))) (blocks u)=
     map (packet t) (layout t (InlineOwners.content all)) /\
+ OwnerOffer.installed refs t left middle
+    (map (ClipboardOrigin.packetRow (dictionary (survey n))) (blocks u)) /\
+ OwnerCells.delivered t (InlineOwners.content all)
+    (map (ClipboardOrigin.packetRow (dictionary (survey n))) (blocks u)) /\
  OwnerRows.delivery t (InlineOwners.content all)
     (map (ClipboardOrigin.packetRow (dictionary (survey n))) (blocks u)).
 Theorem insertion refs themeOf survey n s cmd u :
@@ -62,7 +68,9 @@ Proof.
  assert (W:raw (doc u)=InlineOwners.wire all).
  { unfold all. rewrite U,OwnerPublication.assembled by assumption.
    now rewrite (app_assoc l (units pre)),X,Y. }
- split;[exact W|]. exact (A _ W).
+ destruct (A _ W) as [Q [R T]].
+ split;[exact W|]. split;[exact Q|]. split;[exact R|].
+ split;[exact (OwnerOffer.through_version refs t left middle right _ M R)|exact T].
 Qed.
 
 Section Trace.

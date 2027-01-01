@@ -609,6 +609,16 @@ public:
     const auto block = document()->findBlock(position);
     const auto row = flow.row(block.blockNumber());
     if (!row.lines) {
+      // A neighbouring caret needs exactly the exposed line, not a
+      // recentered page. Keep distant moves and keyboard paging unchanged.
+      if (!direction && !page && block.isValid() && installed.first < installed.end) {
+        if (block.blockNumber() == installed.end)
+          return present(size, [&](Band band) {
+            return flow.cover(position, band.bottom, band, ViewportFlow::Placement::Bottom);
+          });
+        if (block.blockNumber()+1 == installed.first)
+          return pin(size, position, 0);
+      }
       if (!pin(size, position, size.height()/2))
         return false;
       if (!direction)

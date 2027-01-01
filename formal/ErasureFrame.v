@@ -186,12 +186,12 @@ Print Assumptions erase_hidden_syntax.
    the entire visible root. Only releaseCall selects the reset branch.
    Project the resulting empty spelling against the old source, including
    any hidden delimiters, via the exact single-grant writer. *)
-Definition fullCall (w:Object C_WritingPage_cb0a2166e753) doc stamp n (reverse:bool)
+Definition fullCall (w:Object C_WritingPage_cb0a2166e753) doc stamp n (reverse deferred:bool)
   : Args F_WritingPage_eraseText :=
   let x:=if reverse then n else 0 in let y:=if reverse then 0 else n in
-  (w,(cursor doc stamp (Offset x) (Offset y) false,tt)).
-Lemma full_call_ready w doc stamp n reverse l z literal :
-  releaseCall n l z literal false false true (fullCall w doc stamp n reverse)=true <->
+  (w,(cursor doc stamp (Offset x) (Offset y) false,(deferred,tt))).
+Lemma full_call_ready w doc stamp n reverse deferred l z literal :
+  releaseCall n l z literal false false true (fullCall w doc stamp n reverse deferred)=true <->
   0<n.
 Proof.
   unfold releaseCall,fullCall. cbn [cursorAnchor cursorPoint cursorComplex].
@@ -203,11 +203,11 @@ Proof.
     apply owner_exact. auto 10 using le_n.
 Qed.
 
-Theorem erase_from_invocation w doc stamp reverse a widths branch l z literal
+Theorem erase_from_invocation w doc stamp reverse deferred a widths branch l z literal
     previousExport prior current absent attempts check normal stored verbatim rule blockFace currentFace
     broken cfg limit d payload pos local width extra :
   let pieces:=a::widths in let visible:=extent pieces in
-  let args:=fullCall w doc stamp visible reverse in
+  let args:=fullCall w doc stamp visible reverse deferred in
   let freed:=releaseCall visible l z literal false false true args in
   let raw:=units (source d) in
   let cleared:=fst (clearOffer raw previousExport prior current absent attempts check) in

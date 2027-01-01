@@ -57,7 +57,20 @@ ol{padding-left:32px}li{padding:4px 6px;border-bottom:1px solid #edf1ef}li::mark
 const data=/*PROOF_DATA*/;
 const byId=id=>document.getElementById(id), proofs=data.proofs, keys=Object.keys(proofs);
 const roots=[
- ['统一入口',data.root,'从已写回的原文解码，逐步核对同一版本的正文、历史和公开载荷。仅覆盖规范编码域，保留首个分歧分支。'],
+ ['统一入口',data.root,'同一条历史上检查版本、显示和预先声明的语义操作。失败分支定位首个不符。原生调用归入操作域和意图来源仍需证据。'],
+ ['删除换行','IntentTrace.no_reclassification','仅选择段落分隔符时，任何幸存位置从代码变成正文或反向迁移都使语义检查不成立。'],
+ ['操作前提','IntentTrace.first','回溯第一次表面不一致或操作效果不符，并保留已经通过的前缀。'],
+ ['粘贴授权','IntentTransfer.native','从有方向的原文选区、输入内容和接缝，推导发布后的两侧、内容及重新解码。'],
+ ['重读完整性','OwnerRead.materialized','通过核对的版本有明确解码结果。挂起或错误结果不能成为已接纳的空白页。'],
+ ['空段落','OwnerSpacing.round_trip','顶层段落之间的空行与必需分隔各自计数，围栏内部另由代码块负责。'],
+ ['标题和横线','OwnerText.heading_read','先识别段落类型，再对标题内容应用行内读回规则。'],
+ ['表格重读','TableDocument.standalone','从带填充的原始行推导矩形表格、对齐、每个单元格和代码内容。'],
+ ['表格定位','OwnerCells.same_cells','用观察到的行归属取得混合文档中的单元格，包含空位置和代码续行。'],
+ ['格式候选','OwnerOffer.through_version','比较 HTML 与 Markdown 的相同位置，结合实际发布范围，排除相同文字在另一处冒领格式。'],
+ ['网页空行','WebMaterial.intact','归一化只在列表单元格加上标记，不借助纯文本副本删除首行。'],
+ ['换行定位','SelectionTrack.settled_line','先保持轨道，再以最终行框决定可否显示光标。'],
+ ['相邻行','SelectionTrack.adjacent_bottom','按新行实测高度对齐窗口底边，保留设备舍入条件。'],
+ ['版本与内容','OwnerView.from_open','从已写回的原文解码，逐步核对同一版本的正文、历史和公开载荷。仅覆盖规范编码域，保留首个分歧分支。'],
  ['现场行序列','OwnerRows.same_selection','从已核对的观察中按起始序号提取整组。由续行标志推导组尾，核对空行、行号、显示行框、制表位和复制载荷。'],
  ['相邻块','OwnerRows.exactly_one','独立代码块即使语言相同也不并组。只读取实际行的前向归属。'],
  ['插入后整篇','OwnerView.insertion','由实际提交结果和未改两侧的分隔条件推出整篇新原文、重读和正文内容。'],

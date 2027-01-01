@@ -1,5 +1,6 @@
 #pragma once
 #include "document/markdown.h"
+#include "document/ownercomparison.h"
 #include "document/markuptoken.h"
 #include "document/rawcode.h"
 #include "document/clipboardkernel.h"
@@ -255,40 +256,14 @@ class WebCode final {
     doc.clear();
     return false;
   }
-  // An alternate MIME string must carry the same object occurrences.
-  // U+FFFC by itself cannot identify an image or a formula. Keep the
-  // offset within its row, including when Qt joins repeated objects.
-  struct Object {
-    int offset;
-    bool formula, display;
-    QString data, alt, title;
-    bool operator==(const Object &other) const {
-      return offset==other.offset && formula==other.formula && display==other.display &&
-             data==other.data && alt==other.alt && title==other.title;
-    }
-  };
-  static QList<Object> objects(const QTextBlock &block) {
-    QList<Object> result;
-    for (auto it=block.begin();!it.atEnd();++it) {
-      const auto run=it.fragment();
-      const auto face=run.charFormat();
-      if (!face.isImageFormat()) continue;
-      const bool formula=FormulaMeta::isFormula(face);
-      const auto source=formula ? face.stringProperty(FormulaMeta::Source) : face.toImageFormat().name();
-      for (int i=0;i<run.length();++i)
-        result.append({run.position()-block.position()+i,formula,formula && face.boolProperty(FormulaMeta::Display),
-                       source,face.stringProperty(QTextFormat::ImageAltText),face.stringProperty(QTextFormat::ImageTitle)});
-    }
-    return result;
-  }
+  // The detached HTML is the input observation. A Markdown alternative
+  // can replace it only at the same table address and with the same
+  // text, ownership and attributes at every UTF-16 position.
   static bool sameContent(QTextDocument &a,QTextDocument &b) {
     Fields x,y;
     auto l=a.begin(),r=b.begin();
     while (l.isValid() && r.isValid()) {
-      if (!(x.locate(l)==y.locate(r)) || l.text()!=r.text() ||
-          l.blockFormat().headingLevel()!=r.blockFormat().headingLevel() ||
-          bool(l.textList())!=bool(r.textList()) || horizontalRule(l)!=horizontalRule(r) ||
-          objects(l)!=objects(r)) return false;
+      if (!(x.locate(l)==y.locate(r)) || !OwnerComparison::sameRow(l,r,true)) return false;
       l=l.next();
       r=r.next();
     }
@@ -316,8 +291,7 @@ public:
     WebFormula math;
     const auto html=math.prepare(WebMarkup::project(mime->html(),WebMarkup::Mode::Images));
     const auto blocks=possible(html) ? collect(html) : QList<Block>{};
-    if (blocks.isEmpty() && !math.hasSources() && !html.contains(u"<table",Qt::CaseInsensitive) &&
-        !html.contains(u"<img",Qt::CaseInsensitive)) return markdown;
+    if (blocks.isEmpty() && !math.hasSources() && !WebMarkup::structured(html)) return markdown;
     QTextDocument parsed,incoming;
     for (auto *doc : {&parsed,&incoming}) {
       doc->setLayoutEnabled(false);

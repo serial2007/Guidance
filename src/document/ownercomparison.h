@@ -1,0 +1,101 @@
+#pragma once
+#include "document/markdownblocks.h"
+#include "document/ownerkernel.h"
+#include "document/semantickernel.h"
+
+namespace Markdown {
+// A format belongs to an interval, including when another interval
+// has identical text. Use the same complete comparison for a clipboard
+// alternative, a retained spelling and an edited owner.
+struct OwnerComparison final {
+  static bool sameInlineContent(const QTextBlock &b, const QTextBlock &other, bool pureMarkdown) {
+    const int count=b.length();
+    if (count<=0 || count!=other.length()) return false;
+    if (Markdown::code(b) && Markdown::fenceCss(b)!=Markdown::fenceCss(other)) return false;
+    const int base=b.position(), peer=other.position();
+    if (base<0 || peer<0) return false;
+    // A simultaneous end is not enough. Each side must partition the
+    // whole block, even if both iterators omit the same text.
+    int left=0, right=0;
+    auto it = b.begin(), jt = other.begin();
+    while (!it.atEnd() && !jt.atEnd()) {
+      const auto a = it.fragment(), d = jt.fragment();
+      if (!a.isValid() || !d.isValid()) return false;
+      const int x=a.position(), y=d.position(), n=a.length(), m=d.length();
+      if (x<base || y<peer || n<=0 || m<=0 ||
+          !SemanticKernel::fragment(left,x-base,n,count-1) ||
+          !SemanticKernel::fragment(right,y-peer,m,count-1)) return false;
+      const auto f = a.charFormat(), g = d.charFormat();
+      if (FormulaMeta::isFormula(f)!=FormulaMeta::isFormula(g)) return false;
+      if (!pureMarkdown && !Markdown::code(b) &&
+          Markdown::inlineCss(f)!=Markdown::inlineCss(g)) return false;
+      if (FormulaMeta::isFormula(f)) {
+        if (f.stringProperty(FormulaMeta::Source) != g.stringProperty(FormulaMeta::Source) ||
+            f.boolProperty(FormulaMeta::Display) != g.boolProperty(FormulaMeta::Display) ||
+            (!pureMarkdown && (Markdown::authoredPointSize(f) != Markdown::authoredPointSize(g) ||
+             f.foreground() != g.foreground() || f.background() != g.background() || f.fontUnderline() != g.fontUnderline())))
+          return false;
+      } else if (f.isImageFormat() && g.isImageFormat() &&
+                 (f.toImageFormat().name()!=g.toImageFormat().name() ||
+                  f.stringProperty(QTextFormat::ImageAltText)!=g.stringProperty(QTextFormat::ImageAltText) ||
+                  f.stringProperty(QTextFormat::ImageTitle)!=g.stringProperty(QTextFormat::ImageTitle) ||
+                  !(ImageMeta::Placement::read(f)==ImageMeta::Placement::read(g)))) {
+        return false;
+      }
+      if (f.stringProperty(Ruby::Reading) != g.stringProperty(Ruby::Reading) ||
+          f.stringProperty(Ruby::Style) != g.stringProperty(Ruby::Style) ||
+          f.isImageFormat() != g.isImageFormat() || Markdown::linked(f)!=Markdown::linked(g) ||
+          f.anchorHref() != g.anchorHref() || f.toolTip()!=g.toolTip() ||
+          (!Markdown::code(b) && !f.isImageFormat() &&
+           ((f.fontWeight() >= QFont::Bold) != (g.fontWeight() >= QFont::Bold) ||
+            f.fontItalic() != g.fontItalic() || f.fontStrikeOut() != g.fontStrikeOut() ||
+            f.fontUnderline() != g.fontUnderline() || f.fontFixedPitch() != g.fontFixedPitch() ||
+            f.foreground() != g.foreground() || f.background() != g.background() ||
+            f.verticalAlignment() != g.verticalAlignment() || f.fontOverline() != g.fontOverline())))
+        return false;
+      const int stop=left+n, end=right+m;
+      if (stop<=end) { left=stop; ++it; }
+      if (end<=stop) { right=end; ++jt; }
+    }
+    return it.atEnd() && jt.atEnd() && left==count-1 && right==count-1;
+  }
+  // Compare the actual authorship of each corresponding block. In
+  // particular, equal U+FFFC columns say nothing about their payloads.
+  static bool continuesList(const QTextBlock &b) {
+    const auto previous=b.previous();
+    return b.textList() && previous.isValid() && b.textList()==previous.textList();
+  }
+  static bool sameParagraphRole(const QTextBlock &a, const QTextBlock &b) {
+    const auto f=a.blockFormat(), g=b.blockFormat();
+    if (Markdown::sourceLine(a)!=Markdown::sourceLine(b) || Markdown::code(a)!=Markdown::code(b) ||
+        Markdown::horizontalRule(a)!=Markdown::horizontalRule(b) ||
+        Markdown::sameCodeBlock(a,a.previous())!=Markdown::sameCodeBlock(b,b.previous()) ||
+        continuesList(a)!=continuesList(b) ||
+        bool(a.textList())!=bool(b.textList()) || f.headingLevel()!=g.headingLevel() ||
+        f.marker()!=g.marker() || f.boolProperty(BlockMeta::HardBreak)!=g.boolProperty(BlockMeta::HardBreak) ||
+        f.intProperty(QTextFormat::BlockQuoteLevel)!=g.intProperty(QTextFormat::BlockQuoteLevel) ||
+        f.stringProperty(QTextFormat::BlockCodeLanguage)!=g.stringProperty(QTextFormat::BlockCodeLanguage) ||
+        Markdown::paragraphStyle(a)!=Markdown::paragraphStyle(b)) return false;
+    if (f.indent()!=g.indent()) return false;
+    if (a.textList() && !SemanticKernel::list(
+          ListMarkers::sameStyle(a.textList()->format(),b.textList()->format()),
+          Markdown::BlockWriter::listPrefix(a)==Markdown::BlockWriter::listPrefix(b))) return false;
+    return true;
+  }
+  // A cell sample deliberately projects its source row to row 0 or 1.
+  // Full owners must additionally agree on the original table coordinates.
+  static bool sameBlockRole(const QTextBlock &a, const QTextBlock &b) {
+    if (!sameParagraphRole(a,b)) return false;
+    auto *left=QTextCursor(a).currentTable(), *right=QTextCursor(b).currentTable();
+    if (!left || !right) return left==right;
+    const auto x=left->cellAt(a.position()), y=right->cellAt(b.position());
+    return x.isValid() && y.isValid() && x.row()==y.row() && x.column()==y.column() &&
+           x.rowSpan()==y.rowSpan() && x.columnSpan()==y.columnSpan();
+  }
+  static bool sameRow(const QTextBlock &a, const QTextBlock &b, bool pureMarkdown) {
+    const auto x=a.text(), y=b.text();
+    if (x.size()!=qint64(a.length())-1 || y.size()!=qint64(b.length())-1) return false;
+    return OwnerKernel::agrees(x==y,sameBlockRole(a,b),sameInlineContent(a,b,pureMarkdown));
+  }
+};
+} // namespace Markdown

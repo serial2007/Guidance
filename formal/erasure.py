@@ -44,11 +44,11 @@ def ingress(m):
             ((("this.textCursor",),"hasSelection"),))),"whole deletion takes precedence")
     cond, call = ordinary["inner"]
     checked(expr(cond)[1][:2]==("||","release"),"same scope for keyboard and word deletion")
-    expect(call["inner"][0], ("this.eraseText","c"))
+    expect(call["inner"][0], ("this.eraseAndLayout","c"))
     condition, call = m["cut"][-1]["inner"]
     checked(expr(condition)[:2]==("||",("clearsOwner","c")),"cut shares erasure precedence")
-    expect(call,("this.eraseText","c"))
-    checked(early(m["insertPlainText"][1],("this.eraseText","range"))==
+    expect(call,("this.eraseText","c","default"))
+    checked(early(m["insertPlainText"][1],("this.eraseText","range","default"))==
             ("&&",("&&",("text.isEmpty",),("!",("this.isReadOnly",))),
              ("||",("clearsOwner","range"),("this.automaticDeletion","range"))),
             "programmatic deletion")
@@ -60,12 +60,12 @@ def ingress(m):
     expect(a,("range.setPosition",(arrow("plan","firstCut"),),"default"))
     expect(z,("range.setPosition",(arrow("plan","endCut"),),"KeepAnchor"))
     expect(act["inner"][0], ("clearsOwner","range"))
-    expect(act["inner"][1]["inner"][0],("this.eraseText","range"))
+    expect(act["inner"][1]["inner"][0],("this.eraseAndLayout","range"))
 
 
 def program(m):
     ingress(m)
-    locked, bind, original, endpoints, release, style, fallback, begin, clean, refresh, close, undo, use, publish, _, _ = m["eraseText"]
+    locked, bind, original, endpoints, release, style, fallback, begin, clean, refresh, close, undo, use, publish, _, show = m["eraseText"]
     reject = lower(early(locked,None),{("this.isReadOnly",):"locked",("c.isNull",):"gone",
         ("!=",("c.document",),("this.document",)):"(negb attached)",
         ("c.hasSelection",):"selected"})
@@ -106,7 +106,16 @@ def program(m):
     update = lower(expr(use["inner"][0]),{("input.operator bool",):"resolved",
                    ("c.hasSelection",):"stillSelected"})
     expect(use["inner"][1],("c.setCharFormat",("operator*","input")))
-    expect(publish,("this.setTextCursor","c"))
+    choice,held,free=publish["inner"]
+    expect(choice,"deferReveal")
+    expect(held,("this.placeLineCaret","c"))
+    expect(free,("this.setTextCursor","c"))
+    expect(show["inner"][0],("!","deferReveal"))
+    expect(show["inner"][1],("this.ensureCursorVisible",))
+    erase,layout,reveal=m["eraseAndLayout"]
+    expect(erase,("this.eraseText","range",True))
+    expect(layout,("this.finishLayout",))
+    expect(reveal,("this.ensureCursorVisible",))
     return f"""From Corelib Require Import Lists.ListDef.
 Require Import EditRender.
 Definition eraseReady (locked gone attached selected:bool):= negb {reject}.
@@ -125,7 +134,7 @@ def extract_erasure():
         from pieces import definition
     native = {k: definition("OriginRuns::"+k) for k in ("Tree::lower","leaf","splice","clip","join")}
     return program(methods("editor/writingpage.h","WritingPage", {
-        "clearsOwner":1,"eraseText":1,"cut":0,"insertPlainText":1,
+        "clearsOwner":1,"eraseText":2,"eraseAndLayout":1,"cut":0,"insertPlainText":1,
         "keyPressEvent":1,"inputMethodEvent":1}))+root_program(native)
 
 def root_program(m):

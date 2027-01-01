@@ -11,7 +11,9 @@ else:
 
 def extract_semantics():
     m=methods('editor/paragraphcommand.h','Logical::ParagraphCommand',dict(bind=3,current=2,separate=2,spelling=1))
-    m.update(methods('editor/editor.h','Editor',dict(writeSibling=2,writeParagraph=2,publishSlice=4,prepareParagraph=1,finishParagraph=1,list=2,task=0,typeBlockPrefix=1,typeTask=1,heading=1,blockStyle=2,sameInlineContent=2,sameBlockRole=2,sameParagraphRole=2,continuesList=1,planCell=4,verifyDraftLine=7,emphasisPatch=3)))
+    m.update(methods('editor/editor.h','Editor',dict(writeSibling=2,writeParagraph=2,publishSlice=4,prepareParagraph=1,finishParagraph=1,list=2,task=0,typeBlockPrefix=1,typeTask=1,heading=1,blockStyle=2,planCell=4,verifyDraftLine=7,emphasisPatch=3)))
+    m.update(methods("document/ownercomparison.h","Markdown::OwnerComparison",
+                     dict(sameInlineContent=3,sameBlockRole=2,sameParagraphRole=2,continuesList=1)))
     m.update(methods("document/markdownblocks.h","Markdown::BlockWriter",dict(orderedToken=2,listPrefix=3,prefix=2,append=2)))
     return lower(m)
 
@@ -180,7 +182,7 @@ def roles(m):
     checked(declared(formats)==[("f",("a.charFormat",)),("g",("d.charFormat",))],"same live formats")
     loop=[fragments,formats,*rest]
     checked(early(loop[2],False)==("!=",("isFormula","f"),("isFormula","g")),"TeX type")
-    checked(early(loop[3],False)==("&&",("&&",("!","this.page.pureMarkdown"),("!",("code","b"))),
+    checked(early(loop[3],False)==("&&",("&&",("!","pureMarkdown"),("!",("code","b"))),
             ("operator!=",("inlineCss","f","default"),("inlineCss","g","default"))),"authored CSS")
     text=lambda a,n:(a+".stringProperty",n)
     tex,math,photo=loop[4]["inner"]
@@ -190,7 +192,7 @@ def roles(m):
             ("!=",("f.boolProperty","Display"),("g.boolProperty","Display"))],"TeX contents and mode")
     diff=lambda name:(("operator!=" if name in ("foreground","background") else "!="),
                       ("f."+name,),("g."+name,))
-    checked(len(mathFields)==3 and mathFields[2][:2]==("&&",("!","this.page.pureMarkdown")) and
+    checked(len(mathFields)==3 and mathFields[2][:2]==("&&",("!","pureMarkdown")) and
             sides(mathFields[2][2])==[("!=",("authoredPointSize","f"),("authoredPointSize","g")),
             diff("foreground"),diff("background"),diff("fontUnderline")],"authored math style")
     image=sides(expr(photo["inner"][0])[2])

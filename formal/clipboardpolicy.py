@@ -13,7 +13,7 @@ def extract_clipboard_policy():
     body=methods('editor/writingpage.h','WritingPage',
         dict(literalTarget=1,commitFragment=3,pasteLiteral=5,insertClipboard=4,pasteText=4,acceptsTableMime=3))
     raw=methods("editor/markdownsourceedit.h","MarkdownSourceEdit",dict(insertSource=3,literalTarget=1))
-    extra=methods('editor/webcode.h','Markdown::WebCode',dict(objects=1,sameContent=2,formatted=2))
+    extra=methods('editor/webcode.h','Markdown::WebCode',dict(sameContent=2,formatted=2))
     return render(body,raw,extra)
 
 
@@ -78,22 +78,14 @@ def render(body,raw,extra):
         (arrow("fence","closer"),("last.blockNumber",)):"closing"})
     expect(init(raw["insertSource"][5],"literal"),("this.literalTarget",("this.textCursor",)))
     equality("Field",("grid","row","column"))
-    equality("Object",("offset","formula","display","data","alt","title"))
     offered=extra["formatted"]
+    checked(early(offered[5],"markdown")==("&&",("&&",("blocks.isEmpty",),("!",("math.hasSources",))),
+                  ("!",("structured","html"))),"only unstructured alternatives bypass projection")
     checked(early(offered[8],("defaultValue","QString"))==("!",("materialize","incoming","html","blocks")),
             "preserve protected HTML roles before preference")
     expect(offered[9],("math.restore","incoming",("&","parsed"),True))
     checked(early(offered[11],("defaultValue","QString"))==("!",("sameContent","incoming","parsed")),
             "projections have to agree on content")
-    o=extra["objects"][1]["inner"][-1]["inner"]
-    expect(init(o[3],"formula"),("isFormula","face"))
-    expect(init(o[4],"source"),("if","formula",("face.stringProperty","Source"),((("face.toImageFormat",),"name"),)))
-    repeat=o[5]["inner"]
-    expect(repeat[2],("<","i",("run.length",)))
-    expect(repeat[3],("++","i"))
-    expect(repeat[-1],("result.append",("fields",("+",("-",("run.position",),("block.position",)),"i"),
-        "formula",("&&","formula",("face.boolProperty","Display")),"source",
-        ("face.stringProperty","ImageAltText"),("face.stringProperty","ImageTitle"))))
     _,start,compare,result=extra["sameContent"]
     checked([(x["name"],expr(x["inner"][0])) for x in start["inner"]]==[("l",("a.begin",)),("r",("b.begin",))],
             "whole content comparison")
@@ -101,13 +93,7 @@ def render(body,raw,extra):
     test,advanceL,advanceR=compare["inner"][1]["inner"]
     reject=lower(early(test,False),{
         ("operator==",("x.locate","l"),("y.locate","r")):"(ClipboardTransferProgram.address (home l) (home r))",
-        ("operator!=",("l.text",),("r.text",)):"(negb (OwnerPath.equal (text l) (text r)))",
-        ("!=",((("l.blockFormat",),"headingLevel"),),((("r.blockFormat",),"headingLevel"),)):
-          "(negb (Nat.eqb (heading l) (heading r)))",
-        ("!=",("construct","bool",("l.textList",)),("construct","bool",("r.textList",))):
-          "(negb (sameBit (listed l) (listed r)))",
-        ("!=",("horizontalRule","l"),("horizontalRule","r")):"(negb (sameBit (rule l) (rule r)))",
-        ("operator!=",("objects","l"),("objects","r")):"(negb (sameObjects (objects l) (objects r)))"})
+        ("sameRow","l","r",True):"(SemanticProgram.nativeMatch (content l) (content r))"})
     expect(advanceL,("operator=","l",("l.next",)))
     expect(advanceR,("operator=","r",("r.next",)))
     returned(result,("&&",("!",("l.isValid",)),("!",("r.isValid",))))
@@ -116,7 +102,7 @@ def render(body,raw,extra):
 
 PROGRAM="""From Corelib Require Import Lists.ListDef.
 Require Import EditRender Kernel.
-Require ScopeProgram ClipboardTransferProgram OwnerPath.
+Require ScopeProgram ClipboardTransferProgram SemanticProgram.
 Definition atCaret (literal picture fixed:bool):=%s.
 Definition single (fenced indexed inside:bool):=%s.
 Definition across (known left right closing:bool):=%s.
@@ -135,17 +121,7 @@ Definition bodyMode h a z:=
  else if Nat.leb (firstEnd h) z then false else within a z (ranges h).
 Definition ordered {A:Type} (read:nat->nat->A) i j:=read (lowerEdge i j) (upperEdge i j).
 
-Record Object:=object { column:nat; formula:bool; display:bool; value:Text; alt:Text; title:Text }.
-Definition sameBit (a b:bool):=if a then b else negb b.
-Definition sameObject a b:=
- andb (andb (andb (andb (andb (Nat.eqb (column a) (column b)) (sameBit (formula a) (formula b)))
-               (sameBit (display a) (display b))) (OwnerPath.equal (value a) (value b)))
-               (OwnerPath.equal (alt a) (alt b))) (OwnerPath.equal (title a) (title b)).
-Fixpoint sameObjects xs ys:=match xs,ys with
- | [],[]=>true | x::t,y::u=>andb (sameObject x y) (sameObjects t u)
- | _,_=>false end.
-Record Row:=row {home:ClipboardTransferProgram.Field; text:Text; heading:nat; listed:bool; rule:bool;
-                 objects:list Object}.
+Record Row:=row {home:ClipboardTransferProgram.Field; content:SemanticProgram.ObservedRow}.
 Definition disagrees l r:=%s.
 Fixpoint sameContent xs ys:=match xs,ys with
  | [],[]=>true|l::t,r::u=>if disagrees l r then false else sameContent t u

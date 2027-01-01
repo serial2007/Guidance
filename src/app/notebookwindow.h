@@ -458,6 +458,7 @@ class NotebookWindow : public QMainWindow {
     QHash<Item *, QPair<QString, QString>> relocated;
     QSet<QString> folders;
     QHash<QString, QByteArray> renamedStyles;
+    QSet<QString> movedFrom;
     QHash<QString, QByteArray> overwrites;
   };
   bool reserveFile(PendingSave &pending, const QString &rel) {
@@ -633,6 +634,7 @@ class NotebookWindow : public QMainWindow {
       }
       pending.renamedStyles.insert(storedFile, style.revision);
     }
+    if (!storedFile.isEmpty() && storedFile != rel) pending.movedFrom.insert(storedFile);
     pending.files.insert(item, rel);
     pending.revisions.insert(rel, revision);
     QJsonObject record{{"title", title}, {"file", rel}};
@@ -1799,9 +1801,10 @@ class NotebookWindow : public QMainWindow {
         error = "配套 HTML 已被外部修改：" + file;
         return false;
       }
-      if (!pending.batch.remove(full, std::nullopt, error, &revision) ||
+      const auto removal = pending.movedFrom.contains(file) ? MdStore::Removal::Relocated : MdStore::Removal::Trash;
+      if (!pending.batch.remove(full, std::nullopt, error, &revision, removal) ||
           (style.problem.isEmpty() &&
-           !pending.batch.remove(MdStore::richFile(full), std::nullopt, error, &style.revision)))
+           !pending.batch.remove(MdStore::richFile(full), std::nullopt, error, &style.revision, removal)))
         return false;
     }
     QByteArray nextRevision;
@@ -3598,12 +3601,13 @@ class NotebookWindow : public QMainWindow {
       if (!recursive && !second)
         prompt += "\n子图鉴将移到上一级。";
     }
+    prompt += "\n保存后，已存盘的正文和配套文件将移入系统回收站。";
     if (QMessageBox::question(this, recursive ? "递归删除" : second ? "删除词条" : "删除图鉴", prompt,
                               QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
       return;
     if (confirmTwice &&
         QMessageBox::warning(this, "再次确认删除",
-                             QString("确定删除以上 %1 项及其正文？此操作无法用撤销恢复。")
+                             QString("确定删除以上 %1 项？保存后可从系统回收站找回文件，软件内无法撤销。")
                                  .arg(owners.size() + entries),
                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
       return;
@@ -4114,7 +4118,7 @@ class NotebookWindow : public QMainWindow {
         R"(^[0-9a-f]{64}(?:-[0-9]+)?\.png$)");
     for (const QString &file : files)
       if (managed.match(file).hasMatch() && !referenced.contains("assets/" + file))
-        QFile::remove(assets.filePath(file));
+        (void)MdStore::recycle(assets.filePath(file));
   }
   void clearLibraryItems() {
     recentViews.clear();

@@ -1,13 +1,21 @@
 # 写入证明的假设与核验
 
-报告入口是 [OwnerView.from_open](OwnerView.v)，将规范域的解码器代入 [TransferClosure.from_open](TransferClosure.v)。后者在同一条版本轨迹上检查打开、修改、复制、粘贴、显示变化和历史转移。核对成功时，给出每一步前后的已提交原文与带类型观察的对应关系。发现分歧时，定位到首个不符的版本。**操作域由 [Step](SessionHistory.v) 定义**。还没有从所有 C++ 入口推出每个原生调用都在这个域内。
+报告入口是 [IntentTrace.from_open](IntentTrace.v)，经 [OwnerView.from_open](OwnerView.v) 将规范域的解码器代入 [TransferClosure.from_open](TransferClosure.v)。后者在同一条版本轨迹上检查打开、修改、复制、粘贴、显示变化和历史转移。核对成功时，给出每一步前后的已提交原文与带类型观察的对应关系。发现分歧时，定位到首个不符的版本。**操作域由 [Step](SessionHistory.v) 定义**。还没有从所有 C++ 入口推出每个原生调用都在这个域内。
+
+## 操作声明
+
+[IntentTape](IntentTape.v) 在每个段落头保存结构属性，在每个字符上附带归属和样式信息。文档首段落头不计入 Qt 可选文字位置。`Erase` 只能删除有向端点之间的单位，`Insert` 携带明确的新单位，`Reclassify` 明确指定改变归属的位置，`SetFrame` 改变表格属性序列。复合声明按先后顺序解释，各步位置属于上一步产生的版本。
+
+[IntentTrace](IntentTrace.v) 的输入包含按动作序号提供的声明。`DeleteRange` 读取原生 `WritingPage::eraseText` 实参中的端点与复杂选区标志。`Paste` 要求预先声明的原文端点、规范片段和两端分隔与实际 `publishSlice` 一致。历史目标由旧历史栈产生，纯显示动作使用原有版本。`Effect` 表示效果不能从声明推出，`Surface` 表示现场与重读不符，`Outside` 表示动作无法投影。最后一种在 `Steps` 范围内被排除。判定只用于形式化审查，不在保存路径中运行。
+
+**剩余前提**　声明必须在操作之前确定并绑定同一文档、修订和命令。尚未从所有 Qt 调用自动生成这些声明，也未证明外部调用者无法事后提供过宽的 `Write`。真实操作未必都进入 `eraseText`。对于原生控件直接合并段落的路径，仍须在入口约束其权限。新定理可以判别反例，不能据此断言所有实机操作都不会出现反例。
 
 ## 规范域的边界
 
-- [OwnerView.reader](OwnerView.v) 只从同一原文生成行顺序、代码归属、语言、文字、公式和图片内容。它按段落序号建立格式索引，外部主题提供样式编号和装饰属性。对每个已接纳版本，`agrees` 的整篇结论适用于可由 [InlineOwners.wire](InlineOwners.v) 生成的原文。`Different` 分支给出最早分歧，未证明所有真实 Qt 观察都能通过核对。
+- [OwnerSurface.reader](OwnerSurface.v) 只从同一原文生成行顺序、代码归属、语言、文字、公式和图片内容。它按段落序号建立格式索引，外部主题提供样式编号和装饰属性。对每个已接纳版本，`agrees` 的整篇结论适用于可由 [InlineOwners.wire](InlineOwners.v) 生成的原文。`Different` 分支给出最早分歧，未证明所有真实 Qt 观察都能通过核对。
 - [OwnerView.insertion](OwnerView.v) 在非空规范片段插入时由未改两侧的条件推出整篇往返。需确认写入的是该片段且两侧满足 [leftEdge 和 rightEdge](OwnerPublication.v)。没有要求调用者先给出写回后的整篇相等式。普通跨区修改、历史恢复、表格和列表仍有各自的入口条件。
-- [OwnerSequence](OwnerSequence.v) 将块外空行当作分隔符，不能单独证明用户输入的空段落数量。代码内部的空行逐行保留。`Mixed` 和 `Styled` 要求输出为单行非空、起止容器上下文相同的普通段落。`Mixed` 采用受保护的行内拼接规则，并非所有内联输出都经过这种编码。
-- `OwnerView` 的可观察字段不包含所有 CSS、图片尺寸、任意自定义对象或像素。未知页面不应由这个规范子集的解码器替代实际 Markdown 解析。编辑意图到 `D′` 的变化规则也不在本次往返结论内。
+- [OwnerSpacing](OwnerSpacing.v) 对下一块之前的额外空段落计数。终端空段与表格隐含出口仍需结合实际容器规则。代码内部的空行逐行保留。`Mixed` 和 `Styled` 要求输出为单行非空、起止容器上下文相同的普通段落。`Mixed` 采用受保护的行内拼接规则，并非所有内联输出都经过这种编码。
+- `OwnerView` 的可观察字段不包含所有 CSS、图片尺寸、任意自定义对象或像素。未知页面不应由这个规范子集的解码器替代实际 Markdown 解析。编辑意图到 `D′` 的检查采用上面的操作声明。
 
 [OwnerRows.same_selection](OwnerRows.v) 在同一条已接纳轨迹上使用历史记录的行和属性。整组代码由第一个块的位置和逐行续接标志确定。`two_walks` 把逐行比较与首块比较接合，要求 `aligned` 中的 Qt 键、相邻关系和文字对应同一组观察。可见区裁剪、当前 `FenceIndex` 的有效性、实际字体测量与制表位取整仍有外部条件。图中依赖关系只能说明证明项使用了哪些声明，不能替代这些条件的核对。
 

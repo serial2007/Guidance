@@ -3,10 +3,10 @@ and both saved tracks. Qt event coordinates, track ranges after delivery
 and native motion are observations. No mask or expected outcome is supplied.
 """
 if __package__:
-    from .frames import methods, expect, init, returned, early
+    from .frames import strip, methods, expect, init, returned, early
     from .viewport import ROOT, editor_declaration, expr, lower, unique, checked
 else:
-    from frames import methods, expect, init, returned, early
+    from frames import strip, methods, expect, init, returned, early
     from viewport import ROOT, editor_declaration, expr, lower, unique, checked
 
 
@@ -114,13 +114,105 @@ def route(m):
     return program.replace("@INSIDE@",bounds)
 
 
+def line_edit(page):
+    hold,install=page["placeLineCaret"]
+    expect(init(hold,"hold","const FixedTrack"),("this.surface.keepTrack",))
+    expect(install,("this.setTextCursor","cursor"))
+    shift,layout,show=page["eraseAndLayout"]
+    expect(shift,("this.eraseText","range",True))
+    choice,_,now=page["eraseText"][-3:]
+    expect(choice["inner"][0],"deferReveal")
+    expect(choice["inner"][1],("this.placeLineCaret","c"))
+    expect(now["inner"][0],("!","deferReveal"))
+    expect(now["inner"][1],("this.ensureCursorVisible",))
+    def settle(a,b):
+        expect(a,("this.finishLayout",))
+        expect(b,("this.ensureCursorVisible",))
+    settle(layout,show)
+    key=page["keyPressEvent"]
+    expect(key[38]["inner"][0],"splitBody")
+    ordinary=key[38]["inner"][1]["inner"]
+    expect(ordinary[-5],("c.endEditBlock",))
+    expect(ordinary[-3],("this.placeLineCaret","c"))
+    early_exit=ordinary[4]["inner"][1]["inner"]
+    expect(early_exit[1],("this.placeLineCaret","c"))
+    settle(*early_exit[2:4])
+    expect(key[-1]["inner"][0],"splitBody")
+    settle(*key[-1]["inner"][1]["inner"])
+    condition,body=page["handleCodeBlockKeyPress"][12]["inner"]
+    expect(condition,"lineBreak")
+    statements=body["inner"]
+    final=strip(init(statements[1],"finishBreak"))["inner"][-1]["inner"]
+    close,record,place=final
+    expect(close,("c.endEditBlock",))
+    expect(place,("this.placeLineCaret","c"))
+    for branch in (statements[6]["inner"][1]["inner"],statements):
+        expect(branch[-2],("operator()","finishBreak"))
+        returned(branch[-1],True)
+    enter,handled=key[24]["inner"][1]["inner"][0]["inner"]
+    expect(enter,("this.handleCodeBlockKeyPress","event"))
+    _,metrics,previous,reveal,accept,stop=handled["inner"]
+    expect(metrics,("this.applyMonoMetrics","current","default","default","default"))
+    expect(previous["inner"][1],("this.applyMonoMetrics",("current.previous",),"default","default","default"))
+    expect(reveal["inner"][0],"lineBreak")
+    expect(reveal["inner"][1],("this.ensureCursorVisible",))
+    returned(stop,None)
+    return """
+(* Route for a committed body split, a custom code break or a synchronous
+   erase. A native placement attempt is distinct from the explicit reveal
+   after the corresponding formatter. Final track motion is observed. *)
+Definition placeLine (valid selected:bool) provisional limits start attempt:=
+ finish (install true valid selected provisional) limits start attempt.
+Definition lineEdit valid selected provisional stable limits start attempt reveal :=
+ let kept:=placeLine valid selected provisional limits start attempt in
+ if prepare false valid selected true stable then reveal kept else kept.
+"""
+
+
+def neighbour(m):
+    guard,body=m["prepareMotion"][3]["inner"]
+    expect(guard,("!","row.lines"))
+    adjacent,fallback,done=body["inner"]
+    route,edges=adjacent["inner"]
+    enabled=lower(expr(route),{"direction":"directed","page":"paging",
+        ("block.isValid",):"valid",("<","this.installed.first","this.installed.end"):"occupied"})
+    bottom,top=edges["inner"]
+    expect(bottom["inner"][0],("==",("block.blockNumber",),"this.installed.end"))
+    call,size,lambda_,default=strip(unique(bottom["inner"][1]["inner"]))["inner"]
+    expect(call,"this.present")
+    expect(size,"size")
+    returned(unique(strip(lambda_)["inner"][-1]["inner"]),
+        ("this.flow.cover","position","band.bottom","band","Bottom","default"))
+    expect(top["inner"][0],("==",("+",("block.blockNumber",),"1"),"this.installed.first"))
+    returned(top["inner"][1],("this.pin","size","position","0","default","default"))
+    checked(early(fallback,False)==("!",("this.pin","size","position",("/",("size.height",),"2"),"default","default")),
+            "retain nonlocal fallback")
+    expect(init(m["cover"][-3],"target"),("if",("==","placement","Bottom"),
+        ("qMax","viewport.top",("-","viewport.bottom",("line.height",))),
+        ("lineTarget","screenY","previousHeight",("line.height",))))
+    return """
+(* Missing visual row in a current window. Heights are relative to
+   viewport.top. Device rounding after placement is not assumed. *)
+Definition near (directed paging valid occupied:bool):=%s.
+Definition targetY directed paging valid occupied first past n height step fallback :=
+ if near directed paging valid occupied then
+   if Nat.eqb n past then Nat.max 0 (height-step) else
+   if Nat.eqb (S n) first then 0 else fallback
+ else fallback.
+""" % enabled
+
+
 def extract_selection_track(translate_header, path):
     m=methods("editor/viewpoint.h","Rendering::Viewpoint",dict(
         prepareCaret=3,placeCursor=3,pointerSelection=2,makeRoomBelow=2,revealCursor=1))
     fixed_track(editor_declaration("viewpoint.h","Rendering::Viewpoint::FixedTrack","CXXRecordDecl","FixedTrack"))
     host=editor_declaration("viewpoint.h","Rendering::ViewportControl","ClassTemplateDecl","ViewportControl")
     controls(unique(n for n in host["inner"] if n.get("completeDefinition") and n["kind"]=="CXXRecordDecl"))
-    return translate_header(path,"SelectionTrackKernel")+route(m)
+    page=methods("editor/writingpage.h","WritingPage",dict(placeLineCaret=1,handleCodeBlockKeyPress=1,
+        keyPressEvent=1,eraseAndLayout=1,eraseText=2))
+    geometry=methods("editor/viewportlayout.h","Rendering::ViewportLayout",dict(prepareMotion=4))
+    geometry.update(methods("editor/viewportflow.h","Rendering::ViewportFlow",dict(cover=5)))
+    return translate_header(path,"SelectionTrackKernel")+route(m)+line_edit(page)+neighbour(geometry)
 
 
 program="""

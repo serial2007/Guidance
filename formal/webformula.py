@@ -3,17 +3,17 @@ document. Each QTextBlock and original HTML tag is a separate observation.
 The external importer is not assumed to decode TeX."""
 if __package__:
     from .frames import methods,init,expect,early,returned,checked,expr,strip
-    from .viewport import unique,walk
+    from .viewport import unique,walk,lower as logical
 else:
     from frames import methods,init,expect,early,returned,checked,expr,strip
-    from viewport import unique,walk
+    from viewport import unique,walk,lower as logical
 
 
 def extract_web_formula():
     m=methods('editor/webformula.h','Markdown::WebFormula',
               dict(prepare=1,hasSources=0,restore=3,collect=1,finish=3,plan=2,scan=5,barrier=1,fixed=1))
     m.update(methods('editor/writingpage.h','WritingPage',
-              dict(insertClipboard=4,readClipboardHtml=3,pasteText=4,sourceClipboardMarkdown=2,insertBodyFragment=2,preparePastedImages=4)))
+              dict(normalizeWebBody=1,insertClipboard=4,readClipboardHtml=3,pasteText=4,sourceClipboardMarkdown=2,insertBodyFragment=2,preparePastedImages=4)))
     return lower(m)
 
 
@@ -38,7 +38,7 @@ def route(m):
     checked(early(m["readClipboardHtml"][0],True)==("read","fragment","html"),"one import decision")
     returned(m["readClipboardHtml"][-1],False)
     checked(early(branch[6],None)==("!",("acceptTableFragment","this","target","fragment")),"table admission")
-    expect(branch[7],("normalizeWebBody","fragment","plain"))
+    expect(branch[7],("normalizeWebBody","fragment"))
     expect(branch[9],("math.restore","fragment",("this.document",),"asMarkdown"))
     expect(init(branch[10],"preview"),("if",("pixels","webGrid","imageOnly"),"image",("rect",)))
     md,code=branch[11]["inner"]
@@ -52,6 +52,7 @@ def route(m):
     checked(early(source[2],("defaultValue","QString"))==
             ("!",("this.readClipboardHtml","grid","html",("mime.text",))),"no partial source")
     installed=source[3]["inner"][1]["inner"]
+    expect(installed[1],("normalizeWebBody","grid"))
     expect(installed[3],("math.restore","grid",("this.document",),True))
     returned(installed[-1],("write",("&","grid"),True,"default"))
     pure=m["pasteText"][11]["inner"][1]["inner"]
@@ -59,6 +60,50 @@ def route(m):
     checked(list(map(expr,(fn,doc,source,mode)))==["readMarkdown",("&","stripped"),"pasted","Metadata"],
             "recognize before stripping")
     expect(pure[3],("operator=","markdownText",("write",("&","stripped"),True,"default")))
+
+
+def normalize(m):
+    items,formats=m["normalizeWebBody"]
+    start,_,valid,move,body=items["inner"]
+    expect(init(start,"b"),("fragment.lastBlock",))
+    expect(valid,("b.isValid",))
+    expect(move,("operator=","b",("b.previous",)))
+    skip,prefix,style,index,indent,marker,cursor,put,insert=body["inner"]
+    guard,keep=skip["inner"]
+    checked(keep["kind"]=="ContinueStmt","unmarked row retained")
+    bypass=logical(expr(guard),{("b.textList",):"listed",((("construct","QTextCursor","b"),"currentTable"),):"table"})
+    expect(init(prefix,"prefix"),("listPrefix","b","default","default"))
+    expect(init(style,"f"),("b.blockFormat",))
+    expect(index,("f.setObjectIndex",("-","1")))
+    expect(indent,("f.setIndent","0"))
+    expect(marker,("f.clearProperty","BlockMarker"))
+    expect(init(cursor,"item"),"b")
+    expect(put,("item.setBlockFormat","f"))
+    expect(insert,("item.insertText","prefix",("rect",)))
+    start,_,valid,move,body=formats["inner"]
+    expect(init(start,"b"),("fragment.begin",))
+    expect(valid,("b.isValid",))
+    expect(move,("operator=","b",("b.next",)))
+    f,alignment,height,emit=body["inner"]
+    expect(init(f,"f"),("b.blockFormat",))
+    expect(alignment["inner"][1],("f.clearProperty","BlockAlignment"))
+    expect(height["inner"][1],("setLineSpacing","f",("f.lineHeight",)))
+    expect(emit["inner"][1],((("construct","QTextCursor","b"),"setBlockFormat"),"f"))
+    return """
+(* Only a label at the beginning of a listed table paragraph contributes
+   additional characters. The geometry pass has no text operations. *)
+Definition webPrefix listed table (marker:Text):Text:=
+ if %s then [] else marker.
+Definition WebUnit:=(nat*option (bool*Text*Text*Text*bool)*option bool)%%type.
+Definition markerColumn (c:nat):WebUnit:=(c,None,Some false).
+Record WebRow:=webRow {
+ webListed:bool; webTable:bool; webMarker:Text; webMaterial:list WebUnit
+}.
+Definition webStart r:=webPrefix (webListed r) (webTable r) (webMarker r).
+Definition webPresent r:=map markerColumn (webStart r)++webMaterial r.
+Fixpoint normalizeWebBody (xs:list WebRow):list (list WebUnit):=
+ match xs with []=>[]|r::t=>let rest:=normalizeWebBody t in webPresent r::rest end.
+""" % bypass
 
 
 def lower(m):
@@ -164,7 +209,7 @@ def lower(m):
     expect(b[13]["inner"][2],("edit.insertText",("construct","QString","ObjectReplacementCharacter"),"format"))
     expect(b[14],("=","next","change.start"))
     expect(r[12],("edit.endEditBlock",))
-    return program
+    return program+normalize(m)
 
 
 program="""From Corelib Require Import Lists.ListDef.

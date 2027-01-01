@@ -4,11 +4,15 @@
 
 ## 总入口和可信边界
 
-[OwnerView.from_open](OwnerView.v) 用具体读回器核对规范域内的版本。[TransferClosure.from_open](TransferClosure.v) 组合以下操作序列、实际回调、候选核对和历史转移。成立条件、调用证据与未覆盖的生产路径见[写入证明的假设与核验](ASSUMPTIONS.md)。
+[IntentTrace.from_open](IntentTrace.v) 为每次已接纳的动作核对它的语义授权。[OwnerView.from_open](OwnerView.v) 用具体读回器核对规范域内的版本。[TransferClosure.from_open](TransferClosure.v) 组合以下操作序列、实际回调、候选核对和历史转移。成立条件、调用证据与未覆盖的生产路径见[写入证明的假设与核验](ASSUMPTIONS.md)。
 
 ### 修改后的文档
 
 [StyledPayload.mixed_row](StyledPayload.v) 证明受保护的文字、公式、图片和代码在行内重新分词后的载荷。[OwnerSequence.round_trip](OwnerSequence.v) 从一串原文读回有序的段落和代码块，解码器没有预先获知宽度、数量及类型。[InlineOwners.any_sequence](InlineOwners.v) 对独立行内代码和代码块免除额外词法前提。带样式内容和受保护的混合行须为普通单行段落。[OwnerPublication.published](OwnerPublication.v) 读取发布后的实际切片，再将它与两侧保留区间组合。详见[适用条件](ASSUMPTIONS.md)。
+
+[OwnerRead.materialized](OwnerRead.v) 排除用空投影掩盖解码未完成的情况。[OwnerSpacing](OwnerSpacing.v) 将额外空行与必需分隔分开。[OwnerText](OwnerText.v) 在读回行内标记之前先完成段落、横线、标题和引用定义的分派。[TableDocument](TableDocument.v) 从表格分隔行恢复列数和对齐，再通过 [TablePayload](TablePayload.v) 和 [OwnerCells](OwnerCells.v) 按行列恢复现场内容。此处限于规则矩形表格，单元格包含一个受支持的内容项，代码块内部可以任意多行。
+
+[OwnerComparison](../src/document/ownercomparison.h) 是编辑回放和选择剪贴板格式共用的逐位置比较。[OwnerOffer.through_version](OwnerOffer.v) 在同一次提交中连接独立 HTML 片段和实际插入区间。[WebMaterial](WebMaterial.v) 核对列表前缀之外的内容保留，包括开头空行。来源的 HTML 语法、原生观察和接收软件的解释仍有边界。
 
 ### 布局与复制
 

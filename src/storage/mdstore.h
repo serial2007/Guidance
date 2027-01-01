@@ -74,10 +74,18 @@ FileStyle readFileStyle(const QString &file, const QByteArray &textRevision);
 FileStyle decodeFileStyle(const QByteArray &bytes, const QByteArray &textRevision);
 bool mergeLegacy(QString &body, const QString &rich, QString &error);
 bool validStyle(const QString &html);
+// A user removal goes to the system trash. After a move the surviving
+// destination already owns the data. Rollback also retires temporary
+// creations, never by interpreting them as a new user request.
+enum class Removal { Internal, Relocated, Trash };
+[[nodiscard]] inline bool recycle(const QString &path) {
+  return QFile::moveToTrash(path);
+}
 class SaveBatch {
   struct Change {
     QString path;
     std::optional<QByteArray> before, after;
+    Removal removal = Removal::Internal;
   };
   QList<Change> changes;
   QList<WriteLock> metadataLocks;
@@ -88,7 +96,8 @@ class SaveBatch {
                        const QHash<QString, QByteArray> *, bool);
   friend bool restoreVersion(const QDir &, const QString &, const QString &,
                              const QByteArray &, const QByteArray &, QString &);
-  bool stageRaw(const QString &, std::optional<QByteArray>, QString &, const QByteArray *);
+  bool stageRaw(const QString &, std::optional<QByteArray>, QString &, const QByteArray *,
+                Removal = Removal::Internal);
 
 public:
   ~SaveBatch();
@@ -100,8 +109,9 @@ public:
              QString &error, const QByteArray *expected = nullptr) {
     return stageRaw(path, payload.bytes(), error, expected);
   }
-  bool remove(const QString &path, std::nullopt_t, QString &error, const QByteArray *expected = nullptr) {
-    return stageRaw(path, std::nullopt, error, expected);
+  bool remove(const QString &path, std::nullopt_t, QString &error, const QByteArray *expected = nullptr,
+              Removal removal = Removal::Trash) {
+    return stageRaw(path, std::nullopt, error, expected, removal);
   }
   bool stageAuxiliary(const QString &, std::optional<QByteArray>, QString &, const QByteArray * = nullptr);
   bool retireStyle(const QString &file, const FileStyle &style, QString &error);

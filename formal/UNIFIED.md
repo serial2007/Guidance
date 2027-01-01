@@ -1,10 +1,10 @@
 # 从 Qt 通知到原文和重开
 
-当前报告入口是 [OwnerView.from_open](OwnerView.v)，通用轨迹见 [TransferClosure.from_open](TransferClosure.v)，范围和核验方法见 [ASSUMPTIONS.md](ASSUMPTIONS.md)。**结论只在下列契约下成立。** 单对象恢复、单列删除和多处写入各有一条组合定理。三条路径共用原文索引、UTF-16 切口和重开语法。真实 Qt 事件归属、编辑意图到编码结果的保真性、各入口的分流仍有独立证明义务。
+当前报告入口是 [IntentTrace.from_open](IntentTrace.v)，具体解码见 [OwnerView.from_open](OwnerView.v)，通用轨迹见 [TransferClosure.from_open](TransferClosure.v)，范围和核验方法见 [ASSUMPTIONS.md](ASSUMPTIONS.md)。**结论只在下列契约下成立。** 单对象恢复、单列删除和多处写入各有一条组合定理。三条路径共用原文索引、UTF-16 切口和重开语法。真实 Qt 事件归属、编辑意图到编码结果的保真性、各入口的分流仍有独立证明义务。
 
 ## 本轮目标
 
-本轮以编辑后的逻辑内容 `D′` 为起点，目标是 `Decode(Encode(D′)) = D′`。规范域、插入接缝和首个分歧见 [ASSUMPTIONS.md](ASSUMPTIONS.md)。例如，编辑动作本身若已把代码移到普通段落，忠实地重新打开这个错误结果仍可满足往返等式。下面保留的整体目标包括更早的编辑意图问题。
+本轮以编辑后的逻辑内容 `D′` 为起点，目标是 `Decode(Encode(D′)) = D′`。规范域、插入接缝和首个分歧见 [ASSUMPTIONS.md](ASSUMPTIONS.md)。例如，编辑动作本身若已把代码移到普通段落，忠实地重新打开这个错误结果仍可满足往返等式。[IntentTrace](IntentTrace.v) 增加了操作前声明的检查。声明只删除段落分隔符时，幸存字符若改变代码归属会得到 `Effect` 分歧。所有原生命令都能正确产生声明这一点尚未证明。
 
 ## 要证明的整体性质
 

@@ -537,7 +537,14 @@ bool SaveBatch::stageIndex(const QDir &dir, const QJsonArray &items, const QByte
     after.files.insert(it.key(), old.files.value(it.key()));
     after.pending.insert(it.key(), page);
   }
-  auto publish = [&](const QString &name, std::optional<QByteArray> bytes) {
+  // Only metadata belonging to an explicitly deleted document follows
+  // it to the system trash. Index maintenance and moves have no such owner.
+  QSet<QString> deletedDocuments;
+  for (const auto &change : std::as_const(changes))
+    if (change.removal == Removal::Trash && change.before && !change.after)
+      deletedDocuments.insert(change.path);
+  auto publish = [&](const QString &name, std::optional<QByteArray> bytes,
+                     Removal removal = Removal::Internal) {
     const auto target = dir.filePath(name);
     if (!prepareDirectory(dir, QFileInfo(target).absolutePath()))
       return false;
@@ -548,7 +555,7 @@ bool SaveBatch::stageIndex(const QDir &dir, const QJsonArray &items, const QByte
     }
     metadataLocks.append(lock);
     const auto digest = old.files.contains(name) ? hash(old.files.value(name)) : QByteArray();
-    return stageRaw(target, bytes, error, &digest);
+    return stageRaw(target, bytes, error, &digest, removal);
   };
   for (auto it = after.files.begin(); it != after.files.end(); ++it) {
     const auto prior = old.files.value(it.key());
@@ -570,14 +577,17 @@ bool SaveBatch::stageIndex(const QDir &dir, const QJsonArray &items, const QByte
     if (after.files.contains(name) || std::any_of(detached.begin(), detached.end(),
         [&](const auto &prefix) { return name.startsWith(prefix); }))
       continue;
+    auto removal = Removal::Internal;
     if (!name.endsWith(".mount.json")) {
       const auto path = QString(name).replace("/assets/guidance/", "/").chopped(5);
       if (!dir.exists(path)) {
         error = "正文缺失或正在同步，保留原元数据：" + path;
         return false;
       }
+      if (deletedDocuments.contains(QFileInfo(dir, path).canonicalFilePath()))
+        removal = Removal::Trash;
     }
-    if (!publish(name, std::nullopt))
+    if (!publish(name, std::nullopt, removal))
       return false;
   }
   after.marker = old.marker;

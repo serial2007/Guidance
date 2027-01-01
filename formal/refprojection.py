@@ -99,7 +99,7 @@ def candidates(visit):
                                ("!",("retainReferenceFormat","old","start","newBlock"))))
     expect(retain["inner"][1],("=","same",False))
     expect(difference["inner"][0],("||",("||",("!=",("sourceLine","old"),("sourceLine","newBlock")),
-          ("operator!=",("old.text",),("newBlock.text",))),("!",("this.sameInlineContent","old","newBlock"))))
+          ("operator!=",("old.text",),("newBlock.text",))),("!",("sameInlineContent","old","newBlock","this.page.pureMarkdown"))))
     expect(difference["inner"][1],("=","same",False))
     expect(stop["inner"][0],("operator==","old","stop"))
     checked(stop["inner"][1]["kind"]=="BreakStmt" and early(abort,None)=="same","end owner and no-op")

@@ -19,17 +19,19 @@ Proof.
  change (encodable ([c]++t)). apply joined_bytes;[|auto].
  do 58 (destruct c;[try discriminate;reflexivity|]). discriminate.
 Qed.
-Lemma attr_bytes s:encodable (LinkWireProgram.attribute false false (units s)).
+Lemma attr_bytes_for title s:encodable (LinkWireProgram.attribute title false (units s)).
 Proof.
  induction s as [|ch t IH];[reflexivity|].
- change (encodable (LinkWireProgram.attrUnit false false (unit ch)++
-       LinkWireProgram.attribute false false (units t))).
+ change (encodable (LinkWireProgram.attrUnit title false (unit ch)++
+       LinkWireProgram.attribute title false (units t))).
  apply joined_bytes;[|exact IH]. unfold LinkWireProgram.attrUnit.
- destruct (LinkWireProgram.quoteAttribute (unit ch) false false) eqn:E.
+ destruct (LinkWireProgram.quoteAttribute (unit ch) title false) eqn:E.
  - destruct (AttributeNumber.quoted_atom _ _ _ E) as [ds [P [K _]]]. rewrite P.
    apply joined_bytes;[reflexivity|]. apply joined_bytes;[apply digit_bytes,K|reflexivity].
  - change (encodable (units (String ch EmptyString))). apply text_units.
 Qed.
+Lemma attr_bytes s:encodable (LinkWireProgram.attribute false false (units s)).
+Proof. apply attr_bytes_for. Qed.
 Lemma code_bytes protect s:encodable (CodeSpanProgram.writeCode protect (units s)).
 Proof.
  assert (P:encodable (CodeSpanProgram.payload protect (units s))).
@@ -43,15 +45,18 @@ Proof.
  change (encodable ([32]++text++[32])). apply joined_bytes;[reflexivity|].
  now apply joined_bytes;[exact P|reflexivity].
 Qed.
-Lemma cell_bytes lang s:encodable (CodeCell.writeField (units lang) (units s)).
+Lemma payload_bytes s:encodable (InlineScope.codePayload (units s)).
 Proof.
- assert (E:encodable (InlineScope.codePayload (units s))).
- { assert (K:forall c,unit (decodeUnit c)=c ->encodable (InlineProgram.encodeCodeUnit c)).
+   assert (K:forall c,unit (decodeUnit c)=c ->encodable (InlineProgram.encodeCodeUnit c)).
    { intro c. do 125 (destruct c;[intros;reflexivity|]).
      intro H. apply (f_equal (fun k=>[k])) in H. exact H. }
    induction s as [|ch t IH];[reflexivity|].
    change (encodable (InlineProgram.encodeCodeUnit (unit ch)++InlineScope.codePayload (units t))).
-   apply joined_bytes;[apply K;now rewrite roundtrip_unit|exact IH]. }
+   apply joined_bytes;[apply K;now rewrite roundtrip_unit|exact IH].
+Qed.
+Lemma cell_bytes lang s:encodable (CodeCell.writeField (units lang) (units s)).
+Proof.
+ pose proof (payload_bytes s) as E.
  unfold CodeCell.writeField,InlineScope.serialized. apply joined_bytes;[reflexivity|].
  apply joined_bytes;[|reflexivity]. apply joined_bytes;[apply language_bytes|].
  change (encodable ((34::[62])++InlineScope.codePayload (units s))).

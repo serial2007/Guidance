@@ -579,7 +579,7 @@ bool SaveBatch::stageAuxiliary(const QString &path, std::optional<QByteArray> by
 }
 
 bool SaveBatch::stageRaw(const QString &path, std::optional<QByteArray> bytes,
-                      QString &error, const QByteArray *expected) {
+                         QString &error, const QByteArray *expected, Removal removal) {
   const QFileInfo info(path);
   std::optional<QByteArray> old;
   if (info.isSymLink() || info.isJunction() ||
@@ -596,7 +596,7 @@ bool SaveBatch::stageRaw(const QString &path, std::optional<QByteArray> bytes,
     // staged creation into a write at a new location before commit.
     const auto parent = info.absoluteDir().canonicalPath();
     const auto target = parent.isEmpty() ? info.absoluteFilePath() : QDir(parent).filePath(info.fileName());
-    changes.append(Change{target, std::move(old), std::move(bytes)});
+    changes.append(Change{target, std::move(old), std::move(bytes), removal});
   }
   return true;
 }
@@ -639,13 +639,13 @@ void removeEntry(const QDir &dir, const QString &file,
   if (!QFile::rename(path, detached))
     return;
   if (!readBytes(detached, bytes) || hash(bytes) != revision ||
-      !QFile::remove(detached)) {
+      !recycle(detached)) {
     // rename() does not overwrite a newer file. In that case both survive.
     QFile::rename(detached, path);
     return;
   }
   if (!QFileInfo::exists(path) && !readFileStyle(path, revision).html.isEmpty())
-    QFile::remove(dir.filePath(richFile(file)));
+    (void)recycle(dir.filePath(richFile(file)));
 }
 QString snapshotName(const QString &file) {
   if (QDir::isRelativePath(file))

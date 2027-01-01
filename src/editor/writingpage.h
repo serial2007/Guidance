@@ -3844,12 +3844,6 @@ public:
     text.remove(QChar(0xfeff));
     return text.simplified();
   }
-  bool htmlHasStructuredContent(const QString &html) const {
-    static const QRegularExpression re(
-        QStringLiteral("<\\s*(?:ul|ol|li|table|tr|td|th|h[1-6]|strong|b|em|i|a|img|pre|code|blockquote|figure|section|article|header|footer)\\b"),
-        QRegularExpression::CaseInsensitiveOption);
-    return re.match(html).hasMatch();
-  }
   // Office puts the list marker in a conditional span, outside the actual
   // paragraph content. Recover the structure before removing CSS in Markdown.
   static QString officeLists(const QString &html) {
@@ -4192,29 +4186,10 @@ public:
     static const QRegularExpression single(R"(([~*_])(?=\S)[^\r\n]+(?<!\s)\1)");
     return single.match(text).hasMatch() || !Markdown::SourceLines::damaged(text).isEmpty();
   }
-  static void normalizeWebBody(QTextDocument &fragment, const QString &plain) {
-    // A leading browser spacer can occupy the table's mandatory frame
-    // boundary. Compare just the prefix here: the plain cells may be TSV.
-    const auto first = fragment.begin();
-    if (!plain.isEmpty() && !plain.startsWith('\n') && first.text() == QChar::LineSeparator &&
-        first.next().isValid() && QTextCursor(first.next()).currentTable() && Markdown::bodyLine(first))
-      QTextCursor(first).deleteChar();
-    // A browser's empty <div><br></div> produces both a line break and a
-    // paragraph break. Only drop surplus leading breaks when the entire
-    // remaining text agrees with the clipboard's independent plain flavor.
-    const int extra = fragment.characterCount() - 1 - plain.size();
-    if (!plain.isEmpty() && extra > 0 && Markdown::bodyLine(fragment.begin())) {
-      int n = 0;
-      while (n < extra && (fragment.characterAt(n) == QChar::LineSeparator ||
-                           fragment.characterAt(n) == QChar::ParagraphSeparator))
-        ++n;
-      if (n == extra && QStringView(EditHistory::captureUnits(
-                            &fragment, EditHistory::TextSpace::PlainClipboard)).sliced(n) == plain) {
-        QTextCursor prefix(&fragment);
-        prefix.setPosition(n, QTextCursor::KeepAnchor);
-        prefix.removeSelectedText();
-      }
-    }
+  // Once HTML supplied the structure, the plain alternative has no
+  // authority to delete its leading lines. Even identical suffix text
+  // can follow an empty heading, a code row, or a table boundary.
+  static void normalizeWebBody(QTextDocument &fragment) {
     // Markdown table fields have inline grammar. Materialize list labels
     // before inserting the fragment so that the live and reloaded cell
     // have the same text. Work backwards to preserve earlier item numbers.
@@ -4417,13 +4392,13 @@ public:
     }
     Markdown::WebFormula math;
     const QString html = math.prepare(webImages(mime->html()));
-    if (math.hasSources() || Markdown::WebCode::present(html) || htmlHasStructuredContent(html)) {
+    if (math.hasSources() || Markdown::WebCode::present(html) || Markdown::WebMarkup::structured(html)) {
       QTextDocument grid;
       grid.setBaseUrl(clipboardBase(html,mime));
       if (!readClipboardHtml(grid,html,mime->text())) return {};
       if (math.hasSources() || !EditorInput::emptyPaste(grid)) {
         Markdown::flattenNestedTables(&grid);
-        normalizeWebBody(grid,mime->text());
+        normalizeWebBody(grid);
         normalizeWebLinks(grid,!grid.baseUrl().isLocalFile());
         math.restore(grid,document(),true);
         if (!preparePastedImages(target,grid)) return {};
@@ -4531,7 +4506,7 @@ public:
     const auto markdown = Markdown::WebCode::formatted(mime,ClipboardInput::markdown(mime));
     if (!markdown.isEmpty())
       return allowed(markdown, false);
-    return !rich.isEmpty() || (mode == Paste::Rich && htmlHasStructuredContent(html)) ||
+    return !rich.isEmpty() || (mode == Paste::Rich && Markdown::WebMarkup::structured(html)) ||
            allowed(mime->text(), false);
   }
   void pasteMime(const QMimeData *mime, Paste mode, const QUrl &origin = {}, ClipboardInput::Delivery *drop=nullptr) {
@@ -4704,7 +4679,7 @@ public:
         imageOnly,webGrid,webGrid && !markdown.isEmpty() && !SourceFormat::tableRows(markdown).isEmpty());
     // A language or file type never turns program text into a block.
     // Only Markdown structure or an existing code destination can do so.
-    const bool structured = webGrid || webCode || math.hasSources() || htmlHasStructuredContent(html);
+    const bool structured = webGrid || webCode || math.hasSources() || Markdown::WebMarkup::structured(html);
     if (preferMarkdown) {
       pasteMarkdownFlavor(markdown);
       return;
@@ -4773,7 +4748,7 @@ public:
       }
       if (!acceptTableFragment(this, target, fragment))
         return;
-      normalizeWebBody(fragment, plain);
+      normalizeWebBody(fragment);
       normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
       math.restore(fragment,document(),asMarkdown);
       // A screenshot of a table is not the image inside one of its cells.
@@ -4904,6 +4879,13 @@ public:
     // command in Editor. They are never auto-paired or skipped here.
     return ch == QLatin1Char('"') || ch == QLatin1Char('\'');
   }
+  // Qt reveals a cursor synchronously. The edit has committed, but
+  // the new line still has provisional metrics. Install only the logical
+  // position here and let the caller reveal it after settling the lines.
+  void placeLineCaret(const QTextCursor &cursor) {
+    const auto hold = surface.keepTrack();
+    setTextCursor(cursor);
+  }
   bool handleCodeBlockKeyPress(QKeyEvent *event) {
     QTextCursor c = textCursor();
     auto *doc = document();
@@ -5025,8 +5007,7 @@ public:
       const auto finishBreak = [&] {
         c.endEditBlock();
         history.setUndoSelection(anchor, focus);
-        setTextCursor(c);
-        ensureCursorVisible();
+        placeLineCaret(c);
       };
       // Split outer spacing, never duplicate it. This also keeps the layout
       // contiguous before the next event loop or an immediate undo snapshot.
@@ -5553,7 +5534,7 @@ public:
            !Markdown::verbatim(c.block()) &&
            (c.block() == document()->findBlock(c.anchor()) || selectedBodyLines(c));
   }
-  void eraseText(QTextCursor c) {
+  void eraseText(QTextCursor c, bool deferReveal = false) {
     if (isReadOnly() || c.isNull() || c.document()!=document() || !c.hasSelection()) return;
     const auto intent = inputRange.bind(c, !automaticReading);
     const auto original = textCursor();
@@ -5585,8 +5566,14 @@ public:
     history.setUndoSelection(anchor, position);
     if (input && !c.hasSelection())
       c.setCharFormat(*input);
-    setTextCursor(c);
+    if (deferReveal) placeLineCaret(c);
+    else setTextCursor(c);
     Q_ASSERT(!input || c.hasSelection() || currentCharFormat() == *input);
+    if (!deferReveal) ensureCursorVisible();
+  }
+  void eraseAndLayout(const QTextCursor &range) {
+    eraseText(range, true);
+    finishLayout();
     ensureCursorVisible();
   }
   void cut() {
@@ -5630,7 +5617,7 @@ public:
     c.endEditBlock();
     history.setUndoSelection(original,original);
     if (!back) c.setPosition(original);
-    setTextCursor(surface.insertionStop(c,back));
+    placeLineCaret(surface.insertionStop(c,back));
     finishLayout();
     ensureCursorVisible();
     return true;
@@ -5659,8 +5646,7 @@ public:
       return beforeFrame || protectedLeft;
     c.setPosition(at);
     c.setPosition(at+1,QTextCursor::KeepAnchor);
-    eraseText(c);
-    finishLayout();
+    eraseAndLayout(c);
     return true;
   }
   void keyPressEvent(QKeyEvent *event) override {
@@ -5785,9 +5771,7 @@ public:
       }
       if (release || (!word && selectedBodyLines(c)) ||
           (automaticDeletion(c) || (textCursor().hasSelection() && replacementFormat(c)))) {
-        eraseText(c);
-        finishLayout();
-        ensureCursorVisible();
+        eraseAndLayout(c);
         event->accept();
         return;
       }
@@ -5843,6 +5827,7 @@ public:
         applyMonoMetrics(current);
         if (current.previous().isValid())
           applyMonoMetrics(current.previous());
+        if (lineBreak) ensureCursorVisible();
         event->accept();
         return;
       }
@@ -5900,8 +5885,9 @@ public:
       const auto indent = lineMods == Qt::NoModifier ? paragraphTabIndent(c) : QString();
       if (exitEmptyTabLine(c, indent)) {
         history.setUndoSelection(anchor, position);
-        setTextCursor(c);
+        placeLineCaret(c);
         finishLayout();
+        ensureCursorVisible();
         event->accept();
         return;
       }
@@ -5949,7 +5935,7 @@ public:
       }
       c.endEditBlock();
       history.setUndoSelection(anchor, position);
-      setTextCursor(c);
+      placeLineCaret(c);
       setCurrentCharFormat(input);
       event->accept();
     } else {
@@ -6008,10 +5994,12 @@ public:
       if (lineBreak && current.previous().isValid())
         applyMonoMetrics(current.previous());
     }
-    if (splitBody)
+    if (splitBody) {
       finishLayout();
-    else if (lineBreak)
+      ensureCursorVisible();
+    } else if (lineBreak) {
       layoutTimer.start(0);
+    }
   }
   double compositionPoints(const QTextCharFormat &f) const {
     const auto block=textCursor().block();
@@ -6131,8 +6119,7 @@ public:
       range.setPosition(plan->firstCut());
       range.setPosition(plan->endCut(),QTextCursor::KeepAnchor);
       if (clearsOwner(range)) {
-        eraseText(range);
-        finishLayout();
+        eraseAndLayout(range);
         event->accept();
         return;
       }

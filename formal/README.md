@@ -1,10 +1,10 @@
 # Guidance 直接编辑与屏幕更新核验
 
-核验报告入口是 [OwnerView.from_open](OwnerView.v)，它将具体解码器代入[通用版本轨迹](TransferClosure.v)，前提和可信边界见 [ASSUMPTIONS.md](ASSUMPTIONS.md)。剪贴板、版本与显示的接合见 [TRANSFER.md](TRANSFER.md)。本轮覆盖范围见[写入证明的范围与依据](PROGRESS.md)。[统一模型的推导和缺口](UNIFIED.md) 逐条列出单列删除的前提、多处写回的适用范围和仍需精化的 C++ 路径。运行 `python3 -B formal/check.py --audit /tmp/guidance-proof-audit` 可以导出全仓库证明依赖图。
+核验报告入口是 [IntentTrace.from_open](IntentTrace.v)。它把操作声明、[具体解码器](OwnerView.v) 和[通用版本轨迹](TransferClosure.v) 接到同一次判定，前提和可信边界见 [ASSUMPTIONS.md](ASSUMPTIONS.md)。剪贴板、版本与显示的接合见 [TRANSFER.md](TRANSFER.md)。本轮覆盖范围见[写入证明的范围与依据](PROGRESS.md)。[统一模型的推导和缺口](UNIFIED.md) 逐条列出单列删除的前提、多处写回的适用范围和仍需精化的 C++ 路径。运行 `python3 -B formal/check.py --audit /tmp/guidance-proof-audit` 可以导出全仓库证明依赖图。
 
 [命题](STATEMENT.md) 以一次调用为单位，重开一致性是推论。最外层的源码、输入、剪贴板和历史端点都是有限字符串。每个字符位置对应一个 UTF-16 代码单元，字符串没有隐含的末尾段落标记。允许空串、损坏语法、重复字符串和未配对的代理单元。文件系统中的字节编码另有转换边界。
 
-[混合内容的往返定理](InlineOwners.v) 从实际编码的 UTF-16 串恢复逻辑段落、对象和代码块。对正文操作，`D′` 指编辑完成后的结果。定理没有判断用户是否希望这次编辑跨越结构边界。未被改动的原文仍由原文范围与存活页的定理约束。
+[混合内容的往返定理](InlineOwners.v) 从实际编码的 UTF-16 串恢复逻辑段落、对象和代码块。对正文操作，`D′` 指编辑完成后的结果。[语义操作](IntentTape.v) 单独约束可改变的结构边界。原生操作如何产生授权声明仍是证明义务。未被改动的原文仍由原文范围与存活页的定理约束。
 
 ## 复核
 

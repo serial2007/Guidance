@@ -1011,7 +1011,7 @@ public:
   }
   // The position is in the logical document. It pins the same visual line
   // even when a new width moves that character to a different wrap.
-  enum class Placement { Preserve, Scroll };
+  enum class Placement { Preserve, Scroll, Bottom };
   // Resolve a proportional anchor only after shaping its new line. An
   // unchanged absolute anchor preserves the original fractional displacement.
   static constexpr double lineTarget(double top, double before, double after) {
@@ -1052,7 +1052,11 @@ public:
     if (!line.isValid())
       return false;
     const double within = pinned->bounds(n).top() + line.y();
-    const auto target = lineTarget(screenY, previousHeight, line.height());
+    // Measure the incoming line before aligning it to the bottom.
+    // An oversized line can only be placed at the top.
+    const auto target = placement == Placement::Bottom
+        ? qMax(viewport.top, viewport.bottom - line.height())
+        : lineTarget(screenY, previousHeight, line.height());
     // Preserve the result of the original pin followed by a scroll, without
     // publishing a provisional viewport at the unscaled displacement.
     if (target != screenY) placement = Placement::Scroll;

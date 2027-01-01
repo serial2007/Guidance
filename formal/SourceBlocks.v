@@ -4,10 +4,14 @@
 From Corelib Require Import Lists.ListDef.
 Require Import EditRender Rendering SourceLex SourceMarkup NativeSyntax ContainerProgram
   ContainerScope MathProgram MathKernel ScopeProgram InlineProgram.
+Require GridScanProgram.
 Open Scope md_scope.
 
+(* The outside of a table row follows QString::trimmed. Inside a
+   field, SourceFormat::cellValue strips horizontal ASCII padding only.
+   In particular NBSP and ideographic space are authored data. *)
 Definition fieldText (line:Text) (f:MathProgram.Span) :=
- trim (firstn (stop f-first f) (skipn (first f) line)).
+ GridScanProgram.trimmedField (firstn (stop f-first f) (skipn (first f) line)).
 Definition protectedWidth (s:Text) :=
  let c:=peek s in let tail:=skipn 1 s in
  match lexicalStart c tail with

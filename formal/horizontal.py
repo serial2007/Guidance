@@ -85,7 +85,7 @@ def lower_rule(m):
     expect(undo,('this.history.setUndoSelection','original','original','default'))
     expect(prior['inner'][0],('!','back'))
     expect(prior['inner'][1],('c.setPosition','original','default'))
-    expect(focus,('this.setTextCursor',('this.surface.insertionStop','c','back')))
+    expect(focus,('this.placeLineCaret',('this.surface.insertionStop','c','back')))
     expect(layout,('this.finishLayout',))
     expect(show,('this.ensureCursorVisible',))
     returned(done,True)

@@ -13,7 +13,7 @@ import shutil
 import subprocess
 
 HERE = Path(__file__).resolve().parent
-ROOT = "OwnerView.from_open"
+ROOT = "IntentTrace.from_open"
 
 
 def extract(out, modules):

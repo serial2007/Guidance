@@ -5,7 +5,7 @@ From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations Native NativeEdit Rendering StringEditor
  Rank Balance Selection Restriction Damage ScopeBoundaries OwnerVersions
  HistoryPublication SessionHistory ObservedSession.
-Require FragmentState SemanticProgram CapturedRows AuthoredFormat OwnerPath
+Require TableDocument TablePayload SourceBlocks StructuralProgram FragmentState SemanticProgram CapturedRows AuthoredFormat OwnerPath
  SourceMarkup OwnerSequence InlineOwners OwnerPublication AuthorityTrace
  ClipboardOrigin TransferClosure RootCoherence RecoveryPath AnchorStream
  CodeStream StyledPayload RowIntervals Lifetime DirectPaste ClipboardDelivery.
@@ -48,19 +48,81 @@ Definition unitsOf t (x:StyledPayload.Ink):=value (style t (fst x)) (snd x).
 Definition structural code prior lang:=
  SemanticProgram.structure false code false prior false 0 0 false 0 0 lang [] None None.
 Definition body:=structural false false [].
-Definition Row:=(SemanticProgram.Structure*list FragmentState.Glyph)%type.
+Definition Row:=(SemanticProgram.Structure*(list FragmentState.Glyph*FragmentState.Boundary))%type.
+Definition atRoot role gs:Row:=(role,(gs,FragmentState.RootBreak)).
 Definition line t label prior text:Row:=
- (structural true prior label,map (character (style t []) true) text).
+ atRoot (structural true prior label) (map (character (style t []) true) text).
+(* Changing the cell index cannot change the literals or embedded
+   objects. The first row owns the frame marker. Any further paragraphs
+   in the same cell are ordinary paragraph breaks. *)
+Definition address r c code prior lang:=
+ SemanticProgram.structure false code false prior false 0 0 false 0 0 lang [] (Some (r,c,1,1)) None.
+Definition inCell t r c edge payload:list Row:=
+ match payload with
+ | TablePayload.Narrative xs=>[(address r c false false [],(flat_map (unitsOf t) xs,edge))]
+ | TablePayload.Listing lang _ text=>
+   let lines:=split text in
+   let make:=fun prior boundary s=>(address r c true prior lang,
+       (map (character (style t []) true) s,boundary)) in
+   make false edge (headRow lines)::map (make true FragmentState.RootBreak) (tailRows lines)
+ end.
+Definition slot t height width r c parts:=
+ let edge:=match r,c with
+    | 0,0=>FragmentState.OpenGrid height width 0 0
+    | _,_=>FragmentState.NextCell r c 1 1 0 end in
+ match parts with
+ | []=>inCell t r c edge (TablePayload.Narrative [])
+ | x::xs=>inCell t r c edge x++flat_map (inCell t r c FragmentState.RootBreak) xs end.
+Fixpoint across t height width r c cells: list Row:=match cells with
+ | []=>[]
+ | x::xs=>slot t height width r c x++across t height width r (S c) xs end.
+Fixpoint down t height width r rows:list Row:=match rows with
+ | []=>[]
+ | x::xs=>across t height width r 0 x++down t height width (S r) xs end.
+Definition exitRow:Row:=(body,([],FragmentState.CloseGrid)).
+Definition table t g:=
+ let matrix:=TableDocument.matrix g in
+ down t (length matrix) (length (TableDocument.align g)) 0 matrix++[exitRow].
+Definition heading n:=SemanticProgram.structure false false false false false n 0 false 0 0 [] [] None None.
+Definition ruler:=SemanticProgram.structure false false true false false 0 0 false 0 0 [] [] None None.
 Definition expand t item:list Row:=match item with
- | OwnerSequence.Paragraph xs=>[(body,flat_map (unitsOf t) xs)]
+ | OwnerSequence.Heading n xs=>[atRoot (heading n) (flat_map (unitsOf t) xs)]
+ | OwnerSequence.Divider=>[atRoot ruler []]
+ | OwnerSequence.Paragraph xs=>[atRoot body (flat_map (unitsOf t) xs)]
  | OwnerSequence.Listing text lang=>
     let r:=split text in
     line t lang false (headRow r)::map (line t lang true) (tailRows r)
+ | OwnerSequence.Table g=>table t g
  end.
-Definition layout t items:=match items with
- | []=>[(body,[])] | _=>flat_map (expand t) items end.
-Definition paragraph i (xs:list FragmentState.Glyph):=
- FragmentState.paragraphOf i (FragmentState.headerStyle 0 FragmentState.RootBreak) xs.
+(* Qt inserts a table at the end of the current paragraph. At the
+   beginning of the document the initial root supplies that paragraph. *)
+Definition opening items:list Row:=match items with
+ | [] | OwnerSequence.Table _::_=>[atRoot body []]
+ | _=>[] end.
+(* A terminal rule supplies a final editing paragraph. It belongs
+   to the document boundary and cannot travel with a middle splice. *)
+Fixpoint closing items:list Row:=match items with
+ | []=>[]
+ | [OwnerSequence.Divider]=>[atRoot body []]
+ | _::t=>closing t end.
+Definition layout t items:=opening items++flat_map (expand t) items++closing items.
+Definition expose t r g:=(FragmentState.character g,CapturedRows.payload g,
+ CapturedRows.fixedRole (SemanticProgram.code r) (CapturedRows.actual g (ink t g))).
+Definition packet t (x:Row):=(fst x,map (expose t (fst x)) (fst (snd x))).
+Lemma closing_boundary t items:match map (packet t) (closing items) with
+ | []=>True |h::_=>SemanticProgram.priorCode (fst h)=false end.
+Proof.
+ induction items as [|x xs IH];[exact I|].
+ destruct x;try exact IH. destruct xs;[reflexivity|exact IH].
+Qed.
+Definition paragraph i (xs:list FragmentState.Glyph*FragmentState.Boundary):=
+ FragmentState.paragraphOf i (FragmentState.headerStyle 0 (snd xs)) (fst xs).
+Definition alignment a:=match a with
+ | SourceBlocks.Default=>45 | SourceBlocks.Left=>76
+ | SourceBlocks.Middle=>67 | SourceBlocks.Right=>82 end.
+Definition frame item:=match item with
+ | OwnerSequence.Table g=>[StructuralProgram.grid (map alignment (TableDocument.align g)) []]
+ | _=>[] end.
 Fixpoint number i (rs:list Row):FragmentState.Blocks:=
  match rs with []=>[]|(r,xs)::tail=>paragraph i xs::number (S i) tail end.
 Fixpoint role n (rs:list Row):=match rs with
@@ -68,16 +130,13 @@ Fixpoint role n (rs:list Row):=match rs with
 Definition dict t rs:=
  CapturedRows.dictionary (fun b=>role (FragmentState.paragraph b) rs) (ink t)
     (fun _=>None) (fun _ _=>(OwnerPath.contextual [] 0 0 0 0 0,[])).
-Definition page t rs:=AuthorityTrace.decoded (dict t rs) (number 0 rs) [].
+Definition page t items:=AuthorityTrace.decoded (dict t (layout t items)) (number 0 (layout t items)) (flat_map frame items).
 Definition reader refs (themeOf:bool->Theme) pure text:=
  let t:=themeOf pure in
  match OwnerSequence.decode refs text with
- | OwnerSequence.Done items=>page t (layout t items)
- | _=>page t [] end.
+ | OwnerSequence.Done items=>page t items
+ | _=>AuthorityTrace.decoded (dict t []) [] [] end.
 
-Definition expose t r g:=(FragmentState.character g,CapturedRows.payload g,
- CapturedRows.fixedRole (SemanticProgram.code r) (CapturedRows.actual g (ink t g))).
-Definition packet t (x:Row):=(fst x,map (expose t (fst x)) (snd x)).
 Lemma at_index pre r gs rest:role (length pre) (pre++(r,gs)::rest)=r.
 Proof. induction pre as [|[u v] pre IH];[reflexivity|exact IH]. Qed.
 Lemma numbered t rs:forall pre,
@@ -105,7 +164,7 @@ Theorem listing_rows t s lang :
 Proof.
  assert (M:forall prior x,packet t (line t lang prior x)=
     (structural true prior lang,map (fun c=>(c,None,Some true)) x)).
- { intros prior x. unfold packet,line. cbn [fst snd]. f_equal.
+ { intros prior x. unfold packet,line,atRoot. cbn [fst snd]. f_equal.
    induction x as [|c x IH];[reflexivity|]. cbn [map]. rewrite IH.
    unfold expose,character,ink. cbn [FragmentState.face].
    rewrite recover_style. destruct (face t (style t [])). reflexivity. }

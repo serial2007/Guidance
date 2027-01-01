@@ -154,12 +154,15 @@ def replay(m):
     loop,fail=m["sameOwner"]
     cond,body=loop["inner"]
     expect(cond,("&&",("a.isValid",),("b.isValid",)))
-    text,lengths,compare,ends,advance,other=body["inner"]
+    compare,ends,advance,other=body["inner"]
+    checked(early(compare,False)==("!",("sameRow","a","b","this.page.pureMarkdown")),
+            "shared full owner admission")
+    text,lengths,matched=m["sameRow"]
     checked(declarations(text)==[("x",("a.text",)),("y",("b.text",))],"observed payloads")
     checked(early(lengths,False)==("||",("!=",("x.size",),("-",("construct","qint64",("a.length",)),"1")),
            ("!=",("y.size",),("-",("construct","qint64",("b.length",)),"1"))),"complete block payloads")
-    checked(early(compare,False)==("!",("agrees",("operator==","x","y"),
-            ("sameBlockRole","a","b"),("this.sameInlineContent","a","b"))),"all block properties")
+    returned(matched,("agrees",("operator==","x","y"),("sameBlockRole","a","b"),
+            ("sameInlineContent","a","b","pureMarkdown")))
     a=("operator==","a","last")
     b=("operator==","b","end")
     checked(early(ends,("&&",a,b))==("||",a,b),"simultaneous end")
@@ -347,5 +350,6 @@ def extract_owner_path():
     m=methods("document/sourceformat.h","SourceFormat::CursorMap",{"replacement":3})
     m.update(methods("document/sourceformat.cpp","SourceFormat::OriginRuns",{"gapAt":2,"neighbour":3}))
     m.update(methods("editor/editor.h","Editor",{"describeBodyInput":1,"writeParagraph":2,"writeCell":3,
-        "reconcileWritten":1,"replaysOwner":3,"sameOwner":4,"saveWrittenBody":0,"sameInlineContent":2}))
+        "reconcileWritten":1,"replaysOwner":3,"sameOwner":4,"saveWrittenBody":0}))
+    m.update(methods("document/ownercomparison.h","Markdown::OwnerComparison",dict(sameRow=3,sameInlineContent=3)))
     return produce(m)
