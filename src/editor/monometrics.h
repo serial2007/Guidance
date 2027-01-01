@@ -17,7 +17,9 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextLayout>
+#include <QTextBoundaryFinder>
 #include <limits>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 
@@ -154,38 +156,36 @@ static_assert(isWideCodePoint(U'中') && isWideCodePoint(U'あ') && isWideCodePo
 struct TextRun {
   int start = 0;
   int length = 0;
-  bool wide = false;
+  int cells = 0;
+  bool ascii = false;
 };
 
+// A grid cell belongs to a grapheme, never to a UTF-16 unit. Keep
+// ordinary ASCII together for the fixed-pitch fast path.
+inline bool plainAscii(QStringView text) {
+  return std::all_of(text.begin(),text.end(),[](QChar c){return c.unicode()<128;});
+}
+inline int columns(QStringView cluster) {
+  if (cluster.isEmpty()) return 0;
+  const auto first=cluster.front();
+  const auto cp=first.isHighSurrogate() && cluster.size()>1 && cluster[1].isLowSurrogate()
+      ? QChar::surrogateToUcs4(first,cluster[1]) : char32_t(first.unicode());
+  if (QChar::combiningClass(cp) || QChar::category(cp)==QChar::Other_Format) return 0;
+  return isWideCodePoint(cp) || cluster.contains(QChar(0xfe0f)) ||
+         (cp>=0x1f1e6 && cp<=0x1f1ff) ? 2 : 1;
+}
 inline QList<TextRun> runs(const QString &text) {
+  if (text.isEmpty()) return {};
+  if (plainAscii(text)) return {{0,int(text.size()),int(text.size()),true}};
   QList<TextRun> result;
-  int i = 0;
-  while (i < text.size()) {
-    const int start = i;
-    bool wide = false;
-    const QChar ch = text.at(i);
-    if (ch.isHighSurrogate() && i + 1 < text.size() &&
-        text.at(i + 1).isLowSurrogate()) {
-      const uint cp =
-          ((uint(ch.unicode() - 0xD800) << 10) |
-           uint(text.at(i + 1).unicode() - 0xDC00)) +
-          0x10000;
-      wide = isWideCodePoint(cp);
-      i += 2;
-    } else {
-      wide = isWideCodePoint(ch.unicode());
-      ++i;
-    }
-    if (!result.isEmpty() && result.last().wide == wide &&
-        result.last().start + result.last().length == start) {
-      result.last().length += i - start;
-    } else {
-      TextRun run;
-      run.start = start;
-      run.length = i - start;
-      run.wide = wide;
-      result.append(run);
-    }
+  QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme,text);
+  bool ascii=false;
+  for (int start=0,end; (end=finder.toNextBoundary())>=0; start=end) {
+    const auto part=QStringView(text).sliced(start,end-start);
+    const bool simple=part.size()==1 && part.front().unicode()<128;
+    if (simple && ascii) { ++result.last().length; ++result.last().cells; }
+    else result.append({start,end-start,columns(part),simple});
+    ascii=simple;
   }
   return result;
 }
@@ -337,9 +337,11 @@ inline const QStringList &serifCandidateFamilies() {
   return families;
 }
 
+struct CellFit { qreal size, spacing; };
 struct StoredMetrics {
   quint64 version = 0;
   QCache<QPair<QString,double>, Metrics> cache{256};
+  QCache<QPair<QPair<QFont,qreal>,QString>, CellFit> advances{2048};
   QStringList installed;
   QHash<QString, bool> coverage;
 };
@@ -350,6 +352,7 @@ inline StoredMetrics &store() {
     memo.installed.clear();
     memo.coverage.clear();
     memo.cache.clear();
+    memo.advances.clear();
     memo.version = revision;
   }
   return memo;
@@ -496,6 +499,50 @@ inline bool fitRun(QTextCharFormat &format, const Metrics &metrics, bool wide) {
   return true;
 }
 
+// The fallback selected by Qt can have a different advance even when
+// the requested family is fixed pitch. Shape the complete cluster with
+// the same font as the layout, including any emphasis and emoji fallback.
+inline bool fitCells(QTextCharFormat &format,const Metrics &metrics,const TextRun &run,const QString &text) {
+  const bool wide=!run.ascii && run.cells==2;
+  const bool fitted=fitRun(format,metrics,wide);
+  if (!validMetric(metrics.cell) || run.ascii || !run.cells) return fitted;
+  auto font=makeFont(metrics.monoFamily,metrics.pointSize);
+  font.setWeight(QFont::Weight(format.fontWeight()));
+  font.setItalic(format.fontItalic());
+  if (wide && metrics.valid) font.setFamily(metrics.cjkFamily);
+  if (fitted) font.setPointSizeF(format.fontPointSize());
+  const auto target=metrics.cell*run.cells;
+  // Two different grids may choose the same fallback face and size.
+  const auto key=qMakePair(qMakePair(font,target),text.mid(run.start,run.length));
+  auto &cache=store().advances;
+  const auto measure=[&] { return QFontMetricsF(font).horizontalAdvance(key.second); };
+  CellFit fit;
+  if (const auto *cached=cache.object(key)) {
+    fit=*cached;
+  } else {
+    auto width=measure();
+    if (!validMetric(width)) return fitted;
+    if (width>target+0.02) {
+      font.setPointSizeF(qMax(1.,font.pointSizeF()*target/width));
+      width=measure();
+      if (!validMetric(width)) return fitted;
+    }
+    auto spacing=target-width;
+    // Qt may distribute spacing over several glyphs of one cluster.
+    if (run.length>1 && spacing!=0) {
+      font.setLetterSpacing(QFont::AbsoluteSpacing,spacing);
+      const auto delta=measure()-width;
+      if (qAbs(delta)>0.001) spacing*=spacing/delta;
+    }
+    fit={font.pointSizeF(),spacing};
+    if (run.length<=64) cache.insert(key,new CellFit(fit));
+  }
+  format.setFontPointSize(fit.size);
+  format.setFontLetterSpacing(fit.spacing);
+  format.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+  return true;
+}
+
 // Qt measures source paragraphs before their syntax formats are ready.
 // Provisional rows use a single face. Only rendered runs should ask the
 // platform for missing glyphs, after the wide-cell font has been chosen.
@@ -508,16 +555,15 @@ void formatRuns(const QString &text, const Metrics &metrics, GetFormat get, SetF
   for (const auto &run : runs(text)) {
     for (int start = run.start; start < run.start + run.length;) {
       auto format = get(start);
-      int end = start + 1;
-      while (end < run.start + run.length &&
-             ((text[end].isLowSurrogate() && text[end-1].isHighSurrogate()) || get(end) == format))
+      int end = run.ascii ? start+1 : run.start+run.length;
+      while (end < run.start + run.length && get(end) == format)
         ++end;
       if (fallback == Fallback::Resolve && !format.hasProperty(QTextFormat::FontStyleStrategy))
         format.setFontStyleStrategy(QFont::PreferDefault);
-      if (fitRun(format, metrics, run.wide) || fallback == Fallback::Resolve) {
+      if (fitCells(format, metrics, run, text) || fallback == Fallback::Resolve) {
         // Only live grid views resolve fallback here. Syntax-only buffers
         // feed their original foreground back into the body highlighter.
-        if (run.wide && fallback == Fallback::Resolve) centerInk(format,format);
+        if (fallback == Fallback::Resolve) centerInk(format,format);
         set(start, end - start, format);
       }
       start = end;

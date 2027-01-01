@@ -1373,8 +1373,7 @@ public:
         const bool syncHinting = !cf.hasProperty(QTextFormat::FontHintingPreference) &&
                                  doc->defaultFont().hintingPreference() != QFont::PreferDefaultHinting;
         const bool styled = MonoMetrics::styled(cf);
-        if (blockCode && !restoreGrid && !syncHinting && !hadMeta && !styled && std::none_of(text.cbegin(), text.cend(),
-              [](QChar ch) { return ch.unicode() >= 0x1100; }))
+        if (blockCode && !restoreGrid && !syncHinting && !hadMeta && !styled && MonoMetrics::plainAscii(text))
           continue;
         const QList<MonoMetrics::TextRun> runList =
             MonoMetrics::runs(text);
@@ -1395,7 +1394,7 @@ public:
           }
         }
         const double base = blockCode ? blockBase : inlineBase;
-        if (!restoreGrid && !syncHinting && !styled && !hadMeta && runList.size() == 1 && !runList.first().wide)
+        if (!restoreGrid && !syncHinting && !styled && !hadMeta && runList.size()==1 && runList.front().ascii)
           continue;
         const double display = base * zoom;
         const MonoMetrics::Metrics metrics =
@@ -1414,12 +1413,12 @@ public:
           QTextCharFormat nf = hadMeta ? monoBaseFormat(cf, base) : cf;
           if (syncHinting)
             nf.setFontHintingPreference(QFont::PreferDefaultHinting);
-          if (MonoMetrics::fitRun(nf, metrics, run.wide)) {
+          if (MonoMetrics::fitCells(nf, metrics, run, text)) {
             if (!hadMeta && !cf.hasProperty(QTextFormat::FontPointSize) &&
                 !cf.hasProperty(QTextFormat::FontPixelSize) && !cf.hasProperty(ZoomMeta::PointSize))
               nf.setProperty(FontMeta::AutoSize, true);
             nf.setFontFixedPitch(true);
-            if (run.wide)
+            if (!run.ascii && run.cells==2)
               nf.setProperty(MonoMeta::Cjk, true);
             nf.setProperty(MonoMeta::BasePointSize, base);
             if (zoomed)
@@ -1427,9 +1426,13 @@ public:
             else
               nf.clearProperty(ZoomMeta::PointSize);
           }
-          if (restoreGrid || nf != cf)
-            changes.append({frag.position() + run.start,
-                            frag.position() + run.start + run.length, nf});
+          if (restoreGrid || nf != cf) {
+            const int from=frag.position()+run.start;
+            if (!changes.isEmpty() && changes.last().to==from && changes.last().format==nf)
+              changes.last().to+=run.length;
+            else
+              changes.append({from,from+run.length,nf});
+          }
         }
       }
     }

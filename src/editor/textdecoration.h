@@ -152,7 +152,7 @@ inline bool prepare(const QTextBlock &block) {
         if (em>0) display.setProperty(Em,qreal(em));
       }
     }
-    if (f.boolProperty(MonoMeta::Cjk) && !f.hasProperty(Ruby::Reading))
+    if (f.hasProperty(MonoMeta::BasePointSize) && !f.hasProperty(Ruby::Reading))
       MonoMetrics::centerInk(display, f);
     if (display.isEmpty()) continue;
     MonoMetrics::outsidePreedit(part.position()-block.position(), part.length(),

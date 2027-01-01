@@ -1108,11 +1108,7 @@ bool InlineContext::tableContinuation(QStringView line) const {
 namespace {
 int width(const QString &text) {
   int cells = 0;
-  for (const auto cp : text.toUcs4()) {
-    if (QChar::combiningClass(cp) || QChar::category(cp) == QChar::Other_Format)
-      continue;
-    cells += MonoMetrics::isWideCodePoint(cp) ? 2 : 1;
-  }
+  for (const auto &run:MonoMetrics::runs(text)) cells+=run.cells;
   return cells;
 }
 
