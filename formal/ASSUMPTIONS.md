@@ -1,5 +1,7 @@
 # 写入证明的假设与核验
 
+固定目标为**重开后整篇文档的显示与写回前一致**。基准是编辑已生效、写回尚未开始的完整正文。范围选择、局部拼接和发布均在应用证明内。详见[等式比较的两个时点](../docs/codec-coverage.md#等式比较的两个时点)。
+
 报告入口是 [IntentTrace.from_open](IntentTrace.v)，经 [OwnerView.from_open](OwnerView.v) 将规范域的解码器代入 [TransferClosure.from_open](TransferClosure.v)。后者在同一条版本轨迹上检查打开、修改、复制、粘贴、显示变化和历史转移。核对成功时，给出每一步前后的已提交原文与带类型观察的对应关系。发现分歧时，定位到首个不符的版本。**操作域由 [Step](SessionHistory.v) 定义**。还没有从所有 C++ 入口推出每个原生调用都在这个域内。
 
 ## 写入侧的六项约束
