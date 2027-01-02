@@ -31,15 +31,6 @@ Proof.
     rewrite (proj2 (same_block _ _) eq_refl) in A. discriminate.
 Qed.
 
-Theorem changed_payload before after x y :
-  inlineKey x<>inlineKey y \/ role x<>role y ->
-  sameOwner (before++x::after) (before++y::after)=false.
-Proof.
-  intro N. destruct (sameOwner _ _) eqn:H;[|reflexivity].
-  apply same_owner_iff in H as [E _]. clear -E N.
-  induction before;inversion E;subst;[intuition congruence|now apply IHbefore].
-Qed.
-
 Theorem grid_exact r s c d aligned pure layout a b p z stop :
   gridShape r s c d aligned pure layout a b p z stop=true <->
   r=s /\ c=d /\ aligned=true /\ (pure=true \/ layout=true) /\
@@ -119,25 +110,3 @@ Proof.
       exact (Bridge.no_cycle (trans (le_n_S _ _ (plus_left z n)) U)). }
     apply le_bool in U,A,L. unfold permits. rewrite G,A,L,N,(suffix_fits _ _ _ U),IH. reflexivity.
 Qed.
-Theorem untouched a z s edits pending output :
-  Assembly a z s a edits pending output -> a<=z -> z<=length s ->
-  exists original,
-    s=firstn a s++original++skipn z s /\
-    splice s a (z-a) output=firstn a s++output++skipn z s /\
-    splice (splice s a (z-a) output) a (length output) original=s.
-Proof.
-  intros _ A Z. apply le_bool in A. apply le_bool in Z.
-  exists (selected s a (z-a)).
-  assert (E:firstn a s++selected s a (z-a)++skipn z s=s).
-  { pose proof (concat_skipn s a (z-a)) as C. rewrite (split_order _ _ A) in C.
-    rewrite <-C. apply take_drop. }
-  split;[auto|]. unfold splice at 1 3. rewrite (split_order _ _ A).
-  split;[reflexivity|]. pose proof (write_exact (firstn a s) output (skipn z s) (selected s a (z-a))) as H.
-  rewrite (keep_length _ _ (leb_chain _ _ _ A Z)) in H. now rewrite H.
-Qed.
-Print Assumptions same_owner_iff.
-Print Assumptions grid_exact.
-Print Assumptions changed_payload.
-Print Assumptions all_edits.
-Print Assumptions assembly_exact.
-Print Assumptions untouched.

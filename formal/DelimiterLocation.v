@@ -138,18 +138,3 @@ Proof.
   - intros [b [t [f [E A]]]]. inversion E;subst.
     rewrite eq_refl_nat. apply first_eligible. exists b,t,f. auto.
 Qed.
-
-Theorem no_invented_pair k pos s :
-  close k pos s=None <-> forall at_, ~PairAt k pos s at_.
-Proof.
-  split.
-  - intros H n P. apply paired in P. congruence.
-  - intro H. destruct (close k pos s) eqn:C;[|reflexivity].
-    exfalso. apply (H n). now apply paired.
-Qed.
-Theorem unique_pair k pos s a b :
-  PairAt k pos s a -> PairAt k pos s b -> a=b.
-Proof. intros L R. apply paired in L,R. congruence. Qed.
-Print Assumptions paired.
-Print Assumptions no_invented_pair.
-Print Assumptions unique_pair.

@@ -1260,7 +1260,7 @@ int run(int argc, char **argv) {
       // Deliberately no event processing, painting or viewport grab here.
       if (paste) {
         QScopedValueRollback<decltype(rawView->clipboardMarkdown)> restore(rawView->clipboardMarkdown,
-            [](const QMimeData *) { return QStringLiteral("**pasted**"); });
+            [](const MarkdownSourceEdit::PasteTarget &,const QMimeData *) { return QStringLiteral("**pasted**"); });
         rawView->pasteSelection(true);
       } else {
         rawView->cutSource();

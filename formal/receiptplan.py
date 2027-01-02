@@ -160,9 +160,12 @@ def resolution(m):
     advance,invalidNext=body["inner"]
     expect(advance,("operator=","last",("last.next",)))
     skip=lower(early(invalidNext,none),{("last.isValid",):"(validRow nxt)",
-        (">",("last.position",),"newEnd"):"(Nat.ltb q (blockStart nxt))",("bodyLine","last"):"(isBody nxt)"})
+        (">",("last.position",),"newEnd"):"(Nat.ltb q (blockStart nxt))",("bodyLine","last"):"(isBody nxt)",
+        ("last.textList",):"(listed nxt)",("verbatim","last"):"(orb (literalRow nxt) (inCode nxt))",
+        cell("last"):"(hasFrame view (blockStart nxt))"})
     blankEnd=lower(early(blank,none),{("==",("first.length",),"1"):"(emptyBlock b)",
         ("==",("last.length",),"1"):"(emptyBlock last)",
+        ("first.textList",):"(listed b)", ("last.textList",):"(listed last)",
         ("operator!=","first","last"):"(negb (Nat.eqb (blockStart b) (blockStart last)))",
         arrow("line","fence"):"(fenced itemRow)"})
     variables(f[8],("left",("first.position",)),("right",("-",("+",("last.position",),("last.length",)),"1")))
@@ -212,17 +215,17 @@ Definition resolveGrid view g :=
  end.
 Definition hasFrame view p := match tableAt view p with None=>false|Some _=>true end.
 Definition emptyBlock b:=Nat.eqb (blockStart b) (blockEnd b).
-Definition nextInvalid q nxt := {skip}.
-Fixpoint scanSplit q current (following:list BlockView) :=
+Definition nextInvalid view q nxt := {skip}.
+Fixpoint scanSplit view q current (following:list BlockView) :=
  if {more} then
    match following with
    | []=>None
-   | nxt::rest=>if nextInvalid q nxt then None else scanSplit q nxt rest
+   | nxt::rest=>if nextInvalid view q nxt then None else scanSplit view q nxt rest
    end
  else Some current.
 Definition rowBounds view itemRow b q :=
  if inCode b then Some (codeLimits b) else
- match scanSplit q b (successors view (blockStart b)) with
+ match scanSplit view q b (successors view (blockStart b)) with
  | None=>None
  | Some last=>if {blankEnd} then None else Some (blockStart b,blockEnd last)
  end.
@@ -335,7 +338,7 @@ def receipt_plan(m):
     return """From Corelib Require Import Lists.ListDef.
 Require Import EditRender Native Origins BlockWriteProgram.
 Record SourceLine := sourceLine {
- bodyStart:nat; bodyEnd:nat; rawLine:nat*nat; fenced:bool; enclosure:nat*nat }.
+ bodyStart:nat; bodyEnd:nat; rawLine:nat*nat; fenced:bool; enclosure:nat*nat; finalRow:bool }.
 Record TableView := gridView {
  gridFirst:nat; gridLast:nat; gridRows:nat; gridColumns:nat; rooted:bool }.
 Record StoredGrid := storedGrid { firstRow:nat; rows:nat; columns:nat }.

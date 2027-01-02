@@ -52,7 +52,7 @@ Qed.
 Definition resultOf req i :=
  match req with
  | Fixed a z w obs=>first i=a /\ past i=z /\ value i=w /\ current i=obs
- | Visible _ _ f obs=>value i=f (first i) (past i) /\ current i=obs
+ | Visible _ _ f obs _=>value i=f (first i) (past i) /\ current i=obs
  end.
 Inductive Linked:list Pending->list Input->Prop:=
  | done:Linked [] []
@@ -60,7 +60,7 @@ Inductive Linked:list Pending->list Input->Prop:=
 Lemma attached s rs : forall top floor,
  Linked rs (bindLeft s floor (snd (upper rs top))).
 Proof.
- induction rs as [|[a z w obs|l r f obs] t IH];intros top floor;[constructor| |];
+ induction rs as [|[a z w obs|l r f obs pinned] t IH];intros top floor;[constructor| |];
  cbn [upper];specialize (IH top);destruct (upper _ _) as [cap ys];cbn [bindLeft snd];
  constructor;[repeat split|apply IH|repeat split|apply IH].
 Qed.

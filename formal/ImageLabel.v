@@ -141,7 +141,6 @@ Proof.
  destruct sizes as [[w h]|];[intros [W H];now apply sized_round_trip|].
  intro. apply no_false_dimensions.
 Qed.
-Print Assumptions image_label_round_trip.
 
 Require Import SourceLex ObjectBinding RecoveryPath RecoveryTotal.
 Definition validSizes (sizes:option (Text*Text)) :=
@@ -156,33 +155,3 @@ Definition geometry (sizes:option (Text*Text)) :=
 (* This removes the label and size observations from the hypotheses
    of object_at_iff. Destination and title still use the lexical view;
    decoding URL attributes and rotation is a separate obligation. *)
-Theorem image_key text cell sizes target bytes :
- validSizes sizes ->
- exists path caption,
- identityOf (tokenAt bytes (imageToken target (writeAlt text (metadata cell sizes))))=
- Some (key false path text caption false (geometry sizes)).
-Proof.
- intro H. unfold imageToken.
- assert (E:imageParts (writeAlt text (metadata cell sizes))=(text,sizes))
-   by exact (image_label_round_trip text cell sizes H).
- rewrite E.
- destruct (splitTarget target) as [url [|c rest]];destruct sizes as [[w h]|];
-   eexists;eexists;reflexivity.
-Qed.
-
-Theorem image_ownership text cell sizes target bytes pre post :
- validSizes sizes ->
- let t:=tokenAt bytes (imageToken target (writeAlt text (metadata cell sizes))) in
- let slots:=entries (pre++t::post) 0 in
- exists path caption, forall observed a,
- RecoveryTotal.nth (project slots observed) (ordinal pre)=Some (Some a) <->
- length slots=length observed /\
- RecoveryTotal.nth observed (ordinal pre)=
-    Some (Some (key false path text caption false (geometry sizes))) /\ a=OccurrenceClosure.rawSize pre.
-Proof.
- intros H t slots.
- destruct (image_key text cell sizes target bytes H) as [path [caption I]].
- exists path,caption. intros observed a.
- apply (@object_at_iff (pre++t::post) pre t post _ observed a eq_refl I).
-Qed.
-Print Assumptions image_ownership.

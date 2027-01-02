@@ -86,76 +86,9 @@ Proof.
    destruct H as [L K]. cbn [annotate hidden]. rewrite (proj1 (le_bool _ _) L).
    cbn [emitted]. now rewrite (IH _ _ _ K T).
 Qed.
-Print Assumptions visible_sites.
-Print Assumptions hidden_sites.
 
 Require OwnerPath PageProvenance PageSearch PageRegroup KeptRuns QtOwnership.
 Definition stream (xs:list GapBinding.retained):=
  map (fun u=>OwnerPath.kept (destination (fst u)) (original (fst u)) (width (fst u))) xs.
-Lemma first_unit a b k tail : 0<k ->
- PageSplice.owns (OwnerPath.kept b a k::tail) b a.
-Proof.
- intro L. left. exists 0. cbn [OwnerPath.live OwnerPath.original OwnerPath.width].
- now rewrite <-!plus_n_O.
-Qed.
-Lemma final_unit a b k tail : 0<k ->
- exists i x,PageSplice.owns (OwnerPath.kept b a k::tail) i x /\ S i=b+k /\ S x=a+k.
-Proof.
- destruct k as [|k];[intro E;inversion E|]. intro L.
- exists (b+k),(a+k). split;[left;exists k;cbn;auto|]. now rewrite <-!plus_n_Sm.
-Qed.
-Lemma page_order n m xs: forall a b,
- PageSearch.ranges b m (stream xs) ->PageProvenance.monotone (stream xs) ->
- (forall i o,PageSplice.owns (stream xs) i o->a<=o /\ o<n) ->a<=n ->
- KeptRuns.corresponds n m a b (map fst xs).
-Proof.
- induction xs as [|[[x y k] note] t IH];intros a b V O H A;[exact (conj A V)|].
- destruct V as [B [W T]].
- pose proof (first_unit x y k (stream t) W) as F.
- destruct (final_unit x y k (stream t) W) as [i [z [J [Y X]]]].
- assert (K:x+k<=n) by (rewrite <-X;exact (proj2 (H _ _ J))).
- assert (U:y+k<=m).
- { exact (PageSearch.endpoint T). }
- split;[exact (proj1 (H _ _ F))|]. split;[exact B|]. split;[exact K|].
- split;[exact U|]. apply IH;[exact T| | |exact K].
- - intros j u l v M N. exact (O j u l v (or_intror M) (or_intror N)).
- - intros j u M. split;[|exact (proj2 (H j u (or_intror M)))].
-   rewrite <-X. pose proof (PageProvenance.after_boundary _ _ _ _ _ T M) as L.
-   change (y+k<=j) in L. rewrite <-Y in L.
-   destruct (Nat.leb u z) eqn:C;[|now apply PageSplice.opposite].
-   apply le_bool in C. apply (proj2 (O j u i z (or_intror M) J)) in C.
-   exfalso. exact (PageSplice.separate L C).
-Qed.
 
-Lemma construct len n m xs:forall x y,
- KeptRuns.corresponds n m x y (map fst xs) ->
- exists result,sites len n m x y xs=Some result.
-Proof.
- induction xs as [|[[a b k] note] t IH];intros x y K;[eexists;reflexivity|].
- destruct K as [A [B [L [R T]]]]. destruct (IH _ _ T) as [rest E].
- cbn [sites original destination width] in *.
- rewrite (@KeptRuns.in_grant _ _ _ _ A L),(@KeptRuns.in_grant _ _ _ _ B R),E.
- eexists. reflexivity.
-Qed.
 Definition edited n m xs:=PageSplice.Edits n (PageProvenance.origin n) m (stream xs).
-Theorem from_pages len n m xs :edited n m xs ->
- exists result,sites len n m 0 0 xs=Some result.
-Proof.
- intro E. destruct (PageProvenance.every_edit _ _ _ E) as [O [T M]].
- exact (construct len n m xs 0 0 (page_order n m xs 0 0 T O (fun i o U=>conj (le_0_n o) (M _ _ U)) (le_0_n n))).
-Qed.
-Theorem complete_issuance source v xs :
- edited (length (ReceiptProgram.baseline v)) (ReceiptProgram.covered v) xs ->
- NoteOrder.History source (hidden xs) ->
- exists result,
-   sites (length source) (length (ReceiptProgram.baseline v)) (ReceiptProgram.covered v) 0 0 xs=Some result /\
-   emitted result=hidden xs /\
-   (forall d,member (Region d) result <->
-       isGap v (observed xs) 0 0 (oldFirst d) (oldLimit d) (newFirst d) (newLimit d) /\ necessary d).
-Proof.
- intros E H. destruct (from_pages (length source) _ _ _ E) as [r R].
- exists r. split;[exact R|]. split.
- - exact (hidden_sites _ _ _ _ _ _ _ (annotation_order _ _ _ (NoteOrder.every_note _ _ H)) R).
- - exact (visible_sites _ v xs 0 0 r (le_0_n _) (le_0_n _) R).
-Qed.
-Print Assumptions complete_issuance.

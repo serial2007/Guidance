@@ -53,6 +53,20 @@ inline void align(QTextDocument *doc, const QPaintDevice *device = nullptr) {
         baseFont.setPointSizeF(blockFormat.fontPointSize());
       blockAscent = 0.0;
       blockDescent = 0.0;
+      const auto defaults = ScriptFonts::defaults(baseFont);
+      auto include = [&](const QTextCharFormat &style, QFont font) {
+        // An inline object's padding is paragraph-wide input to wrapping.
+        // Use the same queue before and after a different script appears.
+        auto families = defaults.measurement(style);
+        if (families.isEmpty()) families = font.families();
+        if (families.isEmpty()) families.append(QFontInfo(font).family());
+        for (const auto &family : families) {
+          font.setFamilies({family});
+          const QFontMetricsF metrics(font, device);
+          blockAscent = qMax(blockAscent, metrics.ascent());
+          blockDescent = qMax(blockDescent, metrics.descent());
+        }
+      };
       bool hasText = false;
       for (auto textIt = b.begin(); !textIt.atEnd(); ++textIt) {
         const auto cf = textIt.fragment().charFormat();
@@ -67,19 +81,9 @@ inline void align(QTextDocument *doc, const QPaintDevice *device = nullptr) {
         }
         if (cf.fontPointSize() > 0.01)
           font.setPointSizeF(cf.fontPointSize());
-        const QFontMetricsF metrics(font,device);
-        blockAscent = qMax(blockAscent, metrics.ascent());
-        blockDescent = qMax(blockDescent, metrics.descent());
+        include(cf, font);
       }
-      if (!hasText) {
-        // Use the same font a Latin character typed beside the formula
-        // would get. No dummy character belongs in the document.
-        if (FontMeta::hasQueue(blockFormat) || FontMeta::usesFallback(blockFormat))
-          baseFont.setFamilies(ScriptFonts::defaults(baseFont).forFormat(blockFormat).families(true));
-        const QFontMetricsF metrics(baseFont, device);
-        blockAscent = metrics.ascent();
-        blockDescent = metrics.descent();
-      }
+      if (!hasText) include(blockFormat, baseFont);
     };
     struct InlineFormula {
       int from = 0;

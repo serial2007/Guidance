@@ -132,13 +132,22 @@ Definition policy:=walk {' '.join(predicate)}.
 Definition callerMode:={mode}.
 Definition initialState:={initial}.
 """)
-        out.write("Theorem binding:\n "+" /\\\n ".join(
-            f"sourceTarget {r['pc']}%uint63=Some {fns[r['target']]['entry']}%uint63" for r in path))
-        for slot in slots:
-            out.write(f" /\\\n getArg (argumentsAt {transfer['pc']}%uint63) {slot}%nat="
-                      f"Some (arg 1%uint63 1%uint63 {transfer['args'][slot]['int']}%uint63 0%uint63)")
-        out.write(""".\nProof. vm_compute;repeat split. Qed.
-Definition projection A:=all_paths A policy callerMode.
+        conditions="true"
+        for edge in reversed(path):
+            conditions=(f"(match sourceTarget {edge['pc']}%uint63 with Some n=>"
+                        f"andb (I.eqb n {fns[edge['target']]['entry']}%uint63) {conditions} | None=>false end)")
+        a,b=slots
+        out.write(f"""Definition actualInputs :=
+ if {conditions} then
+ match getArg (argumentsAt {transfer['pc']}%uint63) {a}%nat,
+       getArg (argumentsAt {transfer['pc']}%uint63) {b}%nat with
+ | Some m,Some s=>if andb (I.eqb (kind m) 1%uint63) (I.eqb (kind s) 1%uint63)
+      then Some (I.eqb (lo m) 1%uint63,I.eqb (lo s) 1%uint63) else None
+ | _,_=>None end else None.
+Theorem binding:actualInputs=Some (callerMode,initialState).
+Proof. vm_compute;reflexivity. Qed.
+""")
+        out.write("""Definition projection A:=all_paths A policy callerMode.
 Definition calls A xs:=projection A xs initialState.
 Theorem neutral A up n xs out:
  Executes A policy callerMode (scan A up (enclose n xs)::[]) out <->

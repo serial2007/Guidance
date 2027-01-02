@@ -6,7 +6,7 @@ let inductive_name m name =
   Names.ModPath.to_string (Names.MutInd.modpath m) ^ "." ^ Names.Id.to_string name
 
 let packet m i = (Environ.lookup_mind m (Global.env ())).Declarations.mind_packets.(i)
-let refs c =
+let refs ?(body=false) c =
   let result = ref S.empty in
   let rec walk t =
     (match Constr.kind t with
@@ -22,7 +22,15 @@ let refs c =
          let m,i=Names.Projection.inductive pr in
          result := S.add (inductive_name m (packet m i).Declarations.mind_typename) !result
      | _ -> ());
-    Constr.iter walk t
+    match Constr.kind t with
+    | Constr.LetIn (_,v,_,rest) when body ->
+         (* A dead pose/let is not a proof dependency. Avoid substituting
+            potentially enormous reflected constants just to find uses. *)
+         if not (Vars.noccurn 1 rest) then walk v;
+         walk rest
+    | Constr.Lambda (_,_,rest) when body -> walk rest
+    | Constr.Cast (v,_,_) when body -> walk v
+    | _ -> Constr.iter walk t
   in walk c; String.concat "," (S.elements !result)
 
 let clean s = String.map (function '\t' | '\n' | '\r' -> ' ' | c -> c) s
@@ -223,7 +231,7 @@ let collect ~opaque_access =
                else Option.iter contract (abbreviation ty term));
 
               if prop then applications calls_out forms name env term;
-              "body",refs term in
+              "body",refs ~body:true term in
         Printf.fprintf out "%s\t%b\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" name prop status
           (refs ty) body (if prop then show env ty else "")
           (String.concat "\031" ps) conclusion (String.concat "\031" params)

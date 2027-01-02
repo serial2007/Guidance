@@ -7,6 +7,8 @@
 #include "editor/formatting.h"
 #include "editor/textunits.h"
 #include <atomic>
+#include <cmath>
+#include <limits>
 
 namespace Ruby {
 static QString styleOf(const QString &attributes) {
@@ -735,25 +737,60 @@ bool space(const QTextBlock &block) {
   return true;
 }
 
-struct PairMetrics {
-  int height, baseline, rise;
-  constexpr PairMetrics(FontGrid::Box body, FontGrid::Box reading)
-      : height(body.height), baseline(body.ascent), rise(0) {
-    if (reading.height > 0) {
-      height += reading.height + 1;
-      baseline += reading.height + 1;
-      rise = baseline - reading.ascent;
+// Shape the same visual fragments for row allocation, hit testing and
+// painting. Provisional IME units are outside the annotated base.
+template <class Visit> static void readingLines(const QTextBlock &b, Visit visit) {
+  const auto *doc = b.document();
+  const auto *layout = b.layout();
+  const auto preedit = MonoMetrics::Preedit::of(layout);
+  auto *device = doc->documentLayout()->paintDevice();
+  for (const auto &run : runs(b)) {
+    const auto &f = run.format;
+    const int start = run.start, end = start + run.length;
+    const auto reading = f.stringProperty(Reading);
+    const auto face = readingFace(f, doc);
+    for (int at = start; at < end;) {
+      const int offset = preedit.visible(at, true) - at;
+      const auto line = layout->lineForTextPosition(at + offset);
+      if (!line.isValid()) break;
+      const int stop = preedit.at > at ? qMin(end, preedit.at) : end;
+      const int last = qMin(stop, line.textStart() + line.textLength() - offset);
+      if (last <= at) break;
+      auto boundary = [&](int pos) {
+        int i = qRound(double(pos - start) * reading.size() / (end - start));
+        if (i < reading.size() && reading.at(i).isLowSurrogate()) ++i;
+        return i;
+      };
+      const auto part = reading.mid(boundary(at), boundary(last) - boundary(at));
+      ReadingLine rt(face, part, device, boundary(at));
+      if (rt.line.isValid()) visit(run, rt.line, line, at + offset, last - at, part);
+      at = last;
     }
   }
-};
-static_assert([] {
-  constexpr PairMetrics plain({24, 19}, {}), tall({36, 30}, {9, 7}), small({18, 14}, {20, 16});
-  return plain.height == 24 && plain.rise == 0 && tall.rise == 33 && small.rise == 19 &&
-         qMax(tall.height, small.height) == 46;
-}(), "Ruby must rise from its own base and reserve only the tallest complete pair");
+}
 
-// A reading sits above its own base. Only the maximum combined height
-// contributes to the row, even when two adjacent pairs use different sizes.
+static constexpr int bounded(quint64 pixels) {
+  return int(qMin(pixels, quint64((std::numeric_limits<int>::max)())));
+}
+struct Envelope {
+  int above = 0, below = 0;
+  bool object = false, centered = false;
+  qreal objectBaseline = 0;
+  FontGrid::Box fonts;
+  // A composition or a style boundary can split one reading into
+  // multiple pieces on this row. Allocate their shared offset once.
+  struct GroupBox {
+    int base = 0, ascent = 0, descent = 0;
+  };
+  QHash<quint64, GroupBox> groups;
+  void include(int ascent, int descent) {
+    above = qMax(above, ascent);
+    below = qMax(below, descent);
+  }
+};
+
+// Reserve both sides of the shared baseline. The tallest annotation
+// and the deepest object can belong to different runs on this line.
 void arrange(QTextDocument *doc, QTextBlock first, QTextBlock stop) {
   const auto base = doc->defaultFont();
   const auto defaults = ScriptFonts::defaults(base);
@@ -762,56 +799,119 @@ void arrange(QTextDocument *doc, QTextBlock first, QTextBlock stop) {
   QList<QPair<int, QTextBlockFormat>> changes;
   for (auto b = first; b.isValid() && b != stop; b = b.next()) {
     auto f = b.blockFormat();
-    if (!f.hasProperty(Rows) || !LayoutMeta::bodyStep(b))
+    // Objects intentionally bypass the paragraph-wide text grid.
+    // They still need a stable text grid on every other visual line.
+    const bool annotated = f.hasProperty(Rows);
+    if (!annotated && (LayoutMeta::bodyStep(b) || Markdown::verbatim(b) ||
+                       !b.text().contains(QChar::ObjectReplacementCharacter) ||
+                       (b.length() == 2 && (!FormulaMeta::isFormula(b.begin().fragment().charFormat()) ||
+                                            Markdown::standaloneFormula(b)))))
       continue;
+    const auto percent = Markdown::lineHeightOrDefault(
+        LayoutMeta::bodyStep(b)                                      ? f.doubleProperty(LayoutMeta::BodyLeading)
+        : f.lineHeightType() == QTextBlockFormat::ProportionalHeight ? f.lineHeight()
+                                                                     : Markdown::DefaultLineHeight);
     dl->blockBoundingRect(b);
     const auto *layout = b.layout();
     const int count = layout->lineCount();
-    if (!count)
-      continue;
+    if (!count) continue;
+    const auto pending = MonoMetrics::Preedit::of(layout);
     QList<Row> grid(count);
+    QList<Envelope> limits(count);
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       const auto frag = it.fragment();
-      const int from = frag.position() - b.position(), to = from + frag.length();
-      const auto initial = layout->lineForTextPosition(from);
-      if (!initial.isValid())
-        continue;
       const auto cf = frag.charFormat();
-      auto families = defaults.measurement(cf);
-      const auto body = metrics.measure(cf.font().resolve(base), families);
-      FontGrid::Box rt;
-      if (cf.hasProperty(Reading)) {
-        const auto face = readingFace(effective(doc, cf), doc);
-        rt = metrics.measure(face.font, face.inherited ? families : face.font.families());
+      const auto font = cf.isImageFormat() ? FontGrid::Box{}
+                                           : metrics.measure(cf.font().resolve(base), defaults.measurement(cf));
+      MonoMetrics::outsidePreedit(
+          frag.position() - b.position(), frag.length(), pending.at, pending.count, [&](int from, int length) {
+            const auto initial = layout->lineForTextPosition(from);
+            if (!initial.isValid()) return;
+            for (int i = initial.lineNumber(); i < count && layout->lineAt(i).textStart() < from + length;
+                 ++i) {
+              auto &bounds = limits[i];
+              if (cf.isImageFormat()) {
+                bounds.object = true;
+                bounds.objectBaseline = qMax(bounds.objectBaseline,
+                                             FormulaMeta::baselineFromTop(cf.toImageFormat(), 0));
+                const auto align = cf.verticalAlignment();
+                bounds.centered |= align == QTextCharFormat::AlignTop || align == QTextCharFormat::AlignBottom;
+              } else {
+                bounds.fonts.observe(font.minBias, font.maxBias);
+                bounds.fonts.height = qMax(bounds.fonts.height, font.height);
+                bounds.include(font.ascent,
+                               int(TypographyKernel::lower(font.height, font.ascent, font.descent)));
+                if (cf.hasProperty(Reading)) {
+                  auto &baseAscent = bounds.groups[cf.property(Group).toULongLong()].base;
+                  baseAscent = qMax(baseAscent, font.ascent);
+                }
+              }
+            }
+          });
+    }
+    if (annotated)
+      readingLines(
+          b, [&](const Run &run, const QTextLine &rt, const QTextLine &line, int, int, const QString &part) {
+            if (part.isEmpty()) return;
+            auto &group = limits[line.lineNumber()].groups[run.format.property(Group).toULongLong()];
+            group.ascent = qMax(group.ascent, qCeil(rt.ascent()));
+            group.descent = qMax(group.descent, qCeil(rt.descent()));
+          });
+    int y = 0;
+    for (int i = 0; i < count; ++i) {
+      auto &row = grid[i];
+      auto &bounds = limits[i];
+      for (auto item = bounds.groups.cbegin(); item != bounds.groups.cend(); ++item) {
+        const auto &group = item.value();
+        const int height = bounded(quint64(group.ascent) + group.descent);
+        if (!height) continue;
+        const int above = bounded(TypographyKernel::upper(group.base, height));
+        bounds.include(above, 0);
+        row.readingOffsets.insert(item.key(), above - group.ascent);
       }
-      const PairMetrics pair(body, rt);
-      for (int i = initial.lineNumber(); i < count && layout->lineAt(i).textStart() < to; ++i) {
-        auto &row = grid[i];
-        row.height = qMax(row.height, pair.height);
-        row.baseline = qMax(row.baseline, pair.baseline);
-        if (rt.height) {
-          auto &rise = row.readingOffsets[cf.property(Group).toULongLong()];
-          rise = qMax(rise, pair.rise);
+      if (bounds.object || (!bounds.above && !bounds.below)) {
+        const auto line = layout->lineAt(i);
+        // An all-object row has no text ascent in Qt. Measure the
+        // paragraph's text queue before its first character appears.
+        const bool emptyText = !bounds.fonts.height && bounds.objectBaseline > 0;
+        if (emptyText) {
+          const auto style = b.charFormat();
+          bounds.fonts = metrics.measure(style.font().resolve(base), defaults.measurement(style));
+          bounds.include(bounds.fonts.ascent, int(TypographyKernel::lower(
+              bounds.fonts.height, bounds.fonts.ascent, bounds.fonts.descent)));
+        } else
+          bounds.include(qCeil(line.ascent()), qCeil(line.descent()));
+        // Qt splits a tall top/bottom-aligned object's height at
+        // (height + textAscent - textDescent) / 2. Reserve both
+        // extrema of the configured queue before a new script appears.
+        if (bounds.centered && bounds.fonts.minBias <= bounds.fonts.maxBias) {
+          const qreal h = qMax(bounds.fonts.height, qCeil(line.ascent() + line.descent()));
+          bounds.include(qCeil((h + bounds.fonts.maxBias) / 2), qCeil((h - bounds.fonts.minBias) / 2));
+        }
+        if (emptyText) {
+          // The actual object is drawn at line.y(). Translate the text
+          // envelope back to the native baseline without changing its span.
+          const auto total = bounded(TypographyKernel::extent(bounds.above, bounds.below, 1));
+          const qreal shift = line.ascent() - bounds.objectBaseline;
+          bounds.above = qMax(qCeil(line.ascent()), qRound(qBound(0., bounds.above + shift, qreal(total))));
+          bounds.below = qMax(qCeil(line.descent()), total - bounds.above);
         }
       }
-    }
-    int y = 0;
-    for (auto &row : grid) {
-      const int h = qMax(1, row.height);
-      row.height = Markdown::lineAdvance(h, f.doubleProperty(LayoutMeta::BodyLeading));
+      const int natural = bounded(TypographyKernel::extent(bounds.above, bounds.below, 1));
+      row.height = bounded(
+          TypographyKernel::extent(bounds.above, bounds.below, Markdown::lineAdvance(natural, percent)));
       row.top = y;
-      row.baseline = y + (row.readingOffsets.isEmpty() ? qRound(qMin(h, row.height) * .8) : row.baseline);
-      y += row.height;
+      row.baseline = bounded(quint64(y) + bounds.above);
+      y = bounded(quint64(y) + row.height);
     }
+    f.setProperty(LayoutMeta::BodyLeading, percent);
     // Qt reserves a single fixed advance per paragraph. Preserve the exact
     // total extent, then place each line at its own baseline in that space.
-    f.setLineHeight(qCeil(y * 64. / count) / 64., QTextBlockFormat::FixedHeight);
+    f.setLineHeight(std::ceil(qreal(y) * 64. / count) / 64., QTextBlockFormat::FixedHeight);
     f.setProperty(Rows, QVariant::fromValue(grid));
-    if (f != b.blockFormat())
-      changes.append({b.position(), f});
+    if (f != b.blockFormat()) changes.append({b.position(), f});
   }
-  if (changes.isEmpty())
-    return;
+  if (changes.isEmpty()) return;
   QTextCursor edit(doc);
   edit.beginEditBlock();
   for (const auto &change : changes) {
@@ -830,45 +930,23 @@ struct Piece {
 };
 
 // Painting and mouse hit testing use exactly the same per-line glyph advances.
-template<class Visit>
-static void visitReadings(const QTextBlock &b, const QPointF &origin, Visit visit) {
+template <class Visit> static void visitReadings(const QTextBlock &b, const QPointF &origin, Visit visit) {
   const auto *doc = b.document();
-  const auto *layout = b.layout();
   const auto grid = rows(b.blockFormat());
   auto *device = doc->documentLayout()->paintDevice();
-  for (const auto &run : runs(b)) {
+  readingLines(b, [&](const Run &run, const QTextLine &rt, const QTextLine &line, int at, int length,
+                      const QString &part) {
     const auto &f = run.format;
-    const int start = run.start, end = start + run.length;
-    const auto reading = f.stringProperty(Reading);
-    const auto face = readingFace(f, doc);
-    const int preedit = layout->preeditAreaPosition();
-    const int offset = preedit >= 0 && preedit <= start ? layout->preeditAreaText().size() : 0;
-    for (int at = start; at < end;) {
-      const auto line = layout->lineForTextPosition(at + offset);
-      if (!line.isValid())
-        break;
-      const int last = qMin(end, line.textStart() + line.textLength() - offset);
-      if (last <= at)
-        break;
-      auto boundary = [&](int pos) {
-        int i = qRound(double(pos - start) * reading.size() / (end - start));
-        if (i < reading.size() && reading.at(i).isLowSurrogate())
-          ++i;
-        return i;
-      };
-      const auto part = reading.mid(boundary(at), boundary(last) - boundary(at));
-      const auto a = line.cursorToX(at + offset), z = line.cursorToX(last + offset);
-      ReadingLine rt(face, part, device, boundary(at));
-      const auto width = rt.line.horizontalAdvance();
-      const int row = line.lineNumber();
-      const auto rise = row < grid.size() ? grid[row].readingOffsets.value(f.property(Group).toULongLong()) :
-          QFontMetricsF(f.font().resolve(doc->defaultFont()), device).ascent() + 1 + rt.line.descent();
-      const auto baseline = origin + QPointF((a + z - width) / 2, line.y() + line.ascent() - rise);
-      const QRectF bounds(baseline - QPointF(0, rt.line.ascent()), QSizeF(width, rt.line.height()));
-      visit(run, rt.line, Piece{line, at + offset, last - at, part, baseline, bounds});
-      at = last;
-    }
-  }
+    const auto a = line.cursorToX(at), z = line.cursorToX(at + length);
+    const auto width = rt.horizontalAdvance();
+    const int row = line.lineNumber();
+    const auto rise = row < grid.size() ? grid[row].readingOffsets.value(f.property(Group).toULongLong())
+                                        : QFontMetricsF(f.font().resolve(doc->defaultFont()), device).ascent() +
+                                              1 + rt.descent();
+    const auto baseline = origin + QPointF((a + z - width) / 2, line.y() + line.ascent() - rise);
+    const QRectF bounds(baseline - QPointF(0, rt.ascent()), QSizeF(width, rt.height()));
+    visit(run, rt, Piece{line, at, length, part, baseline, bounds});
+  });
 }
 
 QRectF bounds(const QTextCursor &range, QPointF near) {

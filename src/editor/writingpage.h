@@ -2090,7 +2090,7 @@ public:
       return;
     }
     spaceBodyLines(first, stop, !deferred);
-    if (hasRuby)
+    if (hasRuby || mayHaveObjects)
       Ruby::arrange(doc, first, stop);
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
       const auto format = b.blockFormat();
@@ -5721,7 +5721,12 @@ public:
     const UndoHistory::SelectionScope selectionScope(&history,keyStart);
     const int key = event->key();
     const auto keyMods = event->modifiers() & ~Qt::KeypadModifier;
-    QScopeGuard finishKey([&] {
+    QScopeGuard finishKey([&, rows = document()->blockCount(), top = verticalScrollBar()->value()] {
+      // A native scroll copies pixels from the previous layout. When
+      // splitting or joining also moves the viewport, those pixels can
+      // have stale baselines even above the exposed strip.
+      if (rows != document()->blockCount() && top != verticalScrollBar()->value() && !surface.windowed())
+        viewport()->update();
       const auto after = textCursor();
       if (surface.windowed() && after.position() != keyStart.position() &&
           (key == Qt::Key_Up || key == Qt::Key_Down || key == Qt::Key_PageUp || key == Qt::Key_PageDown ||
@@ -6001,11 +6006,11 @@ public:
       if (lineBreak && current.previous().isValid())
         applyMonoMetrics(current.previous());
     }
-    if (splitBody) {
+    // A queued paint can beat the zero timer. Finish the line metrics
+    // before revealing the caret, including native splits and joins.
+    if (lineBreak || (erase && layoutTimer.isActive())) {
       finishLayout();
       ensureCursorVisible();
-    } else if (lineBreak) {
-      layoutTimer.start(0);
     }
   }
   double compositionPoints(const QTextCharFormat &f) const {
@@ -6093,6 +6098,7 @@ public:
     // Source, body and overlays share the logical selection transition.
     // The body additionally pins its viewport and restores typing style.
     using Step = EditorInput::Composition::Step;
+    const auto preview=compositionSelection.preview(!committing && !event->preeditString().isEmpty());
     const auto step = compositionSelection.advance(replacement,committing,!event->preeditString().isEmpty());
     if (step==Step::Commit) {
       QInputMethodEvent clear;
@@ -7246,12 +7252,12 @@ public:
         event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange)
       gutterWidths.widths.clear();
     if (!displayChanged || changingWindow || !surface.windowed())
-      return QTextEdit::event(event);
+      return ViewportControl::event(event);
     // A monitor change need not generate a resize in logical coordinates.
     ResizeAnchor pinned;
     pinned.capture(this, contentOrigin());
     QScopedValueRollback<bool> moving(changingWindow, true);
-    const bool handled = QTextEdit::event(event);
+    const bool handled = ViewportControl::event(event);
     surface.invalidate();
     configureWindow();
     if (!(pinned.cursor.isNull() ? surface.seek(0) : surface.pin(pinned.cursor.position(), pinned.y)))

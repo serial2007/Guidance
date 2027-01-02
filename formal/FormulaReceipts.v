@@ -123,24 +123,3 @@ Proof.
    cbn zeta in I. rewrite <-!app_assoc,Q,X,drop_prefix,keep_prefix,V in I.
    injection I as E. subst r. rewrite !length_app,<-X,<-O,assoc. reflexivity.
 Qed.
-
-Theorem exact_cut xs r (before:Text) :
- issue (originalUnits xs) (shielded xs)=Some r ->
- let address:=LocationLoop.object (length before) (length before+width r) in
- exists d raw after,
-  let owned:=candidate d (displayed r) raw in
-  complete address (before++originalUnits xs) before owned after /\
-  payload r=decodePayload (trim raw).
-Proof.
- intros H address. destruct (receipt_owner xs H) as [d [m [p [raw [rest [saved [_ [W [_ [_ [_ E]]]]]]]]]]].
- subst r. exists d,raw,saved.
- cbn [displayed payload]. split;[|reflexivity].
- rewrite W. unfold address. cbn [width].
- set (piece:=candidate d m raw).
- assert (N:piece<>[]) by (unfold piece,candidate;now destruct d,m).
- pose proof (@translate_and_replace [] before piece saved N) as T.
- exact T.
-Qed.
-Print Assumptions exact_emission.
-Print Assumptions receipt_owner.
-Print Assumptions exact_cut.

@@ -53,6 +53,7 @@ static_assert(!preferCrlf(0, 0, false, false) && preferCrlf(0, 0, false, true) &
               "Only a single-line document takes its line ending from local preferences");
 }
 
+namespace GuidanceObservation { struct Wire; }
 class Editor : public QFrame {
 public:
   using ViewPosition = UndoHistory::ViewPosition;
@@ -364,6 +365,13 @@ private:
     if (LayoutTrace::current) ++LayoutTrace::current->fullTexts;
     return EditHistory::captureUnits(doc, EditHistory::TextSpace::BodyIndex);
   }
+  void bindBodyOwners(const QString &basis,const SourceFormat::OriginRuns *retained=nullptr) {
+    auto *doc=page->document();
+    // Layout and IME notifications can precede a structural refresh.
+    // Rebuild a stale index before taking any structural coordinates.
+    if (!blockSummary.current(doc)) blockSummary.reset(doc);
+    bodyOwners.bind(basis,doc,blockSummary,bodyBaseline.visible.text,retained);
+  }
   void deferBodyExport(const QString &visible = {}, const SourceEdit::Version *restored = nullptr,
                        const SourceFormat::OriginRuns *retained=nullptr) {
     // Reading and zooming do not need a Markdown round trip. Keep the
@@ -372,7 +380,7 @@ private:
     uneditedOrigins = page->history.origins;
     bodyBasis = restored ? *restored : SourceEdit::Edit::version(committed);
     bodyBaseline.reset(visible.isNull() ? bodySpelling(page->document()) : visible, {});
-    bodyOwners.bind(bodyBasis->text(), page->document(), blockSummary, bodyBaseline.visible.text,retained);
+    bindBodyOwners(bodyBasis->text(),retained);
   }
   // Saving the source advances its baseline even when no body projection
   // has been published. Only the version represented by the body proves
@@ -2273,8 +2281,10 @@ private:
                                     inside ? markdown.at(end).unicode() : 0,line->body.last==i))
         at=end;
     }
-    if (bodyBasis && sameSnapshot(bodyBasis->text(),markdown))
+    if (bodyBasis && sameSnapshot(bodyBasis->text(),markdown)) {
+      bodyOwners.constrainSeparators(markdown,bodyBaseline.visible.runs,out);
       bodyOwners.constrainFrameStarts(markdown,bodyBaseline.visible.runs,out);
+    }
     return out;
   }
 
@@ -5534,6 +5544,7 @@ private:
   bool finishFormula(bool accept = true, bool before = false, bool focus = true, bool paired = false) {
     if (!formulaPanel || formulaPanel->isHidden())
       return true;
+    if (accept && !formulaPanel->publishing()) formulaPanel->input->settlePreedit();
     const auto ticket = formulaPanel->ticket();
     if (!ticket || formulaPanel->publishing()) return false;
     const QPointer<Editor> self(this);
@@ -8370,6 +8381,12 @@ public:
     });
     connect(mode, &QToolButton::toggled, this, [this, mode, sourceControls](bool raw) {
       const bool replacing = loading;
+      // A keyboard toggle and a non-focusing toolbar button can change
+      // views before focus-out. Settle the old owner before projection.
+      if (!replacing) {
+        if (raw) page->settlePreedit();
+        else source->settlePreedit();
+      }
       if (!replacing && raw && editingFormula() && !finishFormula(true,false,false)) {
         QSignalBlocker guard(mode);
         mode->setChecked(false);
@@ -10504,6 +10521,8 @@ private:
       mappedBlock = owner;
     }
     if ((structural.isEmpty() && !mappedCell) || mappedBlock < 0) return {};
+    if (bodyBasis && sameSnapshot(bodyBasis->text(),markdown))
+      bodyOwners.constrainSeparators(markdown,bodyBaseline.visible.runs,map);
     return map;
   }
 
@@ -10829,6 +10848,8 @@ private:
   }
   // Defined only by the verifier's separate entry unit. The production
   // class definition and all compiled application methods are shared.
+  GuidanceObservation::Wire codecPublish(QTextDocument *displayed);
+  QTextDocument *codecDisplay(const GuidanceObservation::Wire &wire);
   bool codecRoundTrip();
   bool rendersAsEdited(const QString &candidate, const QString &) {
     QTextDocument parsed;
@@ -11379,10 +11400,43 @@ private:
     if (!rendersAsEdited(candidate,exported)) return false;
     return publishSlice(point,point,added,rich);
   }
+  // Complete owners share the same renderer. The old interval was fixed
+  // by the input, before reading a single glyph from the current version.
+  static bool completeRange(const QTextBlock &first,const QTextBlock &last,int start,int stop) {
+    if (!first.isValid() || !last.isValid()) return false;
+    // Both endpoint blocks must be complete, including inside a frame.
+    if (!ColumnKernel::whole(start,stop,first.position(),last.position()+last.length()-1,
+                             Markdown::sameCodeBlock(first.previous(),first),
+                             Markdown::sameCodeBlock(last,last.next()))) return false;
+    auto *left=QTextCursor(first).currentTable();
+    auto *right=QTextCursor(last).currentTable();
+    if (!left && !right) return true;
+    return left==right && ColumnKernel::whole(start,stop,left->firstPosition(),left->lastPosition(),false,false);
+  }
+  QString finishGap(const SourceEdit::Edit::Input &input,const MarkdownCursorMap &map,
+                    const QString &text,const QList<CellOwner> &owners) {
+    const int at=input.change.before;
+    const auto owner=map.ownerAt(at,at+input.change.removed);
+    if (owner && owner->first==input.grant.first && owner->second==input.grant.last) {
+      const int start=input.change.after, stop=start+input.change.added;
+      const auto first=page->document()->findBlock(start), last=page->document()->findBlock(stop);
+      if (completeRange(first,last,start,stop))
+        return Markdown::writeOwner(first,last,page->pureMarkdown);
+    }
+    auto value=bodyGapSpelling(input,text,owners);
+    // A virtual landing has no physical LF after the closing group.
+    if (at<=0 || input.grant.first!=markdown.size() || value.isEmpty() || value.startsWith(u'\n'))
+      return value;
+    const auto prior=bodyOwners.lineAt(at-1);
+    if (prior && prior->finalRow && prior->body.last==at-1 &&
+        prior->enclosure.last==markdown.size() && bodyBaseline.visible.text.at(at-1)==u'\n')
+      value.prepend(QString(Markdown::BlockBoundary::end(Markdown::BlockKind::Code).separators,u'\n'));
+    return value;
+  }
   [[nodiscard]] bool publishOwnedBody(const QList<CellOwner> &owners, const QString &text,
                         const MarkdownCursorMap &map, const QString &rich) {
     return SourceEdit::Edit::publishGaps(SourceEdit::Edit::Host{}, committed, bodyBaseline.visible, text.size(), &map, rich,
-        [&](const auto &input) { return bodyGapSpelling(input, text, owners); });
+        [&](const auto &input) { return finishGap(input,map,text,owners); });
   }
 
   [[nodiscard]] bool publishSourceGaps(const SourceFormat::Origins &origins, const QString &current, const QString &rich) {
@@ -11984,7 +12038,7 @@ public:
       // publication as the clean baseline of that document.
       if (!saveBody()) return;
       bodyBaseline.reset(text, exported);
-      bodyOwners.bind(markdown, page->document(), blockSummary, bodyBaseline.visible.text);
+      bindBodyOwners(markdown);
       bodyBasis = SourceEdit::Edit::version(committed);
       if (markdown.size() >= WritingPage::windowThreshold && page->viewpoint().windowed()) {
         // Rebuild the read-only navigation index at the serialization

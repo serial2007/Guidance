@@ -1,5 +1,7 @@
 # 从 Qt 通知到原文和重开
 
+> 这是历史推导记录。当前主命题、接入条件与审查范围见 [README](README.md)。
+
 当前报告入口是 [IntentTrace.from_open](IntentTrace.v)，具体解码见 [OwnerView.from_open](OwnerView.v)，通用轨迹见 [TransferClosure.from_open](TransferClosure.v)，范围和核验方法见 [ASSUMPTIONS.md](ASSUMPTIONS.md)。**结论只在下列契约下成立。** 单对象恢复、单列删除和多处写入各有一条组合定理。三条路径共用原文索引、UTF-16 切口和重开语法。真实 Qt 事件归属、编辑意图到编码结果的保真性、各入口的分流仍有独立证明义务。
 
 ## 本轮目标
@@ -56,13 +58,13 @@
 | 原来的自由条件 | 生产路径 | 可核验的推导 |
 | --- | --- | --- |
 | 重新导出可以缺失，缺失时选中已拒绝记录 | [reconcileWritten](../src/editor/editor.h#L11250) 先完整划分所有权，再逐块重读，冲突块直接调用实时 `writeOwner`，重建时沿用同一份计划 | [never_reuse_rejected](RecoveryTotal.v) 证明一个冲突足以使批次选择重建，且该序号最终使用现场值。[fallback_repaired](FrozenPairing.v) 对任意旧提议成立。 |
-| 窄区间的提议均失败后选中第一项 | [bodyGapSpelling](../src/editor/editor.h#L10799) 将历史拼写也作为候选。穷尽后从 [liveGapSource](../src/editor/editor.h#L10767) 读取实际范围 | [choose_exact](RecoveryTotal.v) 只允许首个通过完整比较的值或现场序列化结果。[live_slice](RecoveryBridge.v) 用 [exact_fragments](CellSpelling.v) 证明裁剪后的每个单元保留对应属性。 |
+| 窄区间的提议均失败后选中第一项 | [bodyGapSpelling](../src/editor/editor.h#L10799) 将历史拼写也作为候选。穷尽后从 [liveGapSource](../src/editor/editor.h#L10767) 读取实际范围 | [choose_exact](RecoveryTotal.v) 只允许首个通过完整比较的值或现场序列化结果。[live_slice](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/RecoveryBridge.v) 用 [exact_fragments](CellSpelling.v) 证明裁剪后的每个单元保留对应属性。 |
 | 总列数可以冒充对象身份 | [bindObjects](../src/editor/bodyowners.h#L30) 在导入或换基线时保存每个对象的属性。[documentCursorMap](../src/editor/editor.h#L2213) 按出现次序划分文本差异区间，[sameObject](../src/editor/bodyowners.h#L307) 检查种类、载荷、图片说明、标题、逻辑尺寸、旋转来源和公式显示模式 | [original_ordinal](RecoveryTotal.v) 和 [object_at_iff](ObjectBinding.v) 给出配对成功的充要条件。缺少对应项时不为该对象借用相邻位置。 |
-| 载荷可由调用者独立选择 | [writeInlineSlice](../src/document/markdownwriter.cpp#L372) 裁剪实际片段后使用统一行内写入器 | [projected_recovery](RecoveryBridge.v) 从基线序号获得旧切口，从新片段取得待编码的单元。被拒绝的提议不再决定载荷。[recovered_formula](RecoveryBridge.v) 从新片段取得单个无外层包装公式的完整写出串，直接反解出原始 TeX 和显示模式。 |
+| 载荷可由调用者独立选择 | [writeInlineSlice](../src/document/markdownwriter.cpp#L372) 裁剪实际片段后使用统一行内写入器 | [projected_recovery](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/RecoveryBridge.v) 从基线序号获得旧切口，从新片段取得待编码的单元。被拒绝的提议不再决定载荷。[recovered_formula](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/RecoveryBridge.v) 从新片段取得单个无外层包装公式的完整写出串，直接反解出原始 TeX 和显示模式。 |
 
-[recover_occurrence](UnifiedRecovery.v#L14) 把以上的序号、片段区间、普通 Qt 通知、合法写入及重开接成一条定理。调用者仍提供解析环境、对象观察、投影列数、运行时格式、容量以及编码函数。它要求当前处于候选均未通过的分支，且实际通知的区间与片段流相符。源码坐标和最终字符串由模型计算。
+[recover_occurrence](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/UnifiedRecovery.v#L14) 把以上的序号、片段区间、普通 Qt 通知、合法写入及重开接成一条定理。调用者仍提供解析环境、对象观察、投影列数、运行时格式、容量以及编码函数。它要求当前处于候选均未通过的分支，且实际通知的区间与片段流相符。源码坐标和最终字符串由模型计算。
 
-[write_version](OwnerVersions.v) 把按块合并、现场重写、实际提交、版本归属与重解析接到一起。具体输入、结论和边界见[写回路径的接合](PROGRESS.md#写回路径的接合)。较早的 [recovered_publication](RecoveryPublication.v) 仍可用于分析给定编码函数的剩余义务，不能代替对生产分支的说明。
+[write_version](OwnerVersions.v) 把按块合并、现场重写、实际提交、版本归属与重解析接到一起。具体输入、结论和边界见[写回路径的接合](PROGRESS.md#写回路径的接合)。较早的 [recovered_publication](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/RecoveryPublication.v) 仍可用于分析给定编码函数的剩余义务，不能代替对生产分支的说明。
 
 ## 单列删除的推导
 
@@ -103,7 +105,7 @@
 ## 反例族与剩余前提
 
 - [equal_totals_different_owner](OccurrenceClosure.v#L240) 仍证明相同总列数不足以指定原文切口。现在对象序号和元数据也是证据。若整条观察流同时漏掉一项并误增了另一项，仍需证明原始扫描和 Qt 观察一致。普通文字及隐藏标记的对应也需要独立证明。
-- [two_consistent_writes](UnifiedClosure.v#L98) 仍证明重开一致无法单独排除写错内容。现已将恢复分支的编码输入限制为当前被选中的真实片段。对于完整块，[residual](RecoveryPublication.v#L50) 给出剩余义务的充要条件。被拒绝候选切换到现场导出后，必须证明该内容能够经过实际读取器还原原来的语义。
+- [two_consistent_writes](UnifiedClosure.v#L98) 仍证明重开一致无法单独排除写错内容。现已将恢复分支的编码输入限制为当前被选中的真实片段。对于完整块，[residual](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/RecoveryPublication.v#L50) 给出剩余义务的充要条件。被拒绝候选切换到现场导出后，必须证明该内容能够经过实际读取器还原原来的语义。
 - 先前回读失败时可重新选中旧候选的决定已经从冲突分支移除。重新导出与旧字符串相同仍有可能，因为序列化本身可能丢信息。选择来源正确并不蕴含导出器无损。当前没有用新增保存失败分支替代恢复。
 
 ## C++ 仍需接合的边界
@@ -122,20 +124,20 @@
 2. 对公式，先用原文匹配开头与首个有效结尾。普通形式有美元、反斜杠两种围栏，各有带填充的候选。四种都失败时，旧版会重用已经失败的美元形式。[formulaText](../src/document/markdownwriter.cpp) 现在调用 [Payload::protect](../src/document/formulasource.h)。需要隔离的源码也走相同的编码路径。受保护形式在美元围栏内使用保留前缀 `:guidance-tex-v1:`、逐单元转义的内容和尾部冒号。普通 TeX 不做实体解码，受保护内容只解码一层。输入自身以保留前缀开始时，写入端会再次保护整个输入。
 3. [FormulaCodec.full_round_trip](FormulaCodec.v) 对任意原始载荷、显示模式、独立排版和额外保护决定，推出解析结果恰为原 TeX 与显示模式。旧的 `available` 和非空白前提均已消除。新保护语法是 Guidance 的扩展。第三方阅读器不保证能显示它，已有文件中手工写出的同形保留串也会按扩展解释。
 4. 对链接和图片，[splitTarget](SourceMarkup.v) 在解码实体之前分开路径和标题。[attribute_round_trip](AttributeCodec.v) 证明原始实体拼写不会经历二次解码。[image_round_trip](TargetCodec.v) 直接把完整图片原文和任意后缀传给分派器，推出路径、说明、标题和尺寸。空路径也有独立的角括号形式。正文和存储层均复用 [imageAttributes](../src/document/markdownreader.cpp) 读取图片属性。
-5. [recover_in_stream](RecoveryStream.v) 把恢复时的真实裁剪片段、旧区间替换、整串重读和逆操作合在一起。前后两翼均可为任意公式与图片序列。仍要求旧区间已授权、所有提议已被拒绝且新裁剪区只有一个无外层格式的公式。
+5. [recover_in_stream](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/RecoveryStream.v) 把恢复时的真实裁剪片段、旧区间替换、整串重读和逆操作合在一起。前后两翼均可为任意公式与图片序列。仍要求旧区间已授权、所有提议已被拒绝且新裁剪区只有一个无外层格式的公式。
 
-这条链单独处理公式和图片。下节将行内代码接入同一解码过程。链接内部的顺序见下节，强调、段落、列表、表格和跨块上下文仍须各自证明顺序和解码保真。公式草稿的快捷键关闭另由 [dollar_is_data](FormulaDraft.v) 约束。未持有对应开启符或仍在未闭合的 TeX 组内时，不得把美元按键当成提交。Qt 是否交付正确的输入事件及是否保留每个单元仍属于外部观察。
+这条链单独处理公式和图片。下节将行内代码接入同一解码过程。链接内部的顺序见下节，强调、段落、列表、表格和跨块上下文仍须各自证明顺序和解码保真。公式草稿的快捷键关闭另由 [dollar_is_data](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/FormulaDraft.v) 约束。未持有对应开启符或仍在未闭合的 TeX 组内时，不得把美元按键当成提交。Qt 是否交付正确的输入事件及是否保留每个单元仍属于外部观察。
 
 ## 链接内的对象与解码顺序
 
-[AnchorGuard.round_trip](AnchorGuard.v) 的输入是链接目标、标题、引用环境和标签内的逻辑序列。序列里的文字单元可以与行内代码、公式和图片任意交替。调用者不提供方括号位置、内层对象长度、解码结果或“内层没有破坏外层”这一条件。外层读回结果同时包含目标、标题、内部文字和对象载荷。
+[AnchorGuard.round_trip](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/AnchorGuard.v) 的输入是链接目标、标题、引用环境和标签内的逻辑序列。序列里的文字单元可以与行内代码、公式和图片任意交替。调用者不提供方括号位置、内层对象长度、解码结果或“内层没有破坏外层”这一条件。外层读回结果同时包含目标、标题、内部文字和对象载荷。
 
 1. [InlineWriter::link](../src/document/markdownwriter.cpp) 在切换链接时只写一次外层括号，不再扫描并改写内部已经编码的括号。空目标、没有链接、目标相同而标题不同是三个需要区分的情形。[switch_exact](AnchorSeries.v) 约束分组条件。[literal_bang](AnchorSeries.v) 证明前面的字面感叹号不能把新链接变成图片。
-2. [AnchorGuard](AnchorGuard.v) 将 C++ 对各分隔字符的检测转换成每个输入单元的保护条件。其他环境判断可以要求额外保护。[AnchorObjects](AnchorObjects.v) 分别处理公式、代码、内嵌图片。内嵌图片有自己的标签和目标，整个图片作为一个成分参与外层定位。完整代码段只在自己的边界内消费反引号。
+2. [AnchorGuard](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/AnchorGuard.v) 将 C++ 对各分隔字符的检测转换成每个输入单元的保护条件。其他环境判断可以要求额外保护。[AnchorObjects](AnchorObjects.v) 分别处理公式、代码、内嵌图片。内嵌图片有自己的标签和目标，整个图片作为一个成分参与外层定位。完整代码段只在自己的边界内消费反引号。
 3. [AnchorUnit.encoded_unit](AnchorUnit.v) 证明每个已编码文字单元恰好恢复原字符。外层解析器先读到自己拥有的标签、目标和标题，再把原始标签送入内部解析器。实体产生的字符不再参加词法分派。[complete_link](AnchorStream.v) 从整串链接进入这一过程，[unique_link](AnchorStream.v) 证明相同写出串不可能对应不同的目标、标题或标签内容。
 4. [AnchorSeries.replace_links](AnchorSeries.v) 对同一串中任意连续的完整链接作替换，重新读取整串后检查两翼不变，并验证逆操作恢复旧串。它的边界单位是已完成分组的链接。
 
-普通标签共用 [ReadableLabel](ReadableLabel.v) 的编码。`in_any_scope` 允许任意引用环境。[HtmlSequence](HtmlSequence.v) 与 [ReadingWire](ReadingWire.v) 分别约束嵌套样式和注音，涉及真实回调、组合边界及仍需满足的前提见[本轮推导](PROGRESS.md)。源码菜单复用点击得到的区间，实际坐标命中仍是外部观察。
+普通标签共用 [ReadableLabel](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/ReadableLabel.v) 的编码。`in_any_scope` 允许任意引用环境。[HtmlSequence](HtmlSequence.v) 与 [ReadingWire](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/ReadingWire.v) 分别约束嵌套样式和注音，涉及真实回调、组合边界及仍需满足的前提见[本轮推导](PROGRESS.md)。源码菜单复用点击得到的区间，实际坐标命中仍是外部观察。
 
 ## 行内代码与围栏代码
 
@@ -143,7 +145,7 @@
 
 - [InlineCode::write](../src/document/inlinecode.h) 在未保护的内容中选用一枚或两枚反引号。遇到连续反引号、换行、保留前缀或外层单元格和链接的冲突字符，先保护载荷。只有完整代码段使用 `:guidance-code-v1:` 前缀和尾部冒号时才解码实体。普通代码里的实体保持字面含义。只在两端各有 ASCII 空格且整段并非全是 ASCII 空格时去掉一层填充。[recover_body](CodePayload.v) 证明先去掉填充再解码的结果。
 - [code_round_trip](CodeSpan.v) 不把闭合位置当成参数。它证明正文中没有同宽反引号串，解析器一直走到输出边界，并由 `nextToken` 得出 `CodeRun` 的实际内容。它要求后缀不延长闭合串。[read_one](CodeStream.v) 消除这个前提，两个代码段相邻时写入空注释，读回时不产生正文。[stitch_assoc](CodeStream.v) 证明从左追加与从右组合等价。
-- [replace_interval](CodeSeam.v) 把两侧分隔符纳入待替换区间。即使新内容为空，也要重新计算留下的两翼之间是否需要分隔。[exposed_deletion](CodeIndex.v) 从完整混排原文推导两个端点，证明删除后顺序正确，撤销后原文完全相同。[codeSeam](../src/editor/editor.h) 只在两个独立代码段实际相接时插入空注释，删除同一段内部的字符不应插入标记。此处仍需证明 C++ 光标映射与词法投影对全部跨行、跨容器输入产生相同的代码段端点，并证明具体写入授权包含应重建的接缝。
+- [replace_interval](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/CodeSeam.v) 把两侧分隔符纳入待替换区间。即使新内容为空，也要重新计算留下的两翼之间是否需要分隔。[exposed_deletion](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/CodeIndex.v) 从完整混排原文推导两个端点，证明删除后顺序正确，撤销后原文完全相同。[codeSeam](../src/editor/editor.h) 只在两个独立代码段实际相接时插入空注释，删除同一段内部的字符不应插入标记。此处仍需证明 C++ 光标映射与词法投影对全部跨行、跨容器输入产生相同的代码段端点，并证明具体写入授权包含应重建的接缝。
 - [BlockCodec.full_block](BlockCodec.v) 从独立围栏块的完整字串恢复围栏种类、语言和所有正文单元，[reopen_after_edit](BlockCodec.v) 进一步连接编辑序列、持久化切分和重新打开。[CodeCell.field_round_trip](CodeCell.v) 与 [CodeField.field_display](CodeField.v) 从未附额外 CSS 的代码单元格写出串还原语言和代码内容，并验证字段的显示操作与归属。附加 CSS、所在行的列切分和真实 MD4C 回调仍有单独的证明义务。
 
 ## Qt 观察与编码器的边界
@@ -157,17 +159,17 @@
 | [LinkText::encode](../src/document/linktext.h)、实体解码与后缀识别 | [encoded_label](ImageNumber.v) 证明任意说明文字与结构后缀可分，包括本身长得像尺寸的文字。正文和表格语法分开构造，实体解码出的竖线及分号不启动尺寸字段。 | 使用仓库的源字符串解码模型。MD4C 提供的文本事件是否保持这些边界需要独立核验。 |
 | [readLink](SourceMarkup.v)、[Location::close](../src/document/location.h) 与 [object_at_iff](ObjectBinding.v) | [encoded_occurrence](ImageSpelling.v) 求出左右方括号、目标右括号和对象完整范围，并证明任意替换及逆操作。任意第二份观察只有在数量、对应序号的对象键及切口一致时才能命中。 | [admitted](TargetCodec.v) 已对编码器生成的目标消除此语法前提。[image_round_trip](TargetCodec.v) 给出原始路径和标题。 |
 
-[同一对象的比较](RecoveryTotal.v) 还包含原图、旋转角和逻辑尺寸。实际图像标题与旋转信息分开存放。[ImageRecord](ImageRecord.v) 约束新写出记录的字段和转义。第三方旧记录及角度的十进制浮点接口另计。若两份错误观察恰好一致，以上结论不保证能分辨用户原意。
+[同一对象的比较](RecoveryTotal.v) 还包含原图、旋转角和逻辑尺寸。实际图像标题与旋转信息分开存放。[ImageRecord](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/ImageRecord.v) 约束新写出记录的字段和转义。第三方旧记录及角度的十进制浮点接口另计。若两份错误观察恰好一致，以上结论不保证能分辨用户原意。
 
 ## 高亮范围和视觉行
 
-[Formatting::selectedFragments](../src/editor/formatting.h) 从每个已投影的文档选区与片段求交。[visited_iff](InkRange.v) 给出访问位置的充要条件。[dispatched_ranges](InkRange.v) 接入字体分段和实际光标格式命令，对分散的多个选区，任一受影响位置都有一个对应的获准片段作证。[identical_slice](InkRange.v) 连接序列化范围和格式操作的截取结果。这些定理从投影后的选区开始，尚未从原始鼠标事件推出投影正确。
+[Formatting::selectedFragments](../src/editor/formatting.h) 从每个已投影的文档选区与片段求交。[visited_iff](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/InkRange.v) 给出访问位置的充要条件。[dispatched_ranges](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/InkRange.v) 接入字体分段和实际光标格式命令，对分散的多个选区，任一受影响位置都有一个对应的获准片段作证。[identical_slice](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/InkRange.v) 连接序列化范围和格式操作的截取结果。这些定理从投影后的选区开始，尚未从原始鼠标事件推出投影正确。
 
-正文的原生底色由 Qt 绘制。[mixed_row](MarkerPaint.v) 约束独立的代码块背景通道。普通行不会继承上一段代码的补色。跨行文字高亮的额外留白按 [HighlightBands](../src/editor/highlightbands.h) 的现场视觉行收集，公式和图片行保持原生高度。[HighlightLayout.aligned](HighlightLayout.v) 从最高文字行及上下空间推出补齐的高度。[StrokeCoverage.output_iff](StrokeCoverage.v) 核对装饰线合并前后的颜色覆盖。[PreeditObject.measured](PreeditObject.v) 检查预输入期间的对象位置。Qt 实际字形、像素和合成结果另需界面复核。
+正文的原生底色由 Qt 绘制。[mixed_row](MarkerPaint.v) 约束独立的代码块背景通道。普通行不会继承上一段代码的补色。跨行文字高亮的额外留白按 [HighlightBands](../src/editor/highlightbands.h) 的现场视觉行收集，公式和图片行保持原生高度。[HighlightLayout.aligned](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/HighlightLayout.v) 从最高文字行及上下空间推出补齐的高度。[StrokeCoverage.output_iff](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/StrokeCoverage.v) 核对装饰线合并前后的颜色覆盖。[PreeditObject.measured](PreeditObject.v) 检查预输入期间的对象位置。Qt 实际字形、像素和合成结果另需界面复核。
 
 ## 数学字形的作用域
 
-[TexFace.v](TexFace.v) 从 [texfacekernel.h](../src/document/texfacekernel.h) 的生产表达式出发，检查文字组、字号和字体的不同作用域。[parseText](../src/document/texextensions.cpp#L171) 只在文字作用域改变 `textFace`，遇到美元符号或反斜杠圆括号后把原数学样式传给子解析器。`nested_math` 对任意层数的文字组和文字字体指令证明，数学字母与数字恢复数学样式，显式数学字体得到保留。数学字体判定与缓存版本调整不改写用户的 LaTeX。该定理止于字体选择，未证明实际字形路径或像素。
+[TexFace.v](https://github.com/serial2007/Guidance/blob/5a2deefbaac70e8d14fcfbccf64cd4907793194a/formal/TexFace.v) 从 [texfacekernel.h](../src/document/texfacekernel.h) 的生产表达式出发，检查文字组、字号和字体的不同作用域。[parseText](../src/document/texextensions.cpp#L171) 只在文字作用域改变 `textFace`，遇到美元符号或反斜杠圆括号后把原数学样式传给子解析器。`nested_math` 对任意层数的文字组和文字字体指令证明，数学字母与数字恢复数学样式，显式数学字体得到保留。数学字体判定与缓存版本调整不改写用户的 LaTeX。该定理止于字体选择，未证明实际字形路径或像素。
 
 ## 列表绘制的边界
 

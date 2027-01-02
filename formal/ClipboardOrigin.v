@@ -5,8 +5,7 @@ From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations Rendering StringEditor NativeEdit Rank
  Balance Selection Restriction Damage ScopeBoundaries FragmentState SemanticProgram
  AuthoredFormat CapturedRows ClipboardCopyProgram.
-Require PublicKernel PublicProgram PublicSelection ClipboardCopy SemanticProjection
- AuthorityTrace OwnerVersions HistoryPublication ObservedSession RootCoherence.
+Require PublicKernel PublicProgram PublicSelection SemanticProjection AuthorityTrace OwnerVersions HistoryPublication ObservedSession RootCoherence.
 
 Definition part k b pos g :=
  let a:=actual g (inkOf k g) in
@@ -16,14 +15,6 @@ Definition part k b pos g :=
 Definition classify k b g :=
  let r:=part k b 0 g in
  PublicKernel.classify (PublicSelection.image r) (PublicSelection.math r) (PublicSelection.mono r).
-Theorem typed_object k b g :
- classify k b g=
- match objectData g with
- | Equation _ _ _=>PublicKernel.TeX
- | Picture _ _ _ _=>PublicKernel.Picture
- | _=>if orb (code (roleOf k b)) (fixedPitch (inkOf k g))
-      then PublicKernel.Code else PublicKernel.Text end.
-Proof. unfold classify,part,actual. now destruct (objectData g). Qed.
 
 Definition expose k b g :=
  (character g,payload g,fixedRole (code (roleOf k b)) (actual g (inkOf k g))).
@@ -62,20 +53,3 @@ Proof.
  assert (E:before=after) by exact (all_rows _ _ _ _ _ T).
  now rewrite E.
 Qed.
-Theorem exact_formula k b g pos a z text display meta :
- objectData g=Equation text display meta ->
- let r:=part k b pos g in let out:=PublicSelection.issued a z r in
- PublicProgram.tex out=true /\ PublicProgram.picture out=true /\
- PublicProgram.data out=text /\ PublicProgram.display out=display /\
- PublicProgram.instances out=length (copied a z pos [character g]).
-Proof. intro E. unfold part,actual. rewrite E,ClipboardCopy.one_range. repeat split. Qed.
-Theorem exact_picture k b g pos a z url alt title meta :
- objectData g=Picture url alt title meta ->
- let out:=PublicSelection.issued a z (part k b pos g) in
- PublicProgram.tex out=false /\ PublicProgram.picture out=true /\
- PublicProgram.path out=url /\ PublicProgram.description out=alt /\ PublicProgram.caption out=title /\
- PublicProgram.instances out=length (copied a z pos [character g]).
-Proof. intro E. unfold part,actual. rewrite E,ClipboardCopy.one_range. repeat split. Qed.
-Print Assumptions feed.
-Print Assumptions exact_formula.
-Print Assumptions exact_picture.

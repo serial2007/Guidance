@@ -146,7 +146,7 @@ def roles(m):
         return [(((b+".property","Anchors"),"toStringList"),),("explicitParagraph",a,b,("blockKind",a))]+[(fun,a) for fun in ("sourceLine","literalTableRow","code","horizontalRule")]+[
             ("sameCodeBlock",a,(a+".previous",)),("continuesList",a),
             ("construct","bool",(a+".textList",)),(b+".headingLevel",),(b+".marker",),
-            (b+".boolProperty","HardBreak"),(b+".intProperty","BlockQuoteLevel"),
+            ("ownedBreak",a,b),(b+".intProperty","BlockQuoteLevel"),
             (b+".stringProperty","BlockCodeLanguage"),("paragraphStyle",a,"default")]
     checked([x[1] for x in fields]==keys("a","f") and [x[2] for x in fields]==keys("b","g") and
         all(x[0] in ("!=","operator!=") for x in fields),"paired structure comparisons")
@@ -271,8 +271,8 @@ def numbers(m):
              ("writeOwner","block","block","this.page.pureMarkdown")),"reissue entire bound empty item")
     checked([json.loads(n["value"]) for n in walk(space) if n.get("kind")=="StringLiteral"]==["  "," "],
             "marker gap")
-    expect(m["append"][7]["inner"][0],("&&",("&&",("&&",("==","kind","Body"),("!","explicitEmpty")),
-            ("inlineText.isEmpty",)),("==",("b.length",),"1")))
+    expect(m["append"][7]["inner"][0],("countedBlank",("==","kind","Body"),"explicitEmpty",
+            ("inlineText.isEmpty",),("==",("b.length",),"1")))
     expect(m["append"][11],("operator+=","this.result",("this.prefix","b","depth")))
 
 
@@ -326,19 +326,30 @@ Definition item depth indentation prefix suffix n task heading content :=
 # Run ends are block-relative and monotonically increasing. Equal
 # formatting is checked once per overlap, not by Qt fragment count.
 program+="""
+(* The code CSS and the variable-length anchor list are independent of
+   the paragraph CSS. Empty and absent anchors remain distinct. *)
+Record Decorations:=decorations {
+ identifiers:list Text; explicitBlock:bool; literalCell:bool; codeStyle:Text
+}.
+Definition bareBlock:=decorations [] false false [].
+Fixpoint labels (ids:list Text) rest:Text:=
+ match ids with []=>0::rest | x::xs=>S (length x)::(x++labels xs rest) end.
+Definition decorate d rest :=
+ labels (identifiers d) (length (codeStyle d)::(codeStyle d++
+ (if explicitBlock d then 1 else 0)::(if literalCell d then 1 else 0)::rest)).
 Record Structure := structure {
  literal:bool; code:bool; rule:bool; priorCode:bool; priorList:bool; heading:nat; task:nat; hard:bool;
  quote:nat; indentation:nat; language:Text; paragraph:Text;
- cell:option (nat*nat*nat*nat); listing:option (nat*Text)
+ cell:option (nat*nat*nat*nat); listing:option (nat*Text); decoration:Decorations
 }.
 Definition bit (b:bool):=if b then 1 else 0.
 Definition listKey (m:option (nat*Text)) :Text:=
  match m with None=>[0]|Some (f,p)=>1::f::p end.
 Definition cellKey (m:option (nat*nat*nat*nat)):Text:=
  match m with None=>[0]|Some (r,c,h,w)=>1::r::c::h::[w] end.
-Definition tag s:=bit (literal s)::bit (code s)::bit (rule s)::bit (priorCode s)::bit (priorList s)::heading s::task s::bit (hard s)::
+Definition tag s:=decorate (decoration s) (bit (literal s)::bit (code s)::bit (rule s)::bit (priorCode s)::bit (priorList s)::heading s::task s::bit (hard s)::
  quote s::indentation s::length (language s)::(language s++length (paragraph s)::
- (paragraph s++cellKey (cell s)++listKey (listing s))).
+ (paragraph s++cellKey (cell s)++listKey (listing s)))).
 Definition sameList l r:=match l,r with
  | None,None=>true |Some (a,p),Some (b,q)=>SemanticKernel.list (Nat.eqb a b) (equal p q)
  | _,_=>false end.

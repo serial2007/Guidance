@@ -115,7 +115,6 @@ Proof.
  split;[exact (@Commands.full_intent cap pre old post wire A B L R)|].
  split;[apply copy_exact|apply write_exact].
 Qed.
-Print Assumptions replay_sound.
 
 Record Surface:=surface { contents:list ObservedRow; frames:list StructuralProgram.Grid }.
 Definition unitsOf d:=map (fun r=>(data r,edge r)) (contents d).
@@ -141,21 +140,6 @@ Proof.
  intro D. destruct (StructuralProgram.equivalent _ _ _) eqn:E;[|reflexivity].
  apply full_observation in E. tauto.
 Qed.
-Theorem any_owner limit pre old post generated prior now :
- let source:=pre++old++post in let slot:=bound (length pre) (length pre+length old) in
- map signature prior<>map signature now ->
- length source<=limit ->length (pre++generated++post)<=limit ->
- seam source (length pre)=true ->seam source (length pre+length old)=true ->
- publish limit source slot generated (map pack prior) (map pack now)=Some (pre++generated++post) /\
- selected (pre++generated++post) (length pre) (length generated)=generated /\
- splice (pre++generated++post) (length pre) (length generated) old=source.
-Proof.
- intros src slot D A B L R. apply command_write;try assumption.
- right. intro E. apply D,all_equal. now symmetry.
-Qed.
-Print Assumptions complete_comparison.
-Print Assumptions full_observation.
-Print Assumptions any_owner.
 
 (* A complete observation is sampled at the command boundary. No callback
    is postulated here, including for a command editing an empty block. *)
@@ -189,15 +173,7 @@ Proof.
  apply (f_equal (@length _)) in K. rewrite !ScopeBoundaries.map_length in K.
  split;[exact R|now rewrite K,self_equal].
 Qed.
-Theorem incomplete_rejected pure a b :
- (~completeRows (contents a) \/ ~completeRows (contents b)) ->
- nativeGate pure a b=false.
-Proof.
- intro H. destruct (nativeGate _ _ _) eqn:E;[|reflexivity].
- apply native_gate_iff in E. tauto.
-Qed.
-Print Assumptions native_gate_iff.
-Print Assumptions incomplete_rejected.
+
 Definition coveredRows d seen :=
  forall i a b, atRow i (contents d)=Some a ->atRow i (contents seen)=Some b ->
    covers (length (data a)) 0 (runs a) /\ covers (length (data a)) 0 (runs b) /\
@@ -265,8 +241,6 @@ Proof.
  - exfalso. apply D. exact (eq_trans (proj1 (A eq_refl)) E).
  - split;[reflexivity|apply B;reflexivity].
 Qed.
-Print Assumptions checked_offer.
-Print Assumptions stale_result.
 
 Module Physical.
 Import QtSliceProgram QtCalls SignalHistory SignalRecovery BodyProjection.
@@ -378,4 +352,3 @@ Proof.
      split;[|apply local_write]. intros base pages out.
      exact (retained_publication cap base pre old post wire liveRows parse pages out).
 Qed.
-Print Assumptions at_every_action.

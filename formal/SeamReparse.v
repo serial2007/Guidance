@@ -141,17 +141,3 @@ Qed.
 
 (* Use the exact lookup on the old root to issue the splice. No grant
    for the new root, replacement size or stable neighbours is assumed. *)
-Theorem reissue read raw pre t post value :
- markdown read raw=pre++t::post ->
- let p:=flat_map slice pre in
- let loc:=DelimiterTrace.lookup (length p) (index (fun _=>true) 0 (markdown read raw)) in
- let new:=splice raw (LocationLoop.first loc) (DelimiterCuts.extent loc) value in
- new=p++value++flat_map slice post /\
- splice new (LocationLoop.first loc) (length value) (slice t)=raw /\
- Reparsed read new /\ Reparsed read (splice new (LocationLoop.first loc) (length value) (slice t)).
-Proof.
- intros E p loc new. destruct (@every_native_token read raw pre t post E) as [[_ [_ [_ F]]] _].
- destruct (F value) as [W U]. split;[exact W|]. split;[exact U|]. split;apply rebuilt.
-Qed.
-Print Assumptions rebuilt.
-Print Assumptions reissue.

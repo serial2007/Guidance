@@ -446,7 +446,7 @@ int run(int argc, char **argv) {
       const auto previous = raw->textCursor();
       QApplication::clipboard()->setText("delayed");
       QScopedValueRollback<decltype(markdown->clipboardMarkdown)> restore(markdown->clipboardMarkdown,
-          [&](const QMimeData *) {
+          [&](const MarkdownSourceEdit::PasteTarget &,const QMimeData *) {
             raw->setTextCursor(QTextCursor(raw->document()));
             return QStringLiteral("processed");
           });

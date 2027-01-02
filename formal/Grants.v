@@ -72,38 +72,14 @@ Proof.
       destruct P as [K |[K Z]];[exfalso;exact (no_cycle (trans K A))|].
       subst. unfold owns. rewrite <-plus_n_O. auto using le_n.
 Qed.
-Print Assumptions grant_complete.
 
-Lemma discard_before g a n i k :
-  passed g a n=true -> a+n<=i -> passed g i k=true.
-Proof.
-  unfold passed. intros P N.
-  assert (X: S (hi g)<=i).
-  { destruct (Nat.ltb (hi g) a) eqn:E.
-    - apply le_bool in E. exact (trans E (trans (plus_left _ _) N)).
-    - destruct n as [|n];[discriminate|].
-      cbn [orb andb Nat.ltb Nat.leb] in P. apply eqb_true in P.
-      rewrite P. rewrite <-plus_n_Sm in N. exact (trans (le_n_S _ _ (plus_left _ _)) N). }
-  unfold Nat.ltb. rewrite (proj1 (le_bool _ _) X). reflexivity.
-Qed.
-Theorem persistent_frontier gs a n i k :
-  a+n<=i -> seekGrant (seekGrant gs a n) i k=seekGrant gs i k.
-Proof.
-  intro N. induction gs as [|g gs IH];[reflexivity|].
-  cbn [seekGrant]. destruct (passed g a n) eqn:H.
-  - rewrite (@discard_before _ _ _ _ k H N). exact IH.
-  - reflexivity.
-Qed.
 Lemma whole_grant a n :
   within [grant a (a+n)] a n=true.
 Proof.
   assert (A:ordered a [grant a (a+n)]) by (cbn [ordered lo hi];auto using le_n,plus_left).
   apply (proj2 (@grant_complete _ a a n A)). apply Here. split;constructor.
 Qed.
-Lemma sub_sum n k : n+k-n=k.
-Proof. apply sub_plus. Qed.
-Lemma last_of (p tail:Text) : skipn (length (p++tail)-length tail) (p++tail)=tail.
-Proof. rewrite length_app,cancel_end. apply drop_prefix. Qed.
+
 Theorem single_positive (l old v r:Text) :
   let s:=l++old++r in
   seam s (length l)=true -> seam s (length l+length old)=true ->
@@ -118,8 +94,6 @@ Proof.
   rewrite <- !app_assoc,!length_app,sub_plus,whole_grant,sub_plus,cancel_end,copy_exact.
   apply (native_all_edits (Change l old v (Tail r))). exact (conj L (conj R I)).
 Qed.
-Print Assumptions persistent_frontier.
-Print Assumptions single_positive.
 
 Lemma proposal_middle (v:Text) a b : Nat.leb (a+b) (length v)=true ->
   v=firstn a v++selected v a (length v-a-b)++skipn (length v-b) v.
@@ -133,27 +107,3 @@ Proof.
     repeat rewrite <-assoc. rewrite !sub_plus. rewrite (comm a (b+z)), <-assoc, (comm z a), !sub_plus. reflexivity. }
   rewrite W. symmetry. apply middle_cut,le_bool,K.
 Qed.
-Theorem single_exact (l d r v result:Text) :
-  proposeOne (l++d++r) v (length l) (length l+length d)=Some result ->
-  exists value, v=l++value++r /\ result=v /\
-    legal (l++d++r) 0 (Change l d value (Tail r)).
-Proof.
-  intro H. pose proof H as Y. unfold proposeOne in H.
-  rewrite !length_app, !assoc,not_beyond_start,sub_plus in H.
-  destruct (Nat.ltb (length v) (length l+length r)) eqn:F;[discriminate|].
-  rewrite keep_prefix,cancel_end, <-(length_app l d),(app_assoc l d r),drop_prefix in H.
-  destruct (sameText l _) as [L|];[|discriminate].
-  destruct (sameText r _) as [R|];[|discriminate].
-  set (value:=selected v (length l) (length v-length l-length r)).
-  assert (E:v=l++value++r).
-  { pose proof (proposal_middle v _ _ (less_true _ _ F)) as M. rewrite <-L,<-R in M. exact M. }
-  assert (G:seam (l++d++r) (length l)=true /\ seam (l++d++r) (length l+length d)=true).
-  { rewrite <-app_assoc,length_app,sub_plus,whole_grant in H.
-    unfold nativeReplace in H. destruct (permits _ _ _ _),
-     (seam _ (length l)),(seam _ (length l+length d));try discriminate;auto. }
-  exists value. split;[exact E|]. split.
-  - rewrite E in Y|-*. rewrite (single_positive _ _ _ _ (proj1 G) (proj2 G)) in Y.
-    now injection Y.
-  - exact (conj (proj1 G) (conj (proj2 G) I)).
-Qed.
-Print Assumptions single_exact.

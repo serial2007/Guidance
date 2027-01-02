@@ -1,7 +1,7 @@
 (* Residual calculus. A formula is kept with its address in the proof
    tree. The address is not an instruction address. A proof of a closed
    child removes it; splitting distributes the actual hypotheses. *)
-Require Export Derivation.
+Require Export Contracts.
 
 Definition Formula := (nat * Prop)%type.
 Fixpoint member {A:Type} (x:A) (xs:list A) : Prop :=
@@ -11,33 +11,63 @@ Definition satisfies (fs:list Formula) :=
 Definition failed (fs:list Formula) k :=
  exists P,member (k,P) fs /\ ~P.
 
+(* Decisions are carried by the residual derivation. A negative result
+   names a formula in the very same frontier. A positive result provides
+   every obligation, including guards, without an extra premise. *)
+Inductive Checked (fs:list Formula):Type:=
+ | cleared (ok:satisfies fs)
+ | located (k:nat) (bad:failed fs k).
+Arguments cleared {fs}.
+Arguments located {fs}.
+Definition decideLeaf k P (d:{P}+{~P}):Checked ((k,P)::[]).
+Proof.
+ destruct d as [Y|N].
+ - apply cleared. intros i Q [E|E];[now injection E as -> ->|contradiction].
+ - apply (located k). exists P. split;[now left|exact N].
+Defined.
+Definition decideBool (a b:bool):{a=b}+{a<>b}.
+Proof. decide equality. Defined.
+
 Record ProofOf (P:Prop) := proof {
  frontier:list Formula;
  discharge:satisfies frontier -> P;
- explain:~P -> {k:nat|failed frontier k}
+ explain:~P -> {k:nat|failed frontier k};
+ inspect:Checked frontier
 }.
 Arguments proof {P}.
+Arguments inspect {P}.
 Arguments frontier {P}.
 Arguments discharge {P}.
 Arguments explain {P}.
 
-Definition pending (k:nat) (P:Prop) : ProofOf P.
+Definition pending (k:nat) (P:Prop) (d:{P}+{~P}) : ProofOf P.
 Proof.
- refine (proof ((k,P)::[]) _ _).
+ refine (proof ((k,P)::[]) _ _ (decideLeaf k P d)).
  - intro H. apply (H k);now left.
  - intros H. exists k,P. split;[now left|exact H].
 Defined.
 Definition solved {P:Prop} (p:P) : ProofOf P.
-Proof. refine (proof [] (fun _=>p) _). intro N;contradiction. Defined.
+Proof.
+ refine (proof [] (fun _=>p) _ _);[intro N;contradiction|].
+ apply cleared. intros k Q H;contradiction.
+Defined.
 Lemma union {A:Type} (x:A) l r:
  member x (l++r) <-> member x l \/ member x r.
 Proof.
  induction l;cbn;[tauto|]. destruct IHl;tauto.
 Qed.
+Definition appendChecked l r (a:Checked l) (b:Checked r):Checked (l++r).
+Proof.
+ destruct a as [L|k B].
+ - destruct b as [R|k B].
+   + apply cleared. intros k P U. apply union in U. destruct U;[eapply L|eapply R];eassumption.
+   + apply (located k). destruct B as [Q [M F]]. exists Q. split;[apply union;now right|exact F].
+ - apply (located k). destruct B as [Q [M F]]. exists Q. split;[apply union;now left|exact F].
+Defined.
 Definition combine {A B C:Prop} (l:ProofOf A) (r:ProofOf B)
  (forward:A->B->C) (backward:~C-> {~A}+{~B}) : ProofOf C.
 Proof.
- refine (proof (frontier l++frontier r) _ _).
+ refine (proof (frontier l++frontier r) _ _ (appendChecked _ _ (inspect l) (inspect r))).
  - intro H. apply forward.
    + apply (discharge l). intros k P M. apply (H k),union. now left.
    + apply (discharge r). intros k P M. apply (H k),union. now right.
@@ -105,9 +135,29 @@ Fixpoint runExpr p e xs :=
 (* A judgement evaluates on a single actual receipt. Quantification over
    executions occurs outside reduction; the cut cannot restrict them. *)
 Definition restricted (a:bool) (P:Prop):Prop:=a=true ->P.
+Definition checkedUnder a fs (result:Checked fs):
+ Checked (map (fun f:Formula=>(fst f,restricted a (snd f))) fs).
+Proof.
+ destruct a.
+ - destruct result as [H|k F].
+   + apply cleared. intros k Q M.
+     assert (back:exists P,Q=restricted true P /\ member (k,P) fs).
+     { clear H. induction fs as [|[i p] t IH];[contradiction|].
+       destruct M as [E|M];[injection E as -> ->;exists p;split;[reflexivity|now left]|].
+       destruct (IH M) as [P [E V]]. exists P;split;[exact E|now right]. }
+     destruct back as [P [-> B]]. intros _. exact (H _ _ B).
+   + apply (located k). destruct F as [Q [M N]]. exists (restricted true Q).
+     split;[|intro C;exact (N (C eq_refl))].
+     clear N. induction fs as [|f t IH];[contradiction|].
+     destruct M as [E|M];[subst;now left|right;now apply IH].
+ - apply cleared. intros k Q M. clear result.
+   induction fs as [|[i p] t IH];[contradiction|].
+   destruct M as [E|M];[injection E as _ ->;intro;discriminate|now apply IH].
+Defined.
 Definition under (a:bool) {P:Prop} (r:ProofOf P):ProofOf (restricted a P).
 Proof.
- refine (proof (map (fun f=>(fst f,restricted a (snd f))) (frontier r)) _ _).
+ refine (proof (map (fun f=>(fst f,restricted a (snd f))) (frontier r)) _ _
+           (checkedUnder a _ (inspect r))).
  - intros H A. apply (discharge r). intros k Q M.
    apply (H k (restricted a Q));[|exact A].
    revert M. generalize (frontier r). intro fs;induction fs as [|f fs IH];cbn;[tauto|].
@@ -125,11 +175,15 @@ Definition takes (v:option bool) (want:bool) :=
  match v with Some b=>if b then want else negb want|None=>false end.
 Definition choose (v yes no:option bool) :=
  match v with Some true=>yes|Some false=>no|None=>None end.
+Definition decideDefined v:{definedBit v}+{~definedBit v}.
+Proof. destruct v as [x|];[left;now exists x|right;intros [b B];discriminate]. Defined.
+Definition decideYes (v:option bool):{v=Some true}+{v<>Some true}.
+Proof. repeat decide equality. Defined.
 Definition branching (k:nat) (v:option bool) {yes no}
  (y:ProofOf (yes=Some true)) (n:ProofOf (no=Some true)):
  ProofOf (choose v yes no=Some true).
 Proof.
- refine (combine (pending k (definedBit v))
+ refine (combine (pending k (definedBit v) (decideDefined v))
      (combine (under (takes v true) y) (under (takes v false) n) _ _ :
         ProofOf (restricted (takes v true) (yes=Some true) /\
                  restricted (takes v false) (no=Some true))) _ _).
@@ -156,16 +210,20 @@ Fixpoint normalize (p:Program) (e:Expression) (xs:history) (base:nat):
 Proof.
  destruct e as [[|]|site|site left right].
  - exact (solved eq_refl).
- - exact (pending base _).
- - exact (pending base _).
+ - exact (pending base _ (decideYes _)).
+ - exact (pending base _ (decideYes _)).
  - exact (branching base (decision p site xs)
      (normalize p left xs (S base)) (normalize p right xs (S base+arity left))).
 Defined.
 (* Reflection is checked at the arguments of the observer, independently
    of the encoder. It is never supplied as a premise to the calculus. *)
-Definition reflectCheck (k:nat) (v:option bool) (P:Prop) (r:ProofOf (v=Some true)):ProofOf P.
+Definition decideImp {A B:Prop} (da:{A}+{~A}) (db:{B}+{~B}):{A->B}+{~(A->B)}.
 Proof.
- refine (combine r (pending k (v=Some true->P)) (fun E K=>K E) _).
+ destruct da as [a|n];[destruct db as [b|m]|];[left;auto|right;auto|left;contradiction].
+Defined.
+Definition reflectCheck (k:nat) (v:option bool) (P:Prop) (d:{P}+{~P}) (r:ProofOf (v=Some true)):ProofOf P.
+Proof.
+ refine (combine r (pending k (v=Some true->P) (decideImp (decideYes v) d)) (fun E K=>K E) _).
  intros H. destruct v as [[|]|];[right;intuition|left;discriminate|left;discriminate].
 Defined.
 
@@ -183,9 +241,9 @@ Arguments trace {D}.
 Definition reduceEquality p e {D:Type} (dec:forall x y:D,{x=y}+{x<>y})
  (original:D) (a:Receipt D):ProofOf (original=reopened a) :=
  let middle:=reflectCheck (S (arity e)) (runExpr p e (trace a))
-               (frozen a=inspected a) (normalize p e (trace a) 1) in
- relay dec (pending 0 (original=frozen a))
-    (relay dec middle (pending (S (S (arity e))) (inspected a=reopened a))).
+               (frozen a=inspected a) (dec _ _) (normalize p e (trace a) 1) in
+ relay dec (pending 0 (original=frozen a) (dec _ _))
+    (relay dec middle (pending (S (S (arity e))) (inspected a=reopened a) (dec _ _))).
 
 Definition keys {P:Prop} (proof:ProofOf P):=map (@fst nat Prop) (frontier proof).
 Lemma found {P} (r:ProofOf P) k:failed (frontier r) k -> member k (keys r).

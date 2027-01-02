@@ -2,11 +2,7 @@
    body. A later restore takes its root and raw occurrences from the
    exact endpoint reached by compact replay. *)
 From Corelib Require Import Lists.ListDef.
-Require Import EditRender Operations Rendering StringEditor Native NativeEdit
- Rank Balance Selection Restriction Damage Origins Pieces Reload Lifetime
- WriteState WriteExec WriteCommit OwnerVersions FragmentState FragmentReplay
- HistorySelection RefHistoryProgram RefHistory SeriesProgram SeriesProjection
- SparseReplay DirectedHistory HistoryWalk RestoreVersion.
+Require Import EditRender Operations Rendering StringEditor Native NativeEdit Rank Balance Selection Restriction Damage Origins Pieces Reload Lifetime WriteState WriteExec WriteCommit OwnerVersions FragmentState HistorySelection RefHistoryProgram RefHistory SeriesProgram SeriesProjection SparseReplay DirectedHistory HistoryWalk RestoreVersion.
 Require SourceSurvival SeamReparse PageSplice PageProvenance TraceHistory
  ReceiptSelection ReceiptProgram ReceiptPublication OwnerAcceptance CapturedRows BoundPublication.
 
@@ -114,17 +110,12 @@ Proof.
  split;[exact W|]. split;[reflexivity|]. split;[|exact (conj P I)].
  exact (grouped _ _ _ _ y _ _ _ _ _ _ _ _ E L H M (checkpoint_ready w _ point)).
 Qed.
-Print Assumptions observed_write.
-Print Assumptions attach.
-Print Assumptions continue.
 
 Definition orient undo s := if undo:bool then s else reverse s.
 Lemma oriented base ceiling capacity undo s :
  invariant base ceiling capacity s ->invariant base ceiling capacity (orient undo s).
 Proof. intro I. destruct undo;[exact I|exact (RestoreVersion.reverse _ _ _ _ _ _ I)]. Qed.
 Lemma orient_doc undo s:doc (orient undo s)=doc s.
-Proof. now destruct undo. Qed.
-Lemma orient_blocks undo s:blocks (orient undo s)=blocks s.
 Proof. now destruct undo. Qed.
 
 Definition allowed permit s :=
@@ -169,4 +160,3 @@ Proof.
    + unfold play. now rewrite P.
    + exact (refused _ _ _ _ _ P A).
 Qed.
-Print Assumptions replay_checked.

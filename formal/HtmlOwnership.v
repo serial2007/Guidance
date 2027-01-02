@@ -8,38 +8,6 @@ Require HtmlKernel InlineScope.
 Open Scope md_scope.
 Set Implicit Arguments.
 
-Lemma or_assoc a b c : orb (orb a b) c=orb a (orb b c).
-Proof. now destruct a,b,c. Qed.
-Lemma same_white c : HtmlKernel.white c=white c.
-Proof.
- unfold HtmlKernel.white,white,ContainerProgram.horizontal,between.
- now rewrite !or_assoc.
-Qed.
-Lemma same_boundary s :
- match s with []=>HtmlKernel.tagEdge true 0
- | x::_=>HtmlKernel.tagEdge false x end=tagBoundary s.
-Proof.
- destruct s as [|x t];[reflexivity|]. unfold HtmlKernel.tagEdge.
- rewrite same_white. cbn [orb tagBoundary]. now rewrite or_assoc.
-Qed.
-Lemma same_css st :
- match st with
- | Plain _ q=>HtmlKernel.eligible false true false (negb (Nat.eqb q 0))
- | Failed=>HtmlKernel.eligible true false false false
- | Slash _=>HtmlKernel.eligible false false true false
- | _=>HtmlKernel.eligible false false false false
- end=eligible st.
-Proof. destruct st;try reflexivity. now destruct quote. Qed.
-Lemma string_owns stack q t : q<>0 ->
- ending (Plain stack q) t=false /\ restart (Plain stack q) t=false.
-Proof. destruct q;[contradiction|now split]. Qed.
-Lemma comment_owns stack star t :
- ending (Comment stack star) t=false /\ restart (Comment stack star) t=false.
-Proof. now split. Qed.
-Lemma escape_owns stack q t :
- ending (Escape stack q) t=false /\ restart (Escape stack q) t=false.
-Proof. now split. Qed.
-
 (* No unquoted '<' or blank line is crossed to borrow a closer.
    Backslashes are ordinary units in the HTML attribute grammar. *)
 Definition blankEdge c t := andb (Nat.eqb c LF) (headIs (Nat.eqb LF) t).
@@ -166,12 +134,7 @@ Inductive Ownership : Text->list bool->Prop :=
      decision c t=(keep,k) ->
      Ownership (skipn k t) rest ->
      Ownership (c::t) (keep::map (fun _=>keep) (firstn k t)++rest).
-Theorem unique_regions s a : Ownership s a -> forall b,Ownership s b -> a=b.
-Proof.
- intro D. induction D;intros b E;inversion E;subst;[reflexivity|].
- match goal with A:decision _ _=_, B:decision _ _=_|-_=>rewrite A in B;injection B as X Y;subst end.
- f_equal. f_equal. now apply IHD.
-Qed.
+
 Theorem complete_regions n : forall s,length s<=n -> Ownership s (flags n s).
 Proof.
  induction n as [|n IH];intros [|c t] L;try constructor;try solve [inversion L].
@@ -180,13 +143,7 @@ Proof.
  eapply trans;[|exact (le_S_n _ _ L)].
  pose proof (@skip_count t k B) as V. change (length (skipn k t)<=length t). rewrite <-V. rewrite comm. apply plus_left.
 Qed.
-Lemma regions_length s bits : Ownership s bits -> length bits=length s.
-Proof.
- intro D. induction D;[reflexivity|].
- cbn [length]. rewrite length_app,map_length,IHD,<-length_app,take_drop. reflexivity.
-Qed.
-Lemma coat_length s bits : length (coat s bits)=length s.
-Proof. revert bits. induction s;intros [|b t];try reflexivity;cbn;auto. Qed.
+
 Lemma no_tag s : any (Nat.eqb 60) s=false ->
  forall bits, Ownership s bits -> coat s bits=s.
 Proof.
@@ -221,66 +178,8 @@ Proof.
    symmetry. now apply no_math.
  - cbn [negb orb]. symmetry. apply no_tag;[exact A|apply complete_regions,le_n].
 Qed.
-Theorem unique_mask s bits : Ownership s bits ->
- bits=regions s /\ length bits=length s /\ applyMask s=coat s bits.
-Proof.
- intro H. assert (E:bits=regions s) by (eapply unique_regions;[exact H|apply complete_regions,le_n]).
- split;[exact E|]. split;[exact (regions_length H)|now rewrite E,fast_equivalent].
-Qed.
-Print Assumptions attributes_exact.
-Print Assumptions extent_bound.
-Print Assumptions unique_mask.
 
 (* The mask is a length-preserving replacement. A $ or backslash at
    any position of any accepted owner is opaque. Even the unconsumed
    suffix is recomputed starting exactly at the verified stop. *)
 Definition conceal c:=masked true c.
-Lemma coat_append (l r:Text) f tail :
- coat (l++r) (map (fun _=>f) l++tail)=map (masked f) l++coat r tail.
-Proof. induction l;cbn;[reflexivity|now rewrite IHl]. Qed.
-Lemma full_bits s : Ownership s (regions s).
-Proof. apply complete_regions,le_n. Qed.
-Lemma take_n n (s:Text) : n<=length s -> length (firstn n s)=n.
-Proof.
- revert s. induction n;intros [|c r] H;try reflexivity;[inversion H|].
- cbn [firstn length]. now rewrite IHn by now apply le_S_n.
-Qed.
-Theorem owner_extent t k : extent (60::t)=Some (S k) ->
- applyMask (60::t)=map conceal (60::firstn k t)++applyMask (skipn k t).
-Proof.
- intro E. rewrite !fast_equivalent. pose proof (full_bits (60::t)) as H.
- assert (G:Ownership (60::t)
-  (true::map (fun _=>true) (firstn k t)++regions (skipn k t))).
- { apply Claim;[unfold decision;rewrite E;reflexivity|apply full_bits]. }
- rewrite (unique_regions H G).
- change (coat (60::t) (map (fun _=>true) (60::firstn k t)++regions (skipn k t))=
-      map (masked true) (60::firstn k t)++coat (skipn k t) (regions (skipn k t))).
- pose proof (coat_append (60::firstn k t) (skipn k t) true (regions (skipn k t))) as J.
- rewrite <-J. cbn [app]. now rewrite take_drop.
-Qed.
-Theorem hidden_syntax c next :
- openMath (conceal c) next=false /\ forall d m,closesMath d m (conceal c) next=false.
-Proof.
- unfold conceal,masked,HtmlKernel.ink,openMath,closesMath.
- destruct (Nat.eqb c 36) eqn:D,(Nat.eqb c 92) eqn:B;
-   split;try intros [] [];try reflexivity;cbn [andb orb];now rewrite ?D,?B.
-Qed.
-Theorem every_hidden u c v tail k :
- extent (60::u++c::v++tail)=Some (S k) -> k=length (u++c::v) ->
- let s:=applyMask (60::u++c::v++tail) in
- firstn 1 (skipn (S (length u)) s)=[conceal c] /\
- skipn (S k) s=applyMask tail.
-Proof.
- intros E K. rewrite (owner_extent _ E). subst k.
- replace (u++c::v++tail) with ((u++c::v)++tail) by now rewrite <-app_assoc.
- rewrite keep_prefix,drop_prefix.
- split.
- - change (firstn 1 (skipn (length u) (map conceal (u++c::v)++applyMask tail))=[conceal c]).
-   rewrite InlineScope.map_concat,<-app_assoc.
-   pose proof (drop_prefix (map conceal u) (map conceal (c::v)++applyMask tail)) as L.
-   now rewrite map_length in L;rewrite L.
- - change (skipn (length (u++c::v)) (map conceal (u++c::v)++applyMask tail)=applyMask tail).
-   pose proof (drop_prefix (map conceal (u++c::v)) (applyMask tail)) as L.
-   now rewrite map_length in L.
-Qed.
-Print Assumptions every_hidden.

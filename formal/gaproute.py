@@ -161,6 +161,11 @@ def blocks(route):
 
 
 def lower(m):
+    doc,sync,install=m["bindBodyOwners"]
+    expect(init(doc,"doc"),("this.page.document",))
+    expect(sync["inner"][0],("!",("this.blockSummary.current","doc")))
+    expect(sync["inner"][1],("this.blockSummary.reset","doc","default"))
+    expect(install,("this.bodyOwners.bind","basis","doc","this.blockSummary","this.bodyBaseline.visible.text","retained"))
     source_bounds(m["bodyGapSpelling"])
     blocks(m["liveGapSource"])
     outside,whole,edge,free=m["ownsGrid"]
@@ -189,7 +194,43 @@ def lower(m):
     call=strip(unique(m["publishOwnedBody"])["inner"][0])["inner"]
     checked(list(map(expr,call[:-1]))==["publishGaps",("rect",),"this.committed",
             "this.bodyBaseline.visible",("text.size",),("&","map"),"rich"],"same visible basis")
-    returned(unique(strip(call[-1])["inner"][-1]["inner"]),("this.bodyGapSpelling","input","text","owners"))
+    returned(unique(strip(call[-1])["inner"][-1]["inner"]),("this.finishGap","input","map","text","owners"))
+    at,owner,chosen,fallback,skip,prior,put,result=m["finishGap"]
+    expect(init(owner,"owner"),("map.ownerAt","at",("+","at","input.change.removed")))
+    record=("operator->","owner")
+    expect(chosen["inner"][0],("&&",("&&",("owner.operator bool",),
+        ("==",(record,"first"),"input.grant.first")),("==",(record,"second"),"input.grant.last")))
+    limits,blocks_,output=chosen["inner"][1]["inner"]
+    checked(declarations(limits)==[("start","input.change.after"),("stop",("+","start","input.change.added"))],
+            "full live receipt")
+    checked(declarations(blocks_)==[(k,((("this.page.document",),"findBlock"),v))
+            for k,v in (("first","start"),("last","stop"))],"same document for both endpoints")
+    expect(output["inner"][0],("completeRange","first","last","start","stop"))
+    returned(output["inner"][1],("writeOwner","first","last","this.page.pureMarkdown"))
+    expect(init(fallback,"value"),("this.bodyGapSpelling","input","text","owners"))
+    invalid,full,l,r,ordinary,grid=m["completeRange"]
+    checked(early(invalid,False)==("||",("!",("first.isValid",)),("!",("last.isValid",))),"two live endpoints")
+    for n,name,where in [(l,"left","first"),(r,"right","last")]:
+        expect(init(n,name),((("construct","QTextCursor",where),"currentTable"),))
+    checked(early(ordinary,True)==("&&",("!","left"),("!","right")),"both endpoints outside frames")
+    returned(grid,("&&",("==","left","right"),
+        ("whole","start","stop",("left.firstPosition",),("left.lastPosition",),False,False)))
+    checked(early(full,False)==("!",("whole","start","stop",("first.position",),
+        ("-",("+",("last.position",),("last.length",)),"1"),
+        ("sameCodeBlock",("first.previous",),"first"),("sameCodeBlock","last",("last.next",)))),
+        "shared block extent including table endpoints")
+    expect(init(at,"at"),"input.change.before")
+    checked(early(skip,"value")==("||",("||",("||",("<=","at","0"),("!=","input.grant.first",
+        ("this.markdown.size",))),("value.isEmpty",)),("value.startsWith","10","default")),
+        "preserve an existing line terminator")
+    expect(init(prior,"prior"),("this.bodyOwners.lineAt",("-","at","1")))
+    edge=("operator->","prior")
+    expect(put["inner"][0],("&&",("&&",("&&",("&&",("prior.operator bool",),(edge,"finalRow")),
+        ("==",((edge,"body"),"last"),("-","at","1"))),
+        ("==",((edge,"enclosure"),"last"),("this.markdown.size",))),
+        ("operator==",("this.bodyBaseline.visible.text.at",("-","at","1")),"10")))
+    expect(put["inner"][1],("value.prepend",("rect",(("end","Code"),"separators"),"10")))
+    returned(result,"value")
     declaration=editor_declaration("../document/sourceformat.h","SourceFormat::tableContinuation",
                                    "VarDecl","tableContinuation")
     marker=json.loads(unique(n["value"] for n in walk(declaration)
@@ -209,12 +250,12 @@ def extract_gap_route():
     expect(render["inner"][-2],"pure")
     returned(unique(render["inner"][-1]["inner"]),((("rect","block","pure",True),"render"),"block","column"))
     return lower(methods("editor/editor.h","Editor",dict(bodyGapSpelling=3,liveGapSource=6,ownsGrid=3,
-                         isolateCellMarkup=4,publishOwnedBody=4)))
+                         isolateCellMarkup=4,publishOwnedBody=4,finishGap=4,completeRange=4,bindBodyOwners=2)))
 
 
 PROGRAM = """From Corelib Require Import Lists.ListDef.
 Require Import EditRender Native Kernel MiddleProgram CellSpellingProgram.
-Require RuleOwnerProgram ParagraphProgram TableWire TableDocument GapBinding OwnerPath ScopeProgram RecoveryPath StructuralProgram SemanticProgram CodeStream.
+Require OwnerSpan FragmentState ReceiptProgram ColumnKernel RuleOwnerProgram ParagraphProgram TableWire TableDocument GapBinding OwnerPath ScopeProgram RecoveryPath StructuralProgram SemanticProgram CodeStream.
 
 Definition collision a b:=andb (Nat.eqb a b)
  (fold_right (fun c hit=>orb (Nat.eqb a c) hit) false (@alphabet@)).
@@ -322,8 +363,46 @@ Definition perRow w start stop first last_ b:=
 Record Body:=body {
  atStart:nat; atStop:nat; erased:bool; firstRaw:option nat; lastRaw:option nat;
  startRow:Row; endPos:nat; verbatim:bool; sourceOrBound:bool; visits:list Row;
- firstField:option Cell; spans:RecoveryPath.CodeEdges; owners:list Address
+ firstField:option Cell; spans:RecoveryPath.CodeEdges; owners:list Address; virtualExit:bool; slot:option (nat*nat); currentRows:FragmentState.Blocks;
+ endFrame:option Grid; firstBlock:ReceiptProgram.BlockView; lastBlock:ReceiptProgram.BlockView
 }.
+Definition terminal (old source:Text) rows i:=
+ match i with
+ | 0=>false
+ | S j=>match ReceiptProgram.readLine rows j with
+   | Some prior=>andb (andb (andb (ReceiptProgram.finalRow prior)
+         (Nat.eqb (ReceiptProgram.bodyEnd prior) j))
+         (Nat.eqb (snd (ReceiptProgram.enclosure prior)) (length source))) (Nat.eqb (get old j) LF)
+   | None=>false end end.
+Definition leading source point b (value:Text):Text:=
+ match value with
+ | []=>[]
+ | ch::_=>if andb (andb (Nat.eqb point (length (source:Text))) (negb (Nat.eqb ch LF))) (virtualExit b)
+    then BreakProgram.breaks (fst (RuleOwnerProgram.endOf RuleOwnerProgram.KCode)) else [] end.
+Definition finish source point b (value:Text) := leading source point b value++value.
+Definition firstLocation b:=OwnerSpan.locate 0 (atStart b) (currentRows b).
+Definition lastLocation b:=OwnerSpan.locate 0 (atStop b) (currentRows b).
+Definition fullWrite w b:=
+ match firstLocation b,lastLocation b with
+ | Some (l,_),Some (r,_)=>writeOwner w l r
+ | _,_=>[] end.
+Definition completeRange b:=
+ match firstLocation b,lastLocation b with
+ | Some (lo,_),Some (_,hi)=>
+   let first_:=firstBlock b in let last_:=lastBlock b in
+   andb (ColumnKernel.whole (atStart b) (atStop b) lo hi
+          (andb (ReceiptProgram.inCode first_) (Nat.ltb (fst (ReceiptProgram.codeLimits first_)) lo))
+          (andb (ReceiptProgram.inCode last_) (Nat.ltb hi (snd (ReceiptProgram.codeLimits last_)))))
+   (match frame (startRow b),endFrame b with
+   | None,None=>true
+   | Some l,Some r=>andb (Nat.eqb (table (name (field l))) (table (name (field r))))
+     (ColumnKernel.whole (atStart b) (atStop b) (firstPos l) (lastPos l) false false)
+   | _,_=>false end)
+ | _,_=>false end.
+Definition entire a z b :=
+ match slot b with
+ | None=>false
+ | Some (l,r)=>andb (andb (Nat.eqb l a) (Nat.eqb r z)) (completeRange b) end.
 Definition ownsRow source l r b :=
  let first:=startRow b in
  andb (negb (ordinaryRow first))
@@ -381,4 +460,7 @@ Definition bodyGap source start stop w b read candidates :=
            put l r (if verbatim b then value else isolate source l r (spans b) value)
    end else general
  end.
+Definition publishGap source a z w b read windows :=
+ if entire a z b then fullWrite w b
+ else finish source a b (bodyGap source a z w b read windows).
 """

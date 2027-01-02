@@ -5,6 +5,8 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/Intrinsics.h>
+#include <llvm/Support/JSON.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/raw_ostream.h>
@@ -42,8 +44,11 @@ int main(int argc,char **argv) {
   auto input=load(argv[1],a),out=load(argv[2],b);
   auto *mark=out->getFunction("guidance_observe_pc");
   auto *inspect=out->getFunction("guidance_observe_comparison");
-  unsigned comparison,leftSlot,rightSlot;
-  require(bool(std::cin>>comparison>>leftSlot>>rightSlot) && inspect,"missing comparison channel");
+  auto *document=out->getFunction("guidance_observe_document");
+  unsigned comparison,leftSlot,rightSlot,frozen,slot,decode,resumed;
+  unsigned seenViews=0;
+  CallBase *reader=nullptr;
+  require(bool(std::cin>>comparison>>leftSlot>>rightSlot>>frozen>>slot>>decode>>resumed) && inspect && document,"missing comparison channel");
   bool seenComparison=false;
   auto *word=out->getFunction("guidance_observe_word");
   auto *begin=out->getFunction("guidance_observe_enter");
@@ -52,6 +57,7 @@ int main(int argc,char **argv) {
   std::string name;
   unsigned base,count,d0,d1,w0,w1,total=0,controls=0,native=0,words=0,booleans=0;
   std::set<Function*> covered;
+  json::Array localSymbols;
   while (std::cin>>base>>count>>d0>>d1>>w0>>w1>>name) {
     auto *fn=out->getFunction(name);
     require(fn && covered.insert(fn).second,"missing or duplicate observed definition");
@@ -64,7 +70,7 @@ int main(int argc,char **argv) {
         auto *c=dyn_cast<CallInst>(&inst);
         if (!c) continue;
         auto *f=c->getCalledFunction();
-        if (f!=mark && f!=inspect && f!=word && f!=begin && f!=end) continue;
+        if (f!=document && f!=mark && f!=inspect && f!=word && f!=begin && f!=end) continue;
         require(c->doesNotThrow(),"probe may unwind");
         if (f==word) {
           require(c->arg_size()==3,"incompatible ABI observation");
@@ -100,7 +106,7 @@ int main(int argc,char **argv) {
       CallInst *probePair=nullptr;
       unsigned observedAt=0;
       std::vector<std::pair<unsigned,CallInst*>> markers;
-      std::vector<std::pair<unsigned,CallInst*>> returns,actuals;
+      std::vector<std::pair<unsigned,CallInst*>> returns,actuals,documents;
       for (auto &inst:bb) {
         if (!injected.count(&inst)) {code.push_back(&inst);continue;}
         erase.push_back(&inst);
@@ -112,6 +118,7 @@ int main(int argc,char **argv) {
           probePair=c;
           observedAt=code.size();
         }
+        if (f==document) documents.emplace_back(code.size(),c);
         if (f==mark) markers.emplace_back(code.size(),c);
         if (f==word) actuals.emplace_back(code.size(),c);
         if (f==end) returns.emplace_back(code.size(),c);
@@ -126,7 +133,7 @@ int main(int argc,char **argv) {
       require(code.size()==markers.size(),"missed instruction");
       unsigned lead=0;
       while (lead<code.size() && (isa<PHINode>(code[lead]) || code[lead]->isEHPad())) ++lead;
-      unsigned used=0,seen=0;
+      unsigned used=0,seen=0,views=0;
       for (unsigned i=0;i<code.size();++i,++pc) {
         auto *op=code[i];
         auto [pos,c]=markers[i];
@@ -160,6 +167,30 @@ int main(int argc,char **argv) {
           require(h && h->getOperand(0)==choice,"condition differs from control operand");
           ++controls;
         } else {literal(c,1,0);literal(c,2,0);}
+        if (pc==decode) {
+          require(!reader && isa<CallBase>(op),"ambiguous decoder");
+          reader=cast<CallBase>(op);
+        }
+        if (pc==frozen || pc==resumed) {
+          require(views<documents.size(),"missing document read");
+          auto [at,probe]=documents[views++];
+          require(at==i && probe->arg_size()==2 && c->comesBefore(probe) && probe->comesBefore(op),
+                  "document read at wrong instruction");
+          literal(probe,0,pc);
+          auto *source=probe->getArgOperand(1);
+          if (pc==frozen) {
+            auto *call=dyn_cast<CallBase>(op);
+            require(!seenViews && call && slot<call->arg_size() && source==call->getArgOperand(slot),
+                    "wrong snapshot operand");
+          } else {
+            require(seenViews==1 && reader && source==reader && reader->getFunction()==fn,
+                    "wrong resumed document");
+            if (auto *inv=dyn_cast<InvokeInst>(reader))
+              require(i==0 && inv->getNormalDest()==&bb,"not the native normal continuation");
+            else require(i>0 && code[i-1]==reader,"not the next instruction after reader");
+          }
+          ++seenViews;
+        }
         if (pc==comparison) {
           auto *call=dyn_cast<CallBase>(op);
           require(call && call->getCalledFunction() && call->getType()->isIntegerTy(1) &&
@@ -172,8 +203,9 @@ int main(int argc,char **argv) {
           seenComparison=true;
           probePair=nullptr;
         }
-        if (w1 && (pc==base || isa<ReturnInst>(op))) {
-          require(w1==1 && fn->hasParamAttribute(0,Attribute::StructRet),"unknown output object");
+        if ((w1 || d1) && (pc==base || isa<ReturnInst>(op))) {
+          if (w1) require(!d1 && w1==1 && fn->hasParamAttribute(0,Attribute::StructRet),"unknown output object");
+          else require(d1==fn->arg_size()+1 && fn->getReturnType()->isPointerTy(),"unknown direct result");
           auto *prior=c;
           const unsigned size=pc==base ? fn->arg_size() : 1;
           for (unsigned k=0;k<size;++k) {
@@ -183,7 +215,7 @@ int main(int argc,char **argv) {
             prior=probe;
             literal(probe,0,pc);literal(probe,1,k);
             auto *value=probe->getArgOperand(2);
-            auto *arg=fn->getArg(k);
+            Value *arg=pc!=base && d1 ? cast<ReturnInst>(op)->getReturnValue() : fn->getArg(k);
             auto *ty=arg->getType();
             if (ty->isPointerTy()) {
               require(isa<PtrToIntInst>(value) && out->getDataLayout().getPointerTypeSizeInBits(ty)==64,
@@ -194,21 +226,42 @@ int main(int argc,char **argv) {
               value=cast<ZExtInst>(value)->getOperand(0);
             } else require(ty->isIntegerTy(64),"invalid ABI width");
             auto *frozen=dyn_cast<FreezeInst>(value);
-            require(frozen && frozen->getOperand(0)==arg,"wrong source formal");
+            require(frozen && frozen->getOperand(0)==arg,"wrong source operand");
             ++words;
           }
+        }
+        if (auto *call=dyn_cast<CallInst>(op);
+            call && call->getIntrinsicID()==Intrinsic::threadlocal_address) {
+          auto *global=dyn_cast<GlobalVariable>(call->getArgOperand(0));
+          require(global && global->isThreadLocal() && seen<actuals.size(),"untracked TLS operand");
+          auto [where,probe]=actuals[seen++];
+          require(where==i+1 && op->comesBefore(probe) && i+1<markers.size() &&
+                  probe->comesBefore(markers[i+1].second),"misplaced TLS result");
+          literal(probe,0,pc);literal(probe,1,0);
+          auto *castOp=dyn_cast<PtrToIntInst>(probe->getArgOperand(2));
+          require(castOp && out->getDataLayout().getPointerTypeSizeInBits(op->getType())==64,
+                  "invalid TLS address projection");
+          auto *freeze=dyn_cast<FreezeInst>(castOp->getOperand(0));
+          require(freeze && freeze->getOperand(0)==op,"expected the intrinsic result");
+          localSymbols.push_back(json::Object{{"pc",pc},{"symbol",global->getName()}});
         }
         if ((d0 || w0 || w1) && isa<ReturnInst>(op)) {
           require(token && used<returns.size(),"missing normal return");
           auto [at,exit]=returns[used++];
           require(at==i && exit->getArgOperand(0)==token && c->comesBefore(exit) &&
-                  (!w1 || actuals.at(seen-1).second->comesBefore(exit)),
+                  (!(w1 || d1) || actuals.at(seen-1).second->comesBefore(exit)),
                   "return probe belongs to another invocation");
           literal(exit,1,base);literal(exit,2,pc);
-          port(exit,3,fn,d1);port(exit,4,fn,w1);
+          if (d1==fn->arg_size()+1) {
+            require(fn->getReturnType()->isPointerTy() &&
+                    exit->getArgOperand(3)==cast<ReturnInst>(op)->getReturnValue(),
+                    "wrong displayed document result");
+          } else port(exit,3,fn,d1);
+          port(exit,4,fn,w1);
           ++native;
         }
       }
+      require(views==documents.size(),"unexpected document observation");
       require(!probePair,"orphan comparison probe");
       require(seen==actuals.size(),"extra argument observations");
       require(used==returns.size(),"stray return");
@@ -220,8 +273,8 @@ int main(int argc,char **argv) {
       (*it)->eraseFromParent();
     }
   }
-  require(std::cin.eof() && total && native && seenComparison,"invalid observation map");
-  for (auto *hook:{mark,word,begin,end,inspect}) {
+  require(std::cin.eof() && total && native && seenViews==2 && seenComparison,"invalid observation map");
+  for (auto *hook:{mark,word,begin,end,inspect,document}) {
     require(hook->use_empty() && hook->isDeclaration(),"unowned probe");
     hook->eraseFromParent();
   }
@@ -238,5 +291,6 @@ int main(int argc,char **argv) {
   }
   outs()<<"{\"functions\":"<<covered.size()<<",\"instructions\":"<<total
         <<",\"boolean_returns\":"<<booleans<<",\"comparison\":"<<comparison<<",\"abi_words\":"<<words<<",\"control_operands\":"<<controls<<",\"returns\":"<<native
-        <<",\"erased_bytes\":"<<before.size()<<"}\n";
+        <<",\"documents\":["<<frozen<<","<<slot<<","<<decode<<","<<resumed<<"]"
+        <<",\"tls\":"<<json::Value(std::move(localSymbols))<<",\"erased_bytes\":"<<before.size()<<"}\n";
 }

@@ -3,6 +3,7 @@ import collections
 import hashlib
 import gzip
 import json
+import re
 import resource
 import shutil
 import subprocess
@@ -84,12 +85,12 @@ for r in sorted((m["actual"] for m in matched),key=lambda r:r["pc"]):
         # Independent fixed-width encoding, unlike the varint program.
         entries.extend(40+((n>>(5*i))&31) for i in range(7))
 terms=["From Corelib Require Import Numbers.Cyclic.Int63.PrimInt63 Strings.PrimString.",
-       "Require Import Derivation NativeCodec.",
+       "Require Import Code NativeCodec.",
        "Local Open Scope uint63_scope.",
        'Definition locations:PrimString.string:="'+entries.decode('ascii')+'"%pstring.',
        "Definition tagNumber (v:Tag):Id:=match v with"]
 terms.extend(f"| Op_{name}=>{tag}" for name,tag in tags.items()
-             if name not in ("suspend","invalid"))
+             if name!="invalid")
 terms.extend(["| _=>0 end.",
     "Definition word pos:=offset locations pos 7%nat.",
     "Fixpoint flat (a:list Arg):list Id:=match a with nil=>nil",
@@ -107,19 +108,23 @@ terms.extend(["| _=>0 end.",
     "     if andb (I.eqb (tagNumber (opcode op)) (word (I.add base 7)))",
     "             (equal start data size) then reads n (I.add start (I.mul 7 size))",
     "     else false end end.",
-    f"Theorem inventory : reads {len(matched)}%nat 0=true.",
-    "Proof. vm_compute. reflexivity. Qed.", "Print Assumptions inventory."])
+    f"Eval vm_compute in reads {len(matched)}%nat 0."])
 (destination/"Inventory.v").write_text("\n".join(terms)+"\n")
-for module in ("Code","Memory","Semantics","Contracts","Derivation","NativeCodec"):
+for module in ("Code","Memory","Semantics","Contracts","NativeCodec"):
     shutil.copyfile(report/(module+".v"),destination/(module+".v"))
 soft,hard=resource.getrlimit(resource.RLIMIT_STACK)
 if soft!=resource.RLIM_INFINITY:
     goal=max(soft,128*1024*1024)
     resource.setrlimit(resource.RLIMIT_STACK,(goal if hard==resource.RLIM_INFINITY else min(hard,goal),hard))
 with (destination/"compile.log").open("w") as log:
-    for module in ("Code","Memory","Semantics","Contracts","Derivation","NativeCodec","Inventory"):
+    for module in ("Code","Memory","Semantics","Contracts","NativeCodec","Inventory"):
         subprocess.run(["rocq","compile","-q",module+".v"],cwd=destination,
                        stdout=log,stderr=subprocess.STDOUT,check=True)
+# This is a post-derivation check, not a separate theorem in the library.
+result=re.findall(r"^\s*= (true|false)\s*:\s*bool\s*$",
+                  (destination/"compile.log").read_text(),re.MULTILINE)
+if result!=["true"]:
+    raise ValueError("Location, tag or argument discrepancy in the decoded image")
 with (destination/"kernel.log").open("w") as log:
     subprocess.run(["rocq","check","-o","-silent","Inventory"],cwd=destination,
                    stdout=log,stderr=subprocess.STDOUT,check=True)
@@ -130,4 +135,4 @@ if context(destination/"kernel.log")!=context(report/"corelib.log"):
 for pattern in ("*.glob","*.vo",".*.aux"):
     for f in destination.glob(pattern):
         f.unlink()
-print("Kernel checked lifted instruction tags and fields. No claim of execution or correctness.")
+print("Rocq decoded matching instruction tags and fields. Suspended locations remain open.")

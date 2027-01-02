@@ -55,14 +55,14 @@ Qed.
 Definition preimage {A B:Type} (f:A->B) (x y:A)
  (r:ProofOf (x=y)):ProofOf (f x=f y).
 Proof.
- refine (proof (frontier r) _ _).
+ refine (proof (frontier r) _ _ (inspect r)).
  - intro H;now rewrite (discharge r H).
  - intro N;apply (explain r). intro E;apply N;now rewrite E.
 Defined.
 
 Definition transportLeft {A:Type} {x y z:A} (E:x=y) (r:ProofOf (y=z)):ProofOf (x=z).
 Proof.
- refine (proof (frontier r) _ _).
+ refine (proof (frontier r) _ _ (inspect r)).
  - intro H. exact (eq_trans E (discharge r H)).
  - intro N. apply (explain r). intro Y;exact (N (eq_trans E Y)).
 Defined.
@@ -86,13 +86,15 @@ Proof.
 Qed.
 Definition native (a:Run D) events :=
  observe a (recording (decodedPC plan) (decodedReg plan) events).
+Definition sameCoordinate (x y:option Coordinate):{x=y}+{x<>y}.
+Proof. repeat decide equality. Defined.
 Definition chainProof d (a:Run D) events : ProofOf (Some d=native a events).
 Proof.
  pose (sub:=proofPlan p plan D dec d a).
  pose (stamp:=recording (decodedPC plan) (decodedReg plan) events).
  refine (relay (option_dec dec) sub _).
  refine (transportLeft (exit_read d a)
-   (preimage (observe a) (exitCoordinate d a) stamp (pending (Datatypes.length (keys sub)) _))).
+   (preimage (observe a) (exitCoordinate d a) stamp (pending (Datatypes.length (keys sub)) _ (sameCoordinate _ _)))).
 Defined.
 Definition stableNative ids:=forall d a events,keys (chainProof d a events)=ids.
 Definition requirement k d a events :=
@@ -102,17 +104,6 @@ Lemma collect ids (fixed:stableNative ids) d a es:
 Proof.
  intros H k Q M. refine (H k _ Q M). rewrite <-(fixed d a es). now apply (named _ _ Q).
 Qed.
-Theorem physical_sufficient ids (fixed:stableNative ids) d a es:
- (forall k,member k ids->requirement k d a es) -> native a es=Some d.
-Proof. intro H. symmetry. exact (discharge _ (collect ids fixed d a es H)). Qed.
-Definition physical_failure ids (fixed:stableNative ids) d a es
- (N:native a es<>Some d):{k:nat|member k ids /\ ~requirement k d a es}.
-Proof.
- destruct (explain (chainProof d a es) (fun E=>N (eq_sym E))) as [k F].
- exists k. split.
- - rewrite <-(fixed d a es);now apply found.
- - destruct F as [Q [M H]]. intro K. exact (H (K _ M)).
-Defined.
 Theorem model_sufficient ids (fixed:stableNative ids) d a es:
  (forall k,member k ids->requirement k d a es) ->
  satisfies (frontier (proofPlan p plan D dec d a)).

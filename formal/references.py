@@ -282,15 +282,15 @@ def owner(m):
     expect(held["inner"][0],("&&",("&&",("right.operator bool",),("sourceLine",("document.findBlock",a))),
         ("operator==",("body.sliced",a,("-",z,a)),"line")))
     capture,_,move,resume=held["inner"][1]["inner"]
-    pair=("this.lines.append",("fields",("operator*","right"),("operator*","left"),*("fieldDefault",)*5))
+    pair=("this.lines.append",("fields",("operator*","right"),("operator*","left"),*("fieldDefault",)*6))
     expect(capture,pair)
     expect(move,("=","y","probe"))
     checked(resume["kind"]=="ContinueStmt","held row counted twice")
-    expect(rows[9]["inner"][0],("&&",("&&",("!","delimiter"),("!","display")),"silent"))
-    checked(rows[9]["inner"][1]["inner"][-1]["kind"]=="ContinueStmt","invisible markup consumed a body row")
-    expect(init(rows[-4],"right"),("operator()","next","body","y","default"))
+    expect(rows[10]["inner"][0],("&&",("&&",("!","delimiter"),("!","display")),"silent"))
+    checked(rows[10]["inner"][1]["inner"][-1]["kind"]=="ContinueStmt","invisible markup consumed a body row")
+    expect(init(rows[-5],"right"),("operator()","next","body","y","default"))
     expect(rows[-1],pair)
-    gate,carry=rows[10]["inner"]
+    gate,carry=rows[11]["inner"]
     expect(gate,("!","delimiter"))
     bound,advance=unique(carry["inner"])["inner"]
     last=arrow("left","last")
@@ -302,7 +302,7 @@ def owner(m):
     expect(init(lf,"lf"),("construct","int",("raw.indexOf","10","past","default")))
     expect(extend,("=",last,("if",("<","lf","0"),("construct","int",("raw.size",)),"lf")))
     expect(move,("=","x",("+",last,"1")))
-    handle,body=rows[-2]["inner"]
+    handle,body=rows[-3]["inner"]
     boundary=arrow("left","last")
     expect(handle,("&&",("&&",("!","delimiter"),("!","display")),
               ("||",("!","document"),("!",("sourceLine",("document.findBlock",arrow("right","first")))))))

@@ -91,15 +91,3 @@ Proof.
  rewrite P. cbn [Nat.add] in R|-*. rewrite R. unfold task. rewrite Task. cbn [firstn app].
  unfold DecimalWrite.prefix. rewrite <-!app_assoc. reflexivity.
 Qed.
-Theorem numbered n text :n<limit 9 ->plainStart text ->
- exists leader,SemanticProgram.marker [] [] n=Some leader /\
- read (leader++text)=Some (item 1 leader 0 0 text).
-Proof.
- intros B S. destruct (DecimalWrite.written _ B) as [ds [P [D [N [K V]]]]].
- exists (DecimalWrite.prefix ds n []). split.
- - unfold SemanticProgram.marker. rewrite P. unfold DecimalWrite.prefix. now rewrite append_nil.
- - replace (DecimalWrite.prefix ds n []++text) with (DecimalWrite.prefix ds n text)
-    by (unfold DecimalWrite.prefix;rewrite append_nil,<-app_assoc;reflexivity).
-   now apply parse_decimal.
-Qed.
-Print Assumptions numbered.

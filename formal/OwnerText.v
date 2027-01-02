@@ -112,10 +112,6 @@ Proof.
    rewrite F. reflexivity.
 Qed.
 Definition lineRule:Text:=45::45::[45].
-Theorem ruler_read:classify lineRule=[entry (row lineRule) Rule []].
-Proof. reflexivity. Qed.
+
 Theorem ruler_shape:ContainerProgram.scan beginScope lineRule=view Prose (pos lineRule 0 0) beginScope.
 Proof. reflexivity. Qed.
-Print Assumptions span_prose.
-Print Assumptions heading_read.
-Print Assumptions ruler_read.

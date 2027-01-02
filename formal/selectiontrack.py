@@ -137,7 +137,7 @@ def line_edit(page):
     early_exit=ordinary[4]["inner"][1]["inner"]
     expect(early_exit[1],("this.placeLineCaret","c"))
     settle(*early_exit[2:4])
-    expect(key[-1]["inner"][0],"splitBody")
+    expect(key[-1]["inner"][0],("||","lineBreak",("&&","erase",("this.layoutTimer.isActive",))))
     settle(*key[-1]["inner"][1]["inner"])
     condition,body=page["handleCodeBlockKeyPress"][12]["inner"]
     expect(condition,"lineBreak")

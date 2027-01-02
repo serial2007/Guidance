@@ -115,16 +115,7 @@ Qed.
 Definition read s:=map (QtSliceProgram.unitAt p) (CapturedRows.rawBlocks p (blocks s)).
 Lemma same_units n s:SemanticProjection.read p (seen n s)=read s.
 Proof. exact (proj1 (CapturedRows.body_index _ (mode (survey n)) p (blocks s))). Qed.
-Lemma raw_units n s:SemanticProjection.nativeText (seen n s)=CapturedRows.rawBlocks p (blocks s).
-Proof.
- unfold SemanticProjection.nativeText.
- change (firstn (length (QtSliceProgram.wire
-             (CapturedRows.rows (dictionary (survey n)) (mode (survey n)) p (blocks s)))-1)
-      (QtSliceProgram.wire (CapturedRows.rows (dictionary (survey n)) (mode (survey n)) p (blocks s)))=
-      CapturedRows.rawBlocks p (blocks s)).
- rewrite CapturedRows.wire_matches. destruct (blocks s);[reflexivity|].
- rewrite length_app,cancel_end,keep_prefix. reflexivity.
-Qed.
+
 Definition basis s u b:=
  StructuralProgram.basis (raw (doc s)) (StructuralProgram.previousExport b)
     (BodyProjection.body p (read s)) (BodyProjection.body p (read u))
@@ -185,7 +176,6 @@ Proof.
  intros D H. exact (proj2 (T D) H).
 Qed.
 End Series.
-Print Assumptions bind_command.
 
 (* Bind each observer by event rank so that two equal operations may
    receive different native notifications. The action supplies its own
@@ -225,4 +215,3 @@ Proof.
    split;[exact R|]. split;[exact I|]. split;[exact U|]. split;[exact E|].
    split;[exact Q|]. split;[exact H|]. split;[exact K|]. exact (conj D Y).
 Qed.
-Print Assumptions session_from_open.

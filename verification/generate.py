@@ -20,6 +20,8 @@ INTRINSICS = {
         ("uadd.with.overflow","uadd_overflow"), ("umul.with.overflow","umul_overflow"),
         ("ctlz","ctlz"),("cttz","cttz"))},
 }
+FLOAT_INTRINSICS={"llvm.fmuladd.f64":10,"llvm.ceil.f64":11,"llvm.floor.f64":12,"llvm.round.f64":13}
+ARITHMETIC={"fadd":1,"fsub":2,"fmul":3,"fdiv":4,"sitofp":5,"uitofp":6,"fneg":7}
 PURE = set("add sub mul sdiv udiv urem srem shl ashr lshr and xor or zext sext trunc "
            "ptrtoint inttoptr select unreachable resume ret phi br switch extractvalue "
            "insertvalue".split())
@@ -59,7 +61,11 @@ def lower(r, functions):
         landing=succ[1]+1 if op=="invoke" else 0
         if r.get("bundles") or r.get("musttail"):
             why="nonstandard call ABI"
-        elif r["mode"]=="qt":
+        elif op=="call" and r["mode"]=="intrinsic" and r.get("binary64") and r["callee"] in FLOAT_INTRINSICS:
+            op,x="fmath",FLOAT_INTRINSICS[r["callee"]]
+        elif op=="call" and r["mode"]=="intrinsic" and r.get("binary64") and r["callee"]=="llvm.is.fpclass.f64":
+            op,x="fpint",9
+        elif r["mode"] in ("qt","library","tex"):
             c=r["contract"]
             def descriptor(a):
                 flags=sum(int(a.get(key,False))<<i for i,key in
@@ -67,24 +73,33 @@ def lower(r, functions):
                 return [flags,a["bytes"],a["align"],0]
             flags=sum(int(c[key])<<i for i,key in enumerate(("nounwind","noreturn","readonly")))
             fields=descriptor(c["result"])
-            fields[3]=flags
+            fields[3]=flags | c["storage"]
             for value,desc in zip(args,c["params"],strict=True):
                 data=operand(value)
                 if data is None:
-                    why="unsupported Qt operand "+value["constant"][:100]
+                    why="unsupported library operand "+value["constant"][:100]
                     break
                 fields.extend(descriptor(desc)+data)
             if not why:
-                return "qt",[r["block"],r["dst"],r["bits"],c["symbol"],normal,landing,*fields],None
-        elif r.get("standardFree") and op=="call":
-            op="free"
+                return ("library" if r["mode"]=="tex" else r["mode"]),[r["block"],r["dst"],r["bits"],c["symbol"],normal,landing,*fields],None
+        elif op=="call" and r["mode"]=="intrinsic" and r.get("invariantSize") and "global" in args[1]:
+            op,x,y="protect",normal,r["invariantSize"]
+        elif (op=="call" and r["mode"]=="intrinsic" and r.get("threadSymbol") and
+              r["bits"]==64 and len(args)==1 and set(args[0])=={"global","bits"} and args[0]["bits"]==64):
+            op="tls"
         elif r["mode"]=="indirect":
             op="indirect"
             x,y,z=r["signature"],normal,landing
             args.insert(0,r["address"])
         elif r["mode"]=="direct":
             fn=functions[r["target"]]
-            if fn["variadic"] or len(fn["inputs"])!=len(args):
+            # A variadic declaration can be called with just its fixed
+            # parameters. No slots are invented for absent arguments.
+            # An actual va_arg, unsupported operand or extra argument
+            # still blocks the corresponding instruction.
+            if (len(fn["inputs"])!=len(args) or
+                (fn["variadic"] and (not r.get("fixedOnly") or
+                 [a["bits"] for a in args]!=[a["bits"] for a in fn["inputs"]]))):
                 why="variable or mismatched arguments"
             else:
                 x,y,z=fn["entry"],normal,landing
@@ -107,6 +122,12 @@ def lower(r, functions):
             x,y=r["align"],r["ordering"]
         else:
             why="unsupported atomic read-modify-write"
+    elif op=="store" and "record" in r and not r["ordered"]:
+        op="record"
+        x,y=r["align"],args[0]["bits"]
+        args=[args[1]]
+        for field in r["record"]:
+            args.extend((constant(field["offset"]),field["value"]))
     elif op in ("load","store"):
         if r["ordered"]:
             w=r["bits"] if op=="load" else args[0]["bits"]
@@ -125,6 +146,29 @@ def lower(r, functions):
             for item in r["terms"]:
                 args.extend((item["arg"],constant(item["stride"])))
             x=int(r["bounds"])
+    elif op=="fptrunc" and r.get("binary64") and r["bits"]==32:
+        op="narrow"
+    elif op=="fptosi" and r.get("binary64") and 0<r["bits"]<=64:
+        op,x="fpint",8
+    elif op in ARITHMETIC:
+        widths=[a["bits"] for a in args]
+        if not r.get("binary64") or r["bits"]!=64:
+            why="non-binary64 or non-IEEE arithmetic"
+        elif op in ("sitofp","uitofp") and not (len(widths)==1 and 0<widths[0]<=64):
+            why="unsupported integer conversion width"
+        elif op in ("fadd","fsub","fmul","fdiv") and widths!=[64,64]:
+            why="unsupported floating operands"
+        elif op=="fneg" and widths!=[64]:
+            why="unsupported floating operand"
+        else:
+            x=ARITHMETIC[op]
+            op="fmath"
+    elif op=="fcmp":
+        if (r.get("binary64") and r["bits"]==1 and len(args)==2 and
+                all(a["bits"]==64 for a in args) and 0<=r["fpMask"]<16):
+            x=r["fpMask"]
+        else:
+            why="non-binary64 or non-IEEE floating comparison"
     elif op=="icmp":
         if "predicate" not in r:
             # Only equality/inequality of ordinary lowered pointers is
@@ -135,7 +179,9 @@ def lower(r, functions):
     elif op in ("insertvalue","extractvalue"):
         x,y=r["shift"],r["fieldBits"]
     elif op=="landingpad":
-        if r["clauses"] or not r["cleanup"]:
+        if r.get("pointerOnly") and r["bits"]==128:
+            op="catch"
+        elif r["clauses"] or not r["cleanup"]:
             why="exception matching personality"
     elif op=="switch":
         x=succ[0]
@@ -154,6 +200,8 @@ def lower(r, functions):
     fields=[]
     for v in args:
         data=operand(v)
+        if data is None and op=="phi" and v.get("constant","").endswith(" undef"):
+            data=[4,v["bits"],0,0]
         if data is None:
             why=why or ("constant "+v["constant"][:120])
             break
@@ -202,8 +250,11 @@ def translate(graph, out, channels):
     pointers=bytearray()
     tally=Counter()
     boundaries=[]
+    deferred=[]
+    exact_only=[]
     endpoints=[]
     contracts={}
+    libraries={}
     origins=Counter()
     count=0
     # These names select the comparison against the preceding artifact
@@ -228,6 +279,17 @@ def translate(graph, out, channels):
                 block=r["block"]
                 rank+=1
             op,data,reason=lower(r,functions)
+            if op=="fmath" and r["op"] in ("sitofp","uitofp") and r["args"][0]["bits"]>53:
+                exact_only.append(dict(pc=count,owner=fn["symbol"],block=rank,offset=count-block,
+                    source=r["location"],op=r["op"],operand=r["args"][0]))
+            if op=="phi":
+                for incoming,arg in zip(r["incoming"],r["args"],strict=True):
+                    if arg.get("constant","").endswith(" undef"):
+                        deferred.append(dict(pc=count,owner=fn["symbol"],block=rank,offset=count-block,
+                            incoming=incoming,source=r["location"],operand=arg))
+            if op=="library":
+                c=r["contract"]
+                libraries.setdefault(c["symbol"],dict(name=r["callee"],scope=r["mode"],origin=c["origin"],storage=c["storage"],calls=[]))["calls"].append(count)
             if op=="qt":
                 c=r["contract"]
                 origin=c["origin"]
@@ -255,12 +317,15 @@ def translate(graph, out, channels):
         raise ValueError("empty program")
     if len(pointers)!=count*6:
         raise ValueError("lost PC")
+    (out/"exact-only.json").write_text(json.dumps(exact_only,indent=1)+"\n")
+    (out/"deferred.json").write_text(json.dumps(deferred,indent=1)+"\n")
     (out/"boundaries.json").write_text(json.dumps(boundaries,indent=1)+"\n")
     (out/"endpoints.json").write_text(json.dumps(endpoints,indent=1)+"\n")
+    (out/"library-contracts.json").write_text(json.dumps(libraries,indent=1)+"\n")
     (out/"qt-contracts.json").write_text(json.dumps(contracts,indent=1)+"\n")
     (out/"opcodes.json").write_text(json.dumps(kinds,indent=1)+"\n")
     src=["From Corelib Require Import Numbers.Cyclic.Int63.PrimInt63 Strings.PrimString.",
-         "Require Import Code Memory Semantics Contracts Derivation.",
+         "Require Import Code Memory Semantics Contracts.",
          "Local Open Scope uint63_scope.",
          f"Definition dictionary (n:int):Tag :="]
     for op,tag in kinds.items():
@@ -277,18 +342,7 @@ def translate(graph, out, channels):
         src.append(f" ({pc},{seq})::")
     src.extend([" nil.",f"Definition offsets:PrimString.string:={literal(pointers)}.",
                 f"Definition stream:PrimString.string:={literal(text)}.",
-                f"Definition image:=program {count} offsets stream dictionary linked_slots abiChannels.",
-                "Definition entry_goal:=derive image.",
-                "Definition raw_conditions:=conditions image.",
-                "Definition obligations:=at_address image.",
-                "Definition instruction_reduction:=specialize_all image.",
-                "Definition missing_semantics:=blocked image.",
-                "Definition qt_requirements:=qt_reduction image.",
-                "Definition qt_exception_rule:=respects_nounwind.",
-                "Definition coverage:=exact image.",
-                "Definition locate:=counterexample image.",
-                "Print Assumptions coverage.","Print Assumptions locate.",
-                "Print Assumptions qt_requirements.","Print Assumptions instruction_reduction.","Print Assumptions missing_semantics."])
+                f"Definition image:=program {count} offsets stream dictionary linked_slots abiChannels."])
     (out/"NativeCodec.v").write_text("\n".join(src)+"\n")
     return dict(qt_functions=len(contracts),qt_origins=dict(origins),functions=len(functions),slots=len(slots),instructions=count,operations=dict(tally),
-                suspended=len(boundaries),entry=functions[1]["symbol"],bytes=len(text))
+                suspended=len(boundaries),deferred_edges=len(deferred),wide_integer_sites=len(exact_only),entry=functions[1]["symbol"],bytes=len(text))

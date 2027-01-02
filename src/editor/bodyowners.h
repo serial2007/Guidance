@@ -1,5 +1,6 @@
 #pragma once
 #include "document/sourceformat.h"
+#include "document/columnkernel.h"
 #include "document/switchkernel.h"
 #include "document/formulasource.h"
 #include "document/fenceboundary.h"
@@ -16,7 +17,8 @@ class BodyOwners final {
   SourceFormat::BlockSources index;
   SourceFormat::References references;
   QHash<int, int> frames, items;
-  QVector<int> frameEdges;
+  QHash<int,int> emptyItems; // physical row start -> old paragraph boundary
+  QVector<int> frameEdges, frameEnds;
   // Object identity belongs to the imported revision. Capturing the
   // metadata here makes deletion independent of the post-edit Qt view.
   struct Object {
@@ -71,6 +73,8 @@ public:
     // The whole delimiter line owns its indentation and trailing spaces.
     // Only the marker interval may change when minimizing the width.
     Slice enclosure{-1,-1};
+    // Only the final payload row owns the transition out of the group.
+    bool finalRow = false;
   };
   struct Closure {
     int matchedEnd; // end of the physical delimiter which consumed the opener
@@ -194,6 +198,7 @@ private:
           lines[n].closingEnd=closingEnd;
           lines[n].enclosure={header,end};
         }
+        lines.last().finalRow=true;
         for (auto n=edgeStart; n<edges.size(); ++n) {
           edges[n].scope.sourceEnd=end;
           edges[n].scope.bodyEnd=lines.last().body.first;
@@ -237,6 +242,33 @@ private:
       if (!RuleKernel::aligned(i-start,points.size())) continue;
       for (qsizetype k=0;k<points.size();++k)
         rulers.insert(points.at(k),rows.at(start+k).source);
+    }
+  }
+  // Spaces and tabs at the physical end of the file may lie beyond
+  // the last visible character. Keep that suffix outside the raw grant
+  // even after an initial insertion turns the blank into a populated row.
+  static int paddingStart(QStringView raw,int lower) {
+    int at=int(raw.size());
+    while (at>lower && (raw[at-1]==u' ' || raw[at-1]==u'\t')) --at;
+    return at;
+  }
+  // Bind item ranks before pairing visible text. A glyphless item has a
+  // physical marker but no text for the ordinary line iterator to consume.
+  void bindItems(const BlockSummary &blocks) {
+    int i=0;
+    blocks.visit(Summary::ListItem,[&](const QTextBlock &b) {
+      if (i<index.items.size()) {
+        const int row=index.items.at(i);
+        const int end=b.position()+b.length()-1;
+        items.insert(end,row);
+        if (b.length()==1 && !Markdown::verbatim(b) && !QTextCursor(b).currentTable())
+          emptyItems.insert(index.starts.at(row),end);
+      }
+      ++i;
+    });
+    if (i!=index.items.size()) {
+      items.clear();
+      emptyItems.clear();
     }
   }
   // Record ordinal pairs only where every nonempty body line has exactly
@@ -299,6 +331,16 @@ private:
       const int previous = delimiter;
       boundary.consume(delimiter);
       if (previous != delimiter) continue;
+      if (!delimiter) {
+        const int at=emptyItems.value(left->first,-1);
+        if (at>=0) {
+          while (y<at && y<body.size() && body.at(y)==u'\n') ++y;
+          if (y!=at || at>body.size() || (at<body.size() && body.at(at)!=u'\n')) { rollback(); return; }
+          lines.append({{at,at},*left});
+          y=at+int(at<body.size());
+          continue;
+        }
+      }
       if (!delimiter && !display && silent) {
         if (document && (Markdown::RuleOwnership::candidate(line) ||
                          Markdown::RuleOwnership::candidate(SourceFormat::tablePayload(line))))
@@ -324,6 +366,11 @@ private:
           left->last=end;
           x=end+1;
         }
+      }
+      if (!delimiter && !display && left->last==raw.size() && right->last==body.size() &&
+          !body.back().isSpace() && (!document || !Markdown::verbatim(document->findBlock(right->first)))) {
+        const int end=paddingStart(raw,left->first);
+        if (end>left->first) left->last=end;
       }
       lines.append({*right, *left});
     }
@@ -506,8 +553,7 @@ public:
     terminalPoint = -1;
     const auto last = doc->lastBlock();
     if (last.length()==1 && Markdown::bodyLine(last) && !Markdown::sourceLine(last)) {
-      int at = int(source.size());
-      while (at && source[at-1]==u' ') --at;
+      const int at=paddingStart(source,0);
       if (!at || source[at-1]==u'\n') terminalPoint = at;
       else if (!body.isEmpty()) terminalPoint = int(source.size());
     }
@@ -524,15 +570,19 @@ public:
     edges.clear();
     rulers.clear();
     const auto *literal = blocks.any(Summary::Fence | Summary::Ruler) ? doc : nullptr;
-    if (tables.isEmpty()) bindLines(source, body, literal);
     const bool lists = blocks.current(doc) && blocks.any(Summary::ListItem);
-    if (!lists && tables.isEmpty()) {
+    emptyItems.clear();
+    if (lists || !tables.isEmpty())
+      index = SourceFormat::blockSources(projectedStructure(source,doc,blocks));
+    if (lists) bindItems(blocks);
+    if (tables.isEmpty()) {
+      bindLines(source,body,literal);
       summarize(0,int(edges.size()));
       return;
     }
-    index = SourceFormat::blockSources(projectedStructure(source,doc,blocks));
     if (index.tables.size() == tables.size()) {
       frameEdges.fill(-1, tables.size());
+      frameEnds.fill(-1, tables.size());
       for (int i = 0; i < tables.size(); ++i) {
         const auto *t = tables.at(i);
         auto &grid = index.tables[i];
@@ -555,6 +605,7 @@ public:
         if (t->rows() == grid.rows && t->columns() == grid.columns) {
           frameEdges[i] = t->firstPosition()-1;
           frames.insert(t->firstPosition()-1, i);
+          frameEnds[i]=t->lastPosition();
         }
       }
     }
@@ -575,16 +626,82 @@ public:
       bindLines(source, body, literal, x, y);
     }
     summarize(0,int(edges.size()));
-    if (lists) {
-      int i = 0;
-      blocks.visit(Summary::ListItem, [&](const QTextBlock &b) {
-        if (i < index.items.size()) items.insert(b.position()+b.length()-1, index.items.at(i));
-        ++i;
-      });
-      if (i != index.items.size()) items.clear();
-    }
   }
   bool empty() const { return frames.isEmpty() && items.isEmpty(); }
+  // Store the complete old extent once. An interior payload row never
+  // acquires the outer fence. Frame styles stay in their own raw pieces.
+  void bindOwners(const QString &source,SourceFormat::CursorMap &map) const {
+    int start=-1;
+    for (const auto &line:lines) {
+      if (!line.fence) {
+        map.bindOwner(line.body.first,line.body.last,line.raw.first,line.raw.last,source.size());
+        continue;
+      }
+      if (start<0) start=line.body.first;
+      if (line.finalRow) {
+        map.bindOwner(start,line.body.last,line.enclosure.first,line.enclosure.last,source.size());
+        start=-1;
+      }
+    }
+    // Structural ranks survive a failed lexical alignment elsewhere in
+    // the section. Repeated evidence for the same interval is idempotent.
+    for (auto it=emptyItems.cbegin();it!=emptyItems.cend();++it) {
+      const auto range=item(it.value());
+      if (range && range->first==it.key())
+        map.bindOwner(it.value(),it.value(),range->first,range->last,source.size());
+    }
+    for (auto it=rulers.cbegin();it!=rulers.cend();++it)
+      map.bindOwner(it.key(),it.key(),it->first,it->last,source.size());
+    for (int i=0;i<frameEdges.size();++i) {
+      if (frameEdges.at(i)<0) continue;
+      const auto grid=index.tables.at(i);
+      map.bindOwner(frameEdges.at(i)+1,frameEnds.at(i),index.starts.at(grid.first),
+                    index.starts.at(grid.first+grid.rows+1)-1,source.size());
+    }
+  }
+  // Resolve glyphless rows using the frozen binding, after text alignment.
+  // A visible LF at the end of a run is not the last payload LF in Markdown.
+  // Keep both sides of the token so the edits on either side cannot claim
+  // any of the delimiter. A retained ruler likewise owns every marker.
+  void constrainSeparators(const QString &source, const SourceFormat::OriginRuns &runs,
+                           SourceFormat::CursorMap &map) const {
+    bindOwners(source,map);
+    QList<SourceFormat::CursorMap::Token> fixed;
+    auto retain=runs.begin();
+    for (const auto &line:lines) {
+      if (!line.finalRow) continue;
+      const int i=line.body.last;
+      if (i<0 || i>=map.plain.size() || map.plain.at(i)!=u'\n') continue;
+      while (retain!=nullptr && (*retain).original+(*retain).length<=i) ++retain;
+      const bool kept=retain!=nullptr && (*retain).original<=i;
+      const int outer=line.enclosure.last;
+      if (line.raw.last<0 || line.raw.last>=outer || outer>source.size()) continue;
+      const bool physical=outer<source.size() && source.at(outer)==u'\n';
+      if (!ColumnKernel::edgeAvailable(kept,physical)) {
+        map.sourceStart[i]=-1;
+        continue;
+      }
+      const int a=int(ColumnKernel::edgeFirst(line.raw.last,outer,kept));
+      const int z=int(ColumnKernel::edgeLast(outer,physical));
+      map.sourceStart[i]=a;
+      fixed.append({a,a,z});
+    }
+    for (auto it=rulers.cbegin();it!=rulers.cend();++it) {
+      const int i=it.key();
+      const auto range=it.value();
+      if (i<0 || i>=map.plain.size() || map.plain.at(i)!=u'\n' ||
+          range.first<0 || range.first>=range.last || range.last>source.size()) continue;
+      map.sourceStart[i]=range.first;
+      fixed.append({range.first,range.first,range.last-1});
+    }
+    if (fixed.isEmpty()) return;
+    // Keep structural bindings ahead of lexical hints at the same offset.
+    fixed.append(map.compounds);
+    std::stable_sort(fixed.begin(),fixed.end(),[](const auto &a,const auto &b) {
+      return a.anchor<b.anchor;
+    });
+    map.compounds=std::move(fixed);
+  }
   // A retained frame marker belongs to the first physical source unit,
   // even when diff alignment only found the text of the first cell.
   // Restrict the right edge of the preceding edit before Edit stages it.

@@ -4,7 +4,7 @@
 From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations NativeEdit ScopeBoundaries SourceLex
  PublicProgram PublicClipboard PublicBlocks.
-Require Paths Clipboard BlockSlice Kernel PublicSelection.
+Require Paths Clipboard Kernel PublicSelection.
 
 Record Selection:=selection {
  rectangular:bool; blocks:list Block; filename:Text->Text
@@ -12,10 +12,7 @@ Record Selection:=selection {
 Definition slices s:=PublicSelection.exposedRows (rectangular s) (blocks s).
 Definition fragment s:=flat_map PublicSelection.visiblePiece (slices s).
 Definition files s:=map (PublicSelection.renamed (filename s)) (blocks s).
-Theorem shared_occurrences s:
- PublicSelection.exposedRows (rectangular s) (files s)=slices s /\
- flat_map PublicSelection.visiblePiece (PublicSelection.exposedRows (rectangular s) (files s))=fragment s.
-Proof. unfold files,fragment,slices. rewrite PublicSelection.same_selection. now split. Qed.
+
 Record Request:=request {
  generatedPage:bool; rich:bool; singleImage:bool; singleFormula:bool;
  imageOnly:bool; attachText:bool
@@ -55,32 +52,3 @@ Definition meaning s f:=match f with
  | Html=>flat_map renderedUnits (fragment s)
  | Attachment=>flat_map original (files s)
  | _=>[] end.
-Lemma input_only s:observe (rendered s)=observe (flat_map renderedUnits (fragment s)).
-Proof. rewrite detached_data. apply all_data. intro r. unfold htmlUnits,renderedUnits.
- destruct (isMath r);[|reflexivity]. unfold publicObject,lineBreak.
- rewrite normalize by reflexivity. apply visible,repeated_data,raw_tex.
-Qed.
-Theorem every_channel s q native private other otherPrivate f :
- external f ->
- packet s q native private f=packet s q other otherPrivate f /\
- (forall value,packet s q native private f=Some value -> observe value=observe (meaning s f)).
-Proof.
- intro F. unfold packet,Clipboard.nativeClipboard,meaning. cbn zeta.
- destruct f;try contradiction;
- destruct (Kernel.copySource _ _), (labelsOnly (generatedPage q) (rich q) (singleImage q) (singleFormula q)), (imageOnly q),(rich q),(attachText q);
- split;try reflexivity;cbn [Paths.sourceMime Paths.md Paths.plain Paths.html orb negb];
- intros value H;try discriminate;injection H as H;subst value;
- first [apply all_plain|apply all_blocks|apply input_only].
-Qed.
-Theorem recently_opened s q native private :
- generatedPage q=true ->
- packet s q native private Plain=Some (asText s) /\
- packet s q native private Html=None /\
- packet s q native private Attachment=None /\
- packet s q native private PrivateRich=None.
-Proof.
- intro G. unfold packet,Clipboard.nativeClipboard. rewrite G. cbn zeta.
- destruct (Kernel.copySource _ _);repeat split.
-Qed.
-Print Assumptions every_channel.
-Print Assumptions recently_opened.

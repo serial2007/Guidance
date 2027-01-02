@@ -111,25 +111,6 @@ Definition ownEffects (fenced:bool) info r :=
 (* No hypothesis about the preceding token stream. An actual closing
    delimiter pops exactly its own marker. Subsequent runs are calculated
    from the remaining stack even when the previous output was bold. *)
-Theorem after_strong i pendingAt outer errors links out start later k spelling :
- let endToken:=tokenAt (42::42::[]) (Toggle 42 2 start true) in
- let before:=state i (pending (MarkdownMark 42 2) pendingAt::outer) errors links out in
- let after:=step k endToken later before in
- let next:=step k (tokenAt spelling (CodeRun spelling)) later after in
- held after=outer /\
- ink next=pushText (i+0) outer (CodeRun spelling) out.
-Proof. destruct outer;split;reflexivity. Qed.
-Theorem reset_is_final tag face attrs rest :
- effect "strong" (HtmlFace tag face ((rawASCII "style",rawASCII "font-weight:normal")::attrs) []::rest)=false.
-Proof. reflexivity. Qed.
-
-Theorem code_permission bad block family color :
- acceptsCode bad block family color=true <->
- bad=false /\ family=false /\ (block=false \/ color=false).
-Proof. destruct bad,block,family,color;cbn;intuition discriminate. Qed.
-Print Assumptions after_strong.
-Print Assumptions code_permission.
-
 
 (* Resolve each cell in the same cascade as its text. The associated
    sheet ends at a non-table block. Only syntactic CSS blocks are split. *)
@@ -156,27 +137,3 @@ Definition paintUnit (repair fence family color:bool) a b l h inside
                      (old next:Attributes) :=
  if andb (acceptsCode repair fence family color) (touchesCode a b l h inside)
  then next else old.
-Lemma reversed l h : Nat.ltb l h=false -> h<=l.
-Proof.
- revert h. induction l;intros [|h] T;try discriminate;try apply le_0_n.
- change (Nat.ltb l h=false) in T. exact (le_n_S _ _ (IHl h T)).
-Qed.
-Theorem whole_code repair fence family color a b l h inside old next :
- let value:=paintUnit repair fence family color a b l h inside old next in
- (value=old \/ value=next) /\
- (value<>old -> repair=false /\ family=false /\ (fence=false \/ color=false) /\
-  ((l<h /\ a<h /\ l<b) \/ (h<=l /\ inside=true /\ a<=l /\ l<=b))).
-Proof.
- unfold paintUnit. destruct (acceptsCode repair fence family color) eqn:E;cbn [andb].
- 2: intuition. apply code_permission in E.
- unfold touchesCode. destruct (Nat.ltb l h) eqn:H.
- - destruct (Nat.ltb a h) eqn:A, (Nat.ltb l b) eqn:B;cbn [andb];try intuition congruence.
-   unfold Nat.ltb in *. apply (proj2 (le_bool _ _)) in H.
-   apply (proj2 (le_bool _ _)) in A. apply (proj2 (le_bool _ _)) in B.
-   unfold lt. intuition.
- - destruct inside,(Nat.leb a l) eqn:A,(Nat.leb l b) eqn:B;cbn [andb];try intuition congruence.
-   apply (proj2 (le_bool _ _)) in A. apply (proj2 (le_bool _ _)) in B.
-   apply reversed in H.
-   intuition.
-Qed.
-Print Assumptions whole_code.

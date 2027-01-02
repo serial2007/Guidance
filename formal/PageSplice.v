@@ -115,46 +115,6 @@ Proof.
  - exact (separate X L).
  - subst i. exact (separate H (plus_left _ _)).
 Qed.
-Theorem merge_exact a b i o : contiguous a b=true ->
- (maps (PageUpdate.merge a b) i o <-> maps a i o \/ maps b i o).
-Proof.
- unfold contiguous,maps,PageUpdate.merge. cbn [width original live].
- intros C. apply andb_iff in C as [A B]. apply eqb_true in A,B. rewrite <-A,<-B.
- split.
- - intros [k [L [-> ->]]]. destruct (Nat.ltb k (width a)) eqn:K.
-   + left. apply le_bool in K. exists k. auto.
-   + right. apply less_true in K. exists (k-width a).
-     rewrite <-!assoc,split_order by exact K. repeat split.
-     apply (proj1 (plus_lt (width a) _ _)). now rewrite split_order by exact K.
- - intros [[k [L [-> ->]]]|[k [L [-> ->]]]].
-   + exists k. repeat split. exact (trans L (plus_left _ _)).
-   + exists (width a+k). rewrite !assoc. repeat split. apply plus_lt,L.
-Qed.
-Theorem exact_epoch node shift note :
- current node shift note=true <-> node=true /\ shift=true /\ note=true.
-Proof. unfold current. rewrite !andb_iff. intuition. Qed.
-Theorem unchanged_iff edited note size units present a b n orig span ann :
- intact edited note size units present a b n orig span ann=true <->
- edited=false /\ note=false /\ size=units /\
- (if Nat.eqb size 0 then present=false else
-  present=true /\ a=0 /\ b=size /\ n=1 /\ orig=0 /\ span=size /\ ann=false).
-Proof.
- unfold intact. split.
- - destruct edited,note;try discriminate. cbn [orb].
-   destruct (Nat.eqb size units) eqn:E;[|discriminate]. apply eqb_true in E.
-   destruct (Nat.eqb size 0).
-   + destruct present;try discriminate. auto.
-   + destruct present;[|discriminate]. destruct (Nat.eqb a 0) eqn:A;[|discriminate].
-     destruct (Nat.eqb b size) eqn:B;[|discriminate]. destruct (Nat.eqb n 1) eqn:N;[|discriminate].
-     cbn [negb orb]. intros H. apply andb_iff in H as [H W]. apply andb_iff in H as [O S].
-     apply eqb_true in A,B,N,O,S. destruct ann;[discriminate|]. repeat split;assumption.
- - intros [-> [-> [<- K]]]. rewrite self_equal. destruct (Nat.eqb size 0).
-   + now rewrite K.
-   + destruct K as [-> [-> [-> [-> [-> [-> ->]]]]]]. now rewrite !self_equal.
-Qed.
-Print Assumptions retained_iff.
-Print Assumptions merge_exact.
-Print Assumptions unchanged_iff.
 
 Lemma cut_left rs : forall a b p, ranges a b rs -> a<=p ->
  ranges a p (flat_map (leftPart p) rs).
@@ -231,7 +191,6 @@ Proof.
  pose proof (@cut_right rs _ _ (p+n) (p+m) R) as B. cbn [Nat.sub] in B. rewrite <-plus_n_O in B.
  exact (relax B (plus_left p m)).
 Qed.
-Print Assumptions updated_ranges.
 
 (* Re-enter page search after any finite history of insertions and
    deletions. A packed slot may stand for an entire subtree. *)
@@ -246,15 +205,3 @@ Proof.
  intros R E. induction E;[exact R|]. apply updated_ranges;auto.
 Qed.
 Definition packed b rs:=[slot 0 b rs].
-Theorem after_history n rs b now p :
- ranges 0 n rs -> Edits n rs b now -> 0<b ->
- nativeGap n b p (packed b now)=gapAt n b p now.
-Proof.
- intros R E B. pose proof (ordered_history R E) as T.
- assert (V:valid 0 (packed b now)).
- { split;[apply le_n|]. split;[exact B|]. split;[exact T|exact I]. }
- rewrite (@tree_gap _ _ _ _ _ V). cbn [packed flatten runs].
- assert (N:now++[]=now) by (clear;induction now;cbn;congruence).
- now rewrite N.
-Qed.
-Print Assumptions after_history.

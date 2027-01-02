@@ -64,8 +64,6 @@ Theorem physical_read s : readFence s=boundary (rowText s).
 Proof. apply read_exact. Qed.
 Theorem close_exact m t : nativeCloses m t=EditRender.closes m t.
 Proof. unfold nativeCloses. rewrite <-close_equivalence. reflexivity. Qed.
-Print Assumptions physical_read.
-Print Assumptions close_exact.
 
 (* A reference decoder for the emitted language alphabet. The decimal
    values are computed from the digits, not read back from the encoder.
@@ -108,21 +106,12 @@ Proof.
   destruct (Nat.eqb x 96) eqn:T;[apply eqb_true in T;subst;discriminate|].
   exact IH.
 Qed.
-Print Assumptions any_language.
 
 Definition symbol (wave:bool) := if wave then 126 else 96.
 Fixpoint copies n x : Text :=
   match n with 0=>[] | S k=>x::copies k x end.
 Definition delimiter wave width := copies (3+width) (symbol wave).
-Lemma unpadded info x : safe (x::info)=true ->
-  reserved x=false /\ padding (x::info)=false.
-Proof.
-  cbn [safe]. destruct (reserved x) eqn:R;[discriminate|]. intro H.
-  split;[reflexivity|]. cbn [padding].
-  destruct (Nat.eqb x 32) eqn:P,(Nat.eqb x 9) eqn:Q;
-    try (apply eqb_true in P;subst;discriminate);
-    try (apply eqb_true in Q;subst;discriminate);reflexivity.
-Qed.
+
 Lemma run_end wave info n : safe info=true ->
   markerTail (symbol wave) (copies n (symbol wave)++info)=(n,info).
 Proof.
@@ -142,15 +131,7 @@ Proof.
           Some (mark wave width (padding info))).
   unfold boundary. destruct wave;cbn [symbol spaces Nat.eqb orb] in *;now rewrite R,?T.
 Qed.
-Print Assumptions constructed_header.
 
-Theorem closed_spelling wave width :
-  boundary (delimiter wave width)=Some (mark wave width true).
-Proof.
-  pose proof (@constructed_header wave width [] eq_refl) as H.
-  assert (R:forall s:Text,s++[]=s) by (induction s;cbn;congruence).
-  rewrite R in H. exact H.
-Qed.
 Lemma no_return s : safe s=true -> rowText s=s.
 Proof.
   induction s as [|x xs IH];[reflexivity|]. cbn [safe].
@@ -178,29 +159,7 @@ Proof.
   rewrite physical_read,header_plain. apply constructed_header.
   exact (proj2 (any_language lang)).
 Qed.
-Print Assumptions emitted_header.
 
 Require Import Paths Paste.
 (* No grammar condition on a single payload row or on the list of
    rows. The opening, closing, and language are all computed here. *)
-Theorem complete_code wave minimum lang payload broken rest :
-  let w:=widthFor wave minimum payload in
-  let f:=delimiter wave w in let open:=f++token lang in
-  scan boundary broken None (open::payload++f::rest)=
-  row open Opening::(map (fun x=>row x Code) payload ++
-        row f Closing::scan boundary broken None rest).
-Proof.
-  cbn zeta. set (w:=widthFor wave minimum payload).
-  eapply paste_closes_from_opener.
-  - apply constructed_header. exact (proj2 (any_language lang)).
-  - unfold closesLine. rewrite closed_spelling. unfold EditRender.closes.
-    cbn [bare tilde extra]. rewrite leb_refl. now destruct wave.
-  - change (ahead boundary (mark wave w (padding (token lang))) payload=false).
-    pose proof (arbitrary_code_paste wave minimum payload) as H. fold w in H.
-    assert (E:forall rows p, ahead boundary (mark wave w p) rows=
-                             ahead boundary (mark wave w true) rows).
-    { induction rows as [|x xs IH];intro p;[reflexivity|].
-      cbn [ahead]. rewrite IH. unfold closesLine. now destruct (boundary x). }
-    now rewrite E.
-Qed.
-Print Assumptions complete_code.

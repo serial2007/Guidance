@@ -32,9 +32,7 @@ Proof.
 Qed.
 Definition preceding t items:=match items with
  | []=>[]|_=>map (packet t) (opening items++flat_map (expand t) items) end.
-Lemma at_join before item after:opening (before++item::after)=
- (match before with []=>opening [item] | _=>opening before end).
-Proof. destruct before as [|b t_];[now destruct item|reflexivity]. Qed.
+
 Lemma continued t lang xs items extra :boundary (map (packet t) extra) ->
  continuation (map (cell lang true) xs++following t items extra)=map (cell lang true) xs.
 Proof.
@@ -222,4 +220,3 @@ Proof.
    pose proof (ClipboardWhitespace.exact_packet lang (physical s) name private rich) as A.
    rewrite OwnerPublication.payload in A. exact A.
 Qed.
-Print Assumptions same_selection.

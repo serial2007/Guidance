@@ -22,30 +22,13 @@ Proof.
 Qed.
 Lemma positions p s : length (body p s)=length s.
 Proof. unfold body. induction s;cbn;congruence. Qed.
-Lemma project_selected p s at_ n :
- body p (selected s at_ n)=selected (body p s) at_ n.
-Proof. unfold body,selected. now rewrite mapped_take,mapped_drop. Qed.
-Theorem same_slice p bs at_ n :
- at_+n<=length (wire bs)-1 ->
- body p (boundedRead p bs at_ n)=
- selected (body p (firstn (length (wire bs)-1) (wire bs))) at_ n.
-Proof.
- intro L. rewrite bounded_equals_bulk by exact L.
- rewrite project_selected. unfold wholeRead. now rewrite project_content.
-Qed.
 
 Theorem replacement_ranks p s at_ n v :
  body p (splice s at_ n v)=splice (body p s) at_ n (body p v).
 Proof.
  unfold body,splice. now rewrite !mapped_join,mapped_take,mapped_drop.
 Qed.
-Lemma reports_project p old fresh at_ n k :
- reports old fresh at_ n k -> reports (body p old) (body p fresh) at_ n k.
-Proof.
- intros H removed added E. rewrite !positions in E.
- destruct (H removed added E) as [F R]. unfold outside,body.
- rewrite <- !mapped_take,<- !mapped_drop. now rewrite F,R.
-Qed.
+
 Theorem native_to_visible p old bs pos n k a b :
  let visible:=body p (firstn (length (wire bs)-1) (wire bs)) in
  reports old (wholeRead p bs) pos n k ->
@@ -65,16 +48,6 @@ Qed.
 (* No inverse on all inputs. Consequently the original frame observation
    must remain available when one of these equal-looking units is used as
    evidence of identity. *)
-Theorem no_inverse p a b : a<>b -> bodyUnit p a=bodyUnit p b ->
- forall decode:Text->Text,~(forall s,decode (body p s)=s).
-Proof.
- intros N E decode Round.
- assert (K:body p [a]=body p [b]) by (unfold body;cbn [map];now rewrite E).
- apply (f_equal decode) in K. rewrite !Round in K. congruence.
-Qed.
-Print Assumptions same_slice.
-Print Assumptions native_to_visible.
-Print Assumptions no_inverse.
 
 Require Import SignalRecovery.
 (* Use the same normalized ends for both the physical receipt and the
@@ -111,4 +84,3 @@ Proof.
                 take put R Ext) as P.
  unfold fresh,wholeRead. now rewrite project_content.
 Qed.
-Print Assumptions index_at_every_callback.

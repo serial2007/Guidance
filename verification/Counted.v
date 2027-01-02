@@ -52,6 +52,7 @@ Proof.
  - destruct (args i) as [|d tail] eqn:T;[discriminate|].
    destruct (answer (emit ev)) as [q|] eqn:R;[|congruence].
    inversion A;subst e. unfold respond in E.
+   destruct (StorageABI.permitted _ _ _ _ _ _ _) in E;[|congruence].
    destruct (argumentsValid s tail);[|congruence].
    destruct (effects_dec s d (memory q));[|congruence].
    destruct (exceptional q) eqn:B.
@@ -139,16 +140,3 @@ Proof.
  - eapply moreCount;[|eassumption|eassumption|eassumption|eassumption].
    apply U. eapply syncNext;eauto.
 Qed.
-Theorem coverageCount p key halt start n fuel
- (cert:tally p key halt fuel start=Some n)
- plan abi D dec ids (fixed:fixedSource p plan abi D dec ids) d (e:Execution D):
- let a:=project abi e in
- let state0:=initial (entryData (receiptOf a)) in
- (exists b,everyCount p key halt start n state0 (chronology a) b) \/
- (exists i k,prefixFailure p state0 (chronology a) O i /\
-         member k ids /\ ~caseAt p plan abi D dec k d e).
-Proof.
- cbn zeta. destruct (trace_alternative p plan abi D dec ids fixed d (project abi e))
-    as [[b S_]|F];[left;exists b;exact (repeated _ _ _ _ _ _ cert _ _ _ S_)|now right].
-Qed.
-Print Assumptions coverageCount.

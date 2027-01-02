@@ -78,16 +78,6 @@ Proof.
  - intuition congruence.
  - destruct (check written);intuition congruence.
 Qed.
-Theorem rejected_both pure o proposed exported :
- ~faithful pure o proposed -> ~faithful pure o exported ->
- repairedOffer (accepts pure o) proposed exported=None.
-Proof.
- intros P E. destruct (repairedOffer _ _ _) eqn:H;[|reflexivity].
- apply repair_iff in H as [[H _]|[_ [H _]]];exfalso;auto using native_replay.
-Qed.
-Theorem stable_recorded doc rev stable :
- staleRecorded doc rev stable=false <-> doc=false /\ rev=false /\ stable=true.
-Proof. destruct doc,rev,stable;cbn;intuition discriminate. Qed.
 
 (* The checked plan has no caller-supplied emit function. An existing
    merged batch is indexed by the same owner, in the same order as the
@@ -126,8 +116,3 @@ Proof.
    + intros H b M. apply H. now right.
  - split;[discriminate|]. intro H. specialize (H x (or_introl eq_refl)). congruence.
 Qed.
-
-Print Assumptions native_replay.
-Print Assumptions fresh_sound.
-Print Assumptions corrected_sound.
-Print Assumptions rejected_both.

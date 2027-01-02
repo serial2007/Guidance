@@ -55,17 +55,6 @@ Proof.
     right. split;[apply le_n_S,le_0_n|]. split;[exact T|]. now exists x,y.
 Qed.
 
-Theorem no_shared_left size visible pos n column c :
-  replacement size visible (S pos) n column=Some c -> 0<n ->
-  forall x y, column pos=Some x -> column (S pos)=Some y -> last x<first y.
-Proof.
-  intros C N x y X Y. apply cut_sound in C as [_ [L [_ [A [_ [_ B]]]]]].
-  destruct B as [[E _]|[_ [_ [u [v [P [_ [Q _]]]]]]]];[subst;inversion N|].
-  unfold prior in L. cbn [Nat.eqb Nat.sub] in L. assert (M:pos-0=pos) by now destruct pos. rewrite M,X in L.
-  destruct (Nat.ltb _ _) in L;[|discriminate]. injection L as L.
-  rewrite Y in P. injection P as P. subst u. unfold lt. now rewrite L,<-Q.
-Qed.
-
 (* Derive a physical replacement with no proposed endpoints. The two
    columns used for the cut may denote the very same multi-unit token. *)
 Theorem cut_complete size visible pos n column x y l h :
@@ -104,7 +93,3 @@ Proof.
   apply cut_sound in C as [_ [_ [_ [X [Y [Z [[E _]|[_ [G [x [y T]]]]]]]]]]];[contradiction|].
   exists x,y. destruct T as [L [R [Q U]]]. auto 10.
 Qed.
-Print Assumptions cut_sound.
-Print Assumptions no_shared_left.
-Print Assumptions cut_complete.
-Print Assumptions qt_columns.

@@ -181,6 +181,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_custom_target(GuidanceVerify
       COMMAND python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/verification/run.py"
               --build "${CMAKE_CURRENT_BINARY_DIR}/verification"
+      COMMAND python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/formal/check.py"
+              --image "${CMAKE_CURRENT_BINARY_DIR}/verification"
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
       USES_TERMINAL VERBATIM)
 endif()

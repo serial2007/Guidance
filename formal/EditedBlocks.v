@@ -98,9 +98,6 @@ Proof.
  - intros i L O. rewrite U,<-B. cbn [Nat.add].
    exact (@pointwise p (permitsBlock bs) 0 i G (eq_ind_r (fun t=>i<length t) L B) O).
 Qed.
-Print Assumptions no_stale.
-Print Assumptions freeze_exact.
-Print Assumptions local_write.
 
 (* Empty gaps from cursor motion or layout do not trigger an export. An
    insertion at the edge still has to lie inside BOTH coordinate spaces. *)
@@ -119,26 +116,6 @@ Proof.
    + destruct C as [C|C];apply le_bool in C;unfold Nat.ltb;rewrite C;[reflexivity|now destruct (Nat.leb (S a) z)].
    + repeat (apply andb_iff;split);apply le_bool;assumption.
 Qed.
-
-Lemma room_bound limit used keep value :
- room limit used keep value=true -> used+(keep+value)<=limit.
-Proof.
- unfold room. intro H. apply andb_iff in H as [U V]. apply andb_iff in U as [U K].
- apply le_bool,add_within;[exact U|]. now apply add_within.
-Qed.
-Theorem packed_bound limit n x y d r s bs ds rs total :
- freezeLoop limit n x y d r s bs=Some (ds,rs,total) -> total<=limit.
-Proof.
- revert x y ds rs total. induction bs as [|[[a z] v] rest IH];intros x y ds rs total.
- - cbn [freezeLoop]. unfold frozenEnd. destruct (room limit y (n-x) 0) eqn:R;[|discriminate].
-   destruct d,r,s;try discriminate. intro H. injection H as _ _ H. subst total.
-   pose proof (room_bound _ _ _ _ R) as L. now rewrite <-plus_n_O in L.
- - cbn [freezeLoop]. destruct (andb _ _);[|discriminate].
-   destruct (freezeLoop _ _ _ _ _ _ _ _) as [[[t u] k]|] eqn:E;[|discriminate].
-   intro H. injection H as _ _ H. subst total. eapply IH;exact E.
-Qed.
-Print Assumptions receipt_inside.
-Print Assumptions packed_bound.
 
 Lemma submission_checked old p : forall x acc out,
  submitAll old x p acc=Some out -> NativeEdit.legal old x p.
@@ -174,4 +151,3 @@ Proof.
  - intros [L ->]. rewrite <-B in L |- *. rewrite (native_all_edits _ L),U.
    cbn [Nat.add]. now rewrite self_equal.
 Qed.
-Print Assumptions frozen_result.

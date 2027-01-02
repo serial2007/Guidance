@@ -45,6 +45,7 @@ Proof.
 Defined.
 
 Definition respond s op d xs a:Result :=
+ if StorageABI.permitted s op d xs (exceptional a) (payload a) (memory a) then
  if argumentsValid s xs then
  if effects_dec s d (memory a) then
  if exceptional a then
@@ -59,36 +60,44 @@ Definition respond s op d xs a:Result :=
    if args_dec s (memory a) (payload a) xs then
      normalResult s op (payload a) (memory a)
    else Unresolved else Unresolved else Unresolved
- else Unresolved else Unresolved.
+ else Unresolved else Unresolved else Unresolved.
 Lemma admitted s op d xs a:
  respond s op d xs a<>Unresolved->argumentsValid s xs=true /\
- qtEffect s op d xs (respond s op d xs a).
+ abiEffect s op d xs (respond s op d xs a).
 Proof.
  unfold respond.
+ destruct (StorageABI.permitted _ _ _ _ _ _ _) eqn:Permit;[|contradiction].
  destruct (argumentsValid s xs), (effects_dec s d (memory a));try now intros H;exfalso;apply H.
  split;[reflexivity|]. destruct (exceptional a).
  - destruct (flag (hi d) 1) eqn:N;[contradiction|].
    destruct (defined (payload a)) eqn:V;[|contradiction].
    destruct (fits 128 (raw (payload a))) eqn:B;[|contradiction].
-   now apply qtThrows.
+   now apply abiThrows.
  - destruct (flag (hi d) 2) eqn:N;[contradiction|].
    destruct (fits_dec op (payload a));[|contradiction].
    destruct (compatible (memory a) d (payload a)) eqn:C;[|contradiction].
    destruct (args_dec s (memory a) (payload a) xs);[|contradiction].
-   now apply qtReturns.
+   now apply abiReturns.
 Qed.
 Definition perform p s i ans :=
  match opcode i with
- | Op_qt=>match args i,ans with
+ | Op_qt | Op_library=>match args i,ans with
    | d::xs,Some a=>respond s i d xs a
    | _,_=>Unresolved end
  | _=>dispatch p s i end.
 Lemma implemented p s i a:
  perform p s i a<>Unresolved->outcomes p s i (perform p s i a).
 Proof.
- unfold perform,outcomes. destruct (opcode i);try (intros;reflexivity).
- destruct (args i),a;try contradiction.
- intro H. apply admitted in H. destruct H as [V T]. rewrite V. exact T.
+ unfold perform,outcomes. destruct (opcode i) eqn:Op;try (intros;reflexivity).
+ 2:{ intros _. symmetry. now apply compare_semantics. }
+ 2:{ intros _. now apply (proj1 (local_exact p s i _ Op)). }
+ 2:{ intros _. now apply (proj1 (number_exact p s i _ Op)). }
+ 2:{ intros _. now apply (proj1 (integer_exact p s i _ Op)). }
+ 3:{ intros _. now apply (proj1 (record_exact p s i _ Op)). }
+ 3:{ intros _. now apply (proj1 (catch_exact p s i _ Op)). }
+ 3:{ intros _. now apply (proj1 (narrow_exact p s i _ Op)). }
+ all:destruct (args i),a;try contradiction.
+ all:intro H;apply admitted in H;destruct H as [V T];rewrite V;exact T.
 Qed.
 
 Record Cursor (D:Type):=cursor {
@@ -174,7 +183,7 @@ Definition readBinding {D} p (r:Cursor D):option (D*D):=
    If the guard fails, no child can be blamed for the parent's failure. *)
 Definition guard (k:nat) (a:bool) {P:Prop} (r:ProofOf P) :ProofOf P.
 Proof.
- refine (combine (pending k (a=true)) (under a r) (fun H K=>K H) _).
+ refine (combine (pending k (a=true) (decideBool _ _)) (under a r) (fun H K=>K H) _).
  intro N. destruct a;[right;intro R;exact (N (R eq_refl))|left;discriminate].
 Defined.
 Definition present {A} (v:option A):bool:=match v with None=>false|Some _=>true end.
@@ -258,7 +267,6 @@ Definition proofPlan (original:D) (a:Run D) :=
 
 Definition frozenKeys ids:=forall d a,keys (proofPlan d a)=ids.
 Definition VC k d a:=forall P,member (k,P) (frontier (proofPlan d a))->P.
-Definition wrong ids k d a:=member k ids /\ ~VC k d a.
 
 Theorem all_sufficient ids (frozen:frozenKeys ids) d a:
  (forall k,member k ids->VC k d a)->output d a=Some d.
@@ -267,15 +275,6 @@ Proof.
  intros k P M. refine (H k _ P M). rewrite <-(frozen d a).
  now apply (named _ _ P).
 Qed.
-Theorem all_covered ids (frozen:frozenKeys ids) d a:
- output d a<>Some d->{k:nat | wrong ids k d a}.
-Proof.
- intro N. destruct (explain (proofPlan d a) (fun E=>N (eq_sym E))) as [k F].
- exists k. split.
- - rewrite <-(frozen d a);now apply found.
- - destruct F as [P [M H]]. intro K. exact (H (K _ M)).
-Defined.
-
 (* The guard rule entails its independent premise as well as its
    continuation. These eliminations connect G to the original machine. *)
 
@@ -345,25 +344,31 @@ End Compilation.
 (* Replay cannot restrict the allowed outcomes to a convenient subset.
    Build the external event directly from a derivation of the ABI relation. *)
 Lemma reply_complete s i d args v:
- argumentsValid s args=true -> qtEffect s i d args v ->
+ argumentsValid s args=true -> abiEffect s i d args v ->
  exists a,respond s i d args a=v.
 Proof.
  intros Pre R.
- destruct R as [u h N E F C T|u h N E F C].
+ destruct R as [u h Permit N E F C T|u h Permit N E F C].
  - exists (reply false u h). unfold respond. cbn [exceptional payload memory].
-   rewrite Pre,N,C. destruct (effects_dec s d h),(fits_dec i u),(args_dec s h u args);
+   rewrite Permit,Pre,N,C. destruct (effects_dec s d h),(fits_dec i u),(args_dec s h u args);
      try contradiction;reflexivity.
  - exists (reply true u h). unfold respond. cbn [exceptional payload memory].
-   rewrite Pre,N,F,C. destruct (effects_dec s d h);[reflexivity|contradiction].
+   rewrite Permit,Pre,N,F,C. destruct (effects_dec s d h);[reflexivity|contradiction].
 Qed.
 Lemma effect_complete p s i v:outcomes p s i v->v<>Unresolved->
  exists a,perform p s i a=v.
 Proof.
- unfold outcomes,perform. destruct (opcode i);try (intros;now exists None).
- destruct (args i) as [|d xs];[intros;contradiction|].
- destruct (argumentsValid s xs) eqn:U;[|intros;contradiction].
- intros E _. destruct (reply_complete _ _ _ _ _ U E) as [a H].
- now exists (Some a).
+ unfold outcomes,perform. destruct (opcode i) eqn:Op;try (intros;now exists None).
+ 2:{ intro E. intros _. exists None. now rewrite (compare_semantics s i Op). }
+ 2:{ intro E. intros _. exists None. exact (proj2 (local_exact p s i _ Op) E). }
+ 2:{ intro E. intros _. exists None. exact (proj2 (number_exact p s i _ Op) E). }
+ 2:{ intro E. intros _. exists None. exact (proj2 (integer_exact p s i _ Op) E). }
+ 3:{ intro E. intros _. exists None. exact (proj2 (record_exact p s i _ Op) E). }
+ 3:{ intro E. intros _. exists None. exact (proj2 (catch_exact p s i _ Op) E). }
+ 3:{ intro E. intros _. exists None. exact (proj2 (narrow_exact p s i _ Op) E). }
+ all:destruct (args i) as [|d xs];[intros;contradiction|].
+ all:destruct (argumentsValid s xs) eqn:U;[|intros;contradiction].
+ all:intros E _;destruct (reply_complete _ _ _ _ _ U E) as [a H];now exists (Some a).
 Qed.
 Lemma step_complete p s v:transition p s v->v<>Unresolved->
  forall (D:Type) (facts:list (Z*D)),exists a,enact p s (event D a facts)=v.

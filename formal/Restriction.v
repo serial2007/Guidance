@@ -53,7 +53,6 @@ Proof.
     now rewrite <- !plus_n_O in H; apply H. }
   rewrite C, cancel_end. reflexivity.
 Qed.
-Print Assumptions native_selection.
 
 (* This is the other direction. An accepted notification, without any
    assumption on the arguments, can only change units inside the grant.
@@ -87,40 +86,8 @@ Proof.
       apply add_right,le_plus.
 Qed.
 
-Theorem no_wider_grant limit first last at_ old fresh pos removed added end_ :
-  nativeRestrict limit first last at_ old fresh = Some (pos,removed,added,end_) ->
-  exists a b, first=Some a /\ last=Some b /\
-    permits a b pos removed=true /\ end_=b-removed+added /\
-    Nat.leb end_ limit=true.
-Proof.
-  destruct first as [a|],last as [b|],at_ as [p|],old as [n|],fresh as [k|]; try discriminate.
-  unfold nativeRestrict. destruct (Nat.ltb b a) eqn:L; [discriminate|]. apply less_true in L.
-  destruct (Nat.ltb limit b),(Nat.ltb limit (p+n)); try discriminate.
-  destruct (nativeOutside a b p n k) as [ex|] eqn:O; [|discriminate].
-  pose proof (correct_at a b p n k L O) as [U R].
-  unfold nativeReceipt.
-  destruct (spliceable _ _ _ _ _) eqn:C; [|discriminate].
-  intros H. inversion H. subst. exists a,b. repeat split; auto.
-  unfold spliceable in C. apply Damage.andb_iff in C. destruct C as [M K].
-  apply Damage.andb_iff in M. apply add_within; tauto.
-Qed.
-
 (* Deletion and insertion in separate deliveries share the same opening
    seam. No intermediary layout notification increases write authority. *)
-Theorem split_notice limit a n k :
-  Nat.leb (a+n) limit=true -> Nat.leb (a+k) limit=true ->
-  nativeRestrict limit (Some a) (Some (a+n)) (Some a) (Some n) (Some 0)
-    = Some (a,n,0,a) /\
-  nativeRestrict limit (Some a) (Some a) (Some a) (Some 0) (Some k)
-    = Some (a,0,k,a+k).
-Proof.
-  intros H J. pose proof (leb_chain _ _ _ (le_plus _ n) H) as A.
-  pose proof (native_selection limit a n 0 0 0) as D.
-  pose proof (native_selection limit a 0 k 0 0) as E.
-  rewrite <- !plus_n_O in D,E. cbn [Nat.add] in D,E. auto.
-Qed.
-Print Assumptions no_wider_grant.
-Print Assumptions split_notice.
 
 (* Compose the two imported programs and the source writer. The selection
    and reported window are different objects. There is no input patch. *)
@@ -139,42 +106,6 @@ Definition captured limit (old view:Text) first last at_ n k :=
       else None
     end
   end.
-
-Theorem wide_notification limit (pre l old new r tail:Text) oldMark newMark :
-  let a:=length pre+length l in
-  let before:=pre++l++old++r++tail in
-  let after:=pre++l++new++r++tail in
-  Nat.leb (length before) limit=true ->
-  Nat.leb (length after) limit=true ->
-  seam before a=true -> seam before (a+length old)=true ->
-  (oldMark=true -> tail=[]) -> (newMark=true -> tail=[]) ->
-  captured limit before after (Some a) (Some (a+length old)) (Some (length pre))
-    (Some (notified (length l+length old+length r) oldMark))
-    (Some (notified (length l+length new+length r) newMark)) = Some after.
-Proof.
-  cbn zeta. intros O N A B T U.
-  assert (H : oldMark=true -> length tail=0) by (intro E;now rewrite (T E)).
-  assert (J : newMark=true -> length tail=0) by (intro E;now rewrite (U E)).
-  unfold captured. rewrite !length_app in O. rewrite !length_app in N. rewrite !length_app.
-  pose proof (native_extent_exact (length pre) (length l+length old+length r)
-    (length l+length new+length r) (length tail) oldMark newMark H J) as E.
-  rewrite <- !assoc in E. rewrite <- !assoc. rewrite E.
-  rewrite !assoc in O. rewrite !assoc in N. rewrite !assoc.
-  rewrite (native_selection limit (length pre) (length old) (length new)
-             (length l) (length r) (leb_chain _ _ _ (le_plus _ _) O)
-             (leb_chain _ _ _ (le_plus _ _) N)).
-  pose proof (size_legal (length pre+length l) (length old)
-              (length r+length tail) (length new) limit) as Fits.
-  rewrite (comm (length pre+length l+(length r+length tail)) (length new)),
-          assoc,assoc,(comm (length new) (length pre+length l)) in Fits.
-  rewrite !assoc in Fits. rewrite (Fits O N).
-  rewrite <-(length_app pre l), (app_assoc pre l), (app_assoc pre l).
-  rewrite copy_exact, self_equal.
-  rewrite <-(length_app pre l), (app_assoc pre l) in A,B.
-  apply (native_all_edits (Change (pre++l) old new (Tail (r++tail)))).
-  exact (conj A (conj B I)).
-Qed.
-Print Assumptions wide_notification.
 
 (* Every valid software replacement fits inside its own post-edit grant,
    even at the implementation limit. No setup by the caller is needed. *)
@@ -196,4 +127,3 @@ Proof.
   - exact (leb_chain _ _ _ A M).
   - exact (leb_chain _ _ _ (add_right _ _ k D) B).
 Qed.
-Print Assumptions own_notice.

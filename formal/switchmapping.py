@@ -25,6 +25,16 @@ def extract_switch_mapping(translate_header, path):
     action=unique(n for n in m.pop("Editor") if uses(n,"pairedPoint"))
     m["switch"]=unique(n for n in walk(action) if n.get("kind")=="LambdaExpr" and
                        uses(n,"pairedPoint") and uses(n,"setCurrentWidget"))["inner"][-1]["inner"]
+    action=m["switch"]
+    expect(init(action[0],"replacing"),"this.loading")
+    check,body=action[1]["inner"]
+    expect(check,("!","replacing"))
+    raw,write,read=unique(body["inner"])["inner"]
+    expect(raw,"raw")
+    expect(write,("this.page.settlePreedit",))
+    expect(read,("this.source.settlePreedit",))
+    # All observations below are made after the old owner has settled.
+    m["switch"]=[action[0],*action[2:]]
     return translate_header(path,"SwitchKernel")+lower(m)
 
 

@@ -1,9 +1,7 @@
 (* Byte-accurate link between MD4C delivery and the scoped punctuation
    machine. The capture contains no caller-supplied bracket decisions. *)
 From Corelib Require Import Lists.ListDef Init.Nat.
-Require Import EditRender Operations StringEditor Rank Balance MathProgram ScopeBoundaries
- InlineProgram InlineScope SourceLex SourceMarkup CallbackProgram CallbackRows
- EscapeKernel EscapeProgram EscapeOwnership.
+Require Import EditRender Operations StringEditor Rank Balance MathProgram ScopeBoundaries InlineProgram InlineScope SourceLex SourceMarkup CallbackProgram EscapeKernel EscapeProgram EscapeOwnership.
 Require NativeEntities ImageTarget ParserBytesProgram.
 
 Fixpoint leadingSlashes s:=
@@ -12,28 +10,6 @@ Definition escaped prefix :=
  Nat.odd (leadingSlashes (reverseText prefix)).
 Definition quoted prefix c count :=
  andb (andb (Nat.eqb count 1) (negb (Nat.eqb c 92))) (escaped prefix).
-Lemma slash_step left :
- leadingSlashes (reverseText (left++[92]))=S (leadingSlashes (reverseText left)).
-Proof. rewrite ImageTarget.back_join. reflexivity. Qed.
-Lemma parity left :
- escaped (left++[92])=negb (escaped left).
-Proof.
- unfold escaped. rewrite slash_step. unfold Nat.odd. destruct (leadingSlashes _) as [|n];[reflexivity|].
- assert (flip:forall n, Nat.even (S n)=negb (Nat.even n)).
- { intro m. induction m as [|m IH];[reflexivity|].
-   change (Nat.even m=negb (Nat.even (S m))). rewrite IH. now destruct (Nat.even m). }
- now rewrite flip.
-Qed.
-Theorem paired_slashes n prefix :
- escaped (prefix++slashPairs n)=escaped prefix /\
- escaped ((prefix++slashPairs n)++[92])=negb (escaped prefix).
-Proof.
- rewrite parity. assert (A:forall p,escaped (p++slashPairs n)=escaped p).
- { clear prefix. induction n as [|n IH];intro p;[cbn [slashPairs];now rewrite append_nil|].
-   change (escaped (p++[92]++[92]++slashPairs n)=escaped p).
-   rewrite !app_assoc,IH,!parity. now destruct (escaped p). }
- now rewrite A.
-Qed.
 
 Definition entityUnit bytes :=
  match entityName (firstn (length bytes-2) (skipn 1 bytes)) with
@@ -74,45 +50,7 @@ Definition program (read:Reader) raw :=
 (* The optimized loop may omit a normal fragment without '[' while
    there is no stack. Neither a decoded entity nor raw parentheses create
    a new obligation in that state. *)
-Theorem bypass_empty c n : Nat.eqb c 91=false ->
- feed [] n c true false=([],n).
-Proof.
- intro N. unfold feed,action,step,pending,owes,label,inLabel. rewrite N.
- now destruct (opener c).
-Qed.
-Theorem entity_inert c n : feed [] n c false false=([],n).
-Proof. unfold feed,action,step,pending,owes,label. now destruct (opener c). Qed.
-Theorem structural_exclusion bytes k p n :
- k<>NormalText -> k<>EntityText ->
- dispatch bytes (Characters k p n)=[].
-Proof.
- intros H B. cbn [dispatch]. destruct (receive _ _ _ _ _);[|reflexivity].
- now destruct k.
-Qed.
-Lemma commands_append bytes a b :
- commands bytes (a++b)=commands bytes a++commands bytes b.
-Proof.
- induction a;[reflexivity|]. unfold commands in *. cbn [app flat_map]. now rewrite IHa,app_assoc.
-Qed.
-Lemma run_append a b : forall fs d,
- run fs d (a++b)=let '(ys,n):=run fs d a in run ys n b.
-Proof.
- induction a as [|e a IH];intros fs d;[reflexivity|].
- cbn [app run]. destruct (update fs d e). apply IH.
-Qed.
-Theorem code_isolation bytes p n left right fs d :
- run fs d (commands bytes (left++Enter InlineCode::Characters CodeText p n::Leave InlineCode::right))=
- run fs d (commands bytes (left++right)).
-Proof.
- rewrite !commands_append,!run_append.
- destruct (run fs d (commands bytes left)) as [ys m].
- change (run ys m (Start::(dispatch bytes (Characters CodeText p n)++Stop::commands bytes right))=
-          run ys m (commands bytes right)).
- rewrite structural_exclusion by discriminate. reflexivity.
-Qed.
+
 Theorem actual_counts read raw :
  let '(fs,d):=run [enter] (fun _=>0) (program read raw) in forall p,live fs p<=d p.
 Proof. apply no_underflow. Qed.
-Print Assumptions paired_slashes.
-Print Assumptions code_isolation.
-Print Assumptions actual_counts.

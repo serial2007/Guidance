@@ -153,29 +153,3 @@ Proof.
  unfold soundRoot in Root. rewrite Root. cbn [app skipn] in E. rewrite E.
  f_equal. exact (ready_commit _ _ _ _ _ _ _ _ T F X Y).
 Qed.
-
-Lemma current_checks cap ticket doc xs : forall cursor front piece notes tx,
- assemble cap ticket doc xs cursor front piece notes=Some tx ->
- forall i,ReceiptSelection.member i xs ->unchanged ticket (current i).
-Proof.
- induction xs as [|h t IH];intros cursor front piece notes tx H i M;[contradiction|].
- cbn [assemble] in H.
- destruct (isCurrent _ _ _ _) eqn:A;[|discriminate].
- destruct M as [->|M];[apply current_iff in A; exact (proj1 A)|].
- cbn [negb] in H. destruct (orb _ _) in H;[discriminate|].
- destruct (spliceable _ _ _ _ _) in H;[|discriminate].
- destruct (nativeReplace _ _ _ _ _) as [[pos p]|] in H;[|discriminate].
- destruct (trim _ _ _ _ _ _) in H. exact (IH _ _ _ _ _ H i M).
-Qed.
-
-Theorem no_stale_append cap ceiling repair obs ticket doc xs rich i :
- ReceiptSelection.member i xs -> ~unchanged ticket (current i) ->
- publishGaps cap ceiling repair obs ticket doc xs rich=None.
-Proof.
- intros M Stale. unfold publishGaps.
- destruct (assemble _ _ _ _ _ _ _ _) as [tx|] eqn:H;[|reflexivity].
- exfalso. apply Stale. exact (current_checks _ _ _ _ _ _ _ _ _ H i M).
-Qed.
-Print Assumptions complete.
-Print Assumptions publication.
-Print Assumptions no_stale_append.

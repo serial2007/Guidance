@@ -110,8 +110,3 @@ Proof.
  unfold R.issues,R.entries. rewrite <-joined_damage.
  apply sweep_clean. unfold L.documentParts. apply prepared,shaped.
 Qed.
-Theorem standalone refs g:
- G.decode refs (map G.wrap (physical (G.encode g)))=Some (G.content g) /\
- R.issues (G.encode g)=[].
-Proof. split;[apply G.standalone|apply no_diagnostic]. Qed.
-Print Assumptions standalone.

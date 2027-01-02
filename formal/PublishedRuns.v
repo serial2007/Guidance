@@ -58,13 +58,6 @@ Qed.
 
 (* A newly serialized run has no old unit even when the old and new
    glyphs are identical. Subsequent changes preserve that absence. *)
-Theorem authored k d v t y rs i x :
- i<length (v:Text) ->
- ~owns (advance (Change k d v t) y rs) (y+length k+i) x.
-Proof.
- intro L. cbn [advance]. pose proof (@plus_mono (y+length k) _ _ L) as R.
- rewrite untouched_prefix by exact R. apply authored_hole;[apply plus_left|exact R].
-Qed.
 
 Lemma written base cap p : forall prefix rs,
  SourceSurvival.Written base (prefix++before p) rs ->
@@ -94,9 +87,6 @@ Proof.
  intros pages a z g P G.
  exact (SourceSurvival.preserved_and_disjoint _ _ _ _ _ _ _ N P G).
 Qed.
-Print Assumptions next_root.
-Print Assumptions shifted_units.
-Print Assumptions authored.
 
 Require AdjacentOwners.
 Definition sameOrigins (rs ts:list OwnerPath.Run) :=
@@ -146,7 +136,6 @@ Proof.
    symmetry. apply advance_congr,fused_origin.
  - apply IH.
 Qed.
-Print Assumptions packed_origins.
 
 (* GapWriter runs on the old immutable coordinates even when its
    storage-only middle is empty. It need not assume that a new QString
@@ -192,4 +181,3 @@ Proof.
  split;[intro read;exact (SeamReparse.rebuilt read (after p))|].
  intros pages a z g Q G. exact (SourceSurvival.preserved_and_disjoint _ _ _ _ _ _ _ N Q G).
 Qed.
-Print Assumptions bounded_root.

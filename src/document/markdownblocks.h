@@ -230,6 +230,15 @@ public:
            (format.boolProperty(BlockMeta::LegacyEmpty) || kind==Kind::Continuation || kind==Kind::Quote);
   }
 
+  static bool ownedBreak(const QTextBlock &b, const QTextBlockFormat &f) {
+    const auto kind=blockKind(b);
+    const bool empty=b.length()==1 && !sourceLine(b) &&
+        f.property(BlockMeta::Anchors).toStringList().isEmpty() && paragraphStyle(b).isEmpty();
+    const bool counted=ParagraphKernel::countedBlank(kind==Kind::Body,explicitParagraph(b,f,kind),
+                                                    empty,b.length()==1);
+    return ParagraphKernel::ownedBreak(counted,f.boolProperty(BlockMeta::HardBreak));
+  }
+
   void append(const QTextBlock &b, const QString &inlineText) {
     const auto format = b.blockFormat();
     const int depth = format.intProperty(QTextFormat::BlockQuoteLevel);
@@ -254,7 +263,7 @@ public:
     // Markdown consumes blank lines within lists and quotes. Use the
     // existing empty paragraph spelling to keep them in their container.
     const bool explicitEmpty=explicitParagraph(b,format,kind);
-    if (kind == Kind::Body && !explicitEmpty && inlineText.isEmpty() && b.length() == 1) {
+    if (ParagraphKernel::countedBlank(kind==Kind::Body,explicitEmpty,inlineText.isEmpty(),b.length()==1)) {
       // Only count real empty paragraphs here. The following block or
       // EOF determines whether a separator or a frame already owns one.
       ++blanks;

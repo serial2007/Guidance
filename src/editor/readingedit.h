@@ -199,6 +199,7 @@ public:
   void finish(bool focus = false) {
     if (!active())
       return;
+    settlePreedit();
     commit();
     targets.clear();
     hide();
@@ -283,6 +284,6 @@ protected:
         return true;
       }
     }
-    return QTextEdit::event(event);
+    return ViewportControl::event(event);
   }
 };

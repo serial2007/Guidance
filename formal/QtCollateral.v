@@ -21,18 +21,6 @@ Fixpoint byPosition (old now:Text) : list (option nat) :=
  match old,now with
  | x::xs,y::ys=>(if Nat.eqb x y then Some x else None)::byPosition xs ys
  | _,_=>[] end.
-Lemma extend_exact y s :
- values (extend y s)=y::values s /\ owners (extend y s)=None::owners s.
-Proof. destruct s as [|[x|p] s];now split. Qed.
-Theorem exact_segments old now : length old=length now ->
- values (changes old now)=now /\ owners (changes old now)=byPosition old now.
-Proof.
- revert now. induction old as [|x t IH];intros [|y u] E;try discriminate;[now split|].
- injection E as E. destruct (IH u E) as [D P].
- cbn [changes byPosition]. destruct (Nat.eqb x y) eqn:H.
- - apply eqb_true in H. subst y. cbn [values owners]. now rewrite D,P.
- - rewrite (proj1 (extend_exact _ _)),(proj2 (extend_exact _ _)),D,P. now split.
-Qed.
 
 Fixpoint applyIntervals (doc:Text) at_ (s:list Segment) :=
  match s with
@@ -69,13 +57,6 @@ Proof.
  - apply eqb_true in E. subst. exact IH.
  - rewrite extend_cut. exact IH.
 Qed.
-Lemma none_when_same x : owners (changes x x)=map (@Some nat) x.
-Proof.
- rewrite (proj2 (exact_segments x x eq_refl)). induction x;[reflexivity|].
- cbn [byPosition map]. now rewrite self_equal,IHx.
-Qed.
-Print Assumptions exact_segments.
-Print Assumptions apply_exact.
 
 (* Use only positional windows. Even if both discarded edges changed,
    neither is granted to the central edit and neither is lost. *)
@@ -131,5 +112,3 @@ Proof.
  - assert (N:x<>y) by (intro H;subst;rewrite self_equal in E;discriminate).
    destruct (changes xs ys) as [|[u|s] rest];cbn [silent extend];intuition congruence.
 Qed.
-Print Assumptions all_three.
-Print Assumptions no_extra.

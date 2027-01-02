@@ -14,9 +14,7 @@ Require Import InputIntent.
 Require NumberedSurface PasteIntent ReopenIntent.
 
 (* Deferred scroll cannot change the deletion's semantic grant. *)
-Lemma same_bounds w c deferred other:
- deletion (w,(c,(deferred,tt)))=deletion (w,(c,(other,tt))).
-Proof. reflexivity. Qed.
+
 Definition atBreak w doc revision i backward deferred:Operation:=
  let start:=if backward:bool then i+1 else i in
  let stop:=if backward then i else i+1 in
@@ -102,7 +100,10 @@ Definition expected n s a:=
    an older version that already contained a damaged source line. *)
 Definition safe s a u:=
  match a with
- | Edit _ _ _ _ _ | Recover _ _ _ _ | Insert _ _ _ _=>
+ | Edit (LocalInput input) _ _ _ _ | Recover (LocalInput input) _ _ _=>
+   andb (ReopenIntent.safe (raw (doc s)) (raw (doc u)))
+        (TerminalProjection.replay (raw (doc s)) (terminalReceipt input) (raw (doc u)))
+ | Edit (FragmentInput _ _) _ _ _ _ | Recover (FragmentInput _ _) _ _ _ | Insert _ _ _ _=>
     ReopenIntent.safe (raw (doc s)) (raw (doc u))
  | _=>true end.
 Definition accept n s a u:=
@@ -237,11 +238,14 @@ Definition imported n s a u:=
      ReopenIntent.protected (raw (doc s)) (raw (doc u))
  | Edit (LocalInput input) _ _ _ _ | Recover (LocalInput input) _ _ _=>
      ReopenIntent.protected (raw (doc s)) (raw (doc u)) /\
+     TerminalProjection.consistent (raw (doc s)) (terminalReceipt input) (raw (doc u)) /\
      revision input=DirectPaste.clock (doc s) /\
      IntentTape.frames (observed (S n) u)=IntentTape.frames (observed n s) /\
-     (forall i ordinal,operation input=Number i ordinal ->
-       NumberedSurface.required i ordinal (observed (S n) u) /\
-       NumberedSurface.required i ordinal (reopened (S n) u))
+     match operation input with
+     | Number i ordinal=>NumberedSurface.required i ordinal (observed (S n) u) /\
+                         NumberedSurface.required i ordinal (reopened (S n) u)
+     | InputEvent cap x=>IMEIntent.history cap (observed n s) x
+     | _=>True end
  | _=>True end.
 Lemma import_effect base n s a u:
  Evidence p limit cap ceiling base s a u ->
@@ -250,9 +254,11 @@ Proof.
  intros D [L [Q [R Safe]]]. unfold expected in Q.
  destruct a as [[i|ticket x] k m pt c|[i|ticket x] m pt c| | |input m pt cmd|];try exact I.
  2,4:exact (after_fragment _ _ _ _ _ Q Safe).
- 1,2:split;[apply ReopenIntent.after_edit;exact Safe|apply InputIntent.bound_effect in Q as [B Q];
+ 1,2:apply andb_iff in Safe as [Safe Grant];split;[apply ReopenIntent.after_edit;exact Safe|
+   split;[apply TerminalProjection.delivered;exact Grant|];apply InputIntent.bound_effect in Q as [B Q];
    split;[exact B|split;[rewrite L;exact (unchanged_frames _ _ _ Q)|]]].
- 1,2:intros rank ordinal E;rewrite E in Q;rewrite <-R;split;exact (NumberedSurface.at_position _ _ _ _ Q).
+ 1,2:destruct (operation i);try exact I;
+   [rewrite <-R;split;exact (NumberedSurface.at_position _ _ _ _ Q)|apply IMEIntent.replayHistory].
  destruct (IntentTransfer.matches input cmd) eqn:M;[|discriminate].
  destruct D as [_ [_ [_ [_ [_ [_ [W _]]]]]]].
  pose proof (IntentTransfer.native _ _ _ _ M W) as Wire.
@@ -346,5 +352,3 @@ Proof.
  pose proof (proj1 (proj2 (SessionHistory.one _ _ _ _ _ _ _ _ G Y))) as D.
  exact (import_effect _ _ _ _ _ _ _ _ _ _ _ _ D Q).
 Qed.
-Print Assumptions from_open.
-Print Assumptions no_reclassification.

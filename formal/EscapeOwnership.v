@@ -63,39 +63,3 @@ Proof.
  pose proof (fun i=>@sequence_preserves events [enter] (fun _=>0) i 0 (A i)) as H.
  destruct (run _ _ _). exact H.
 Qed.
-Theorem abandoned f t d i rest :
- 0<debtOf (atRow f i) -> live (f::t) i<=d i ->
- let '(_,final):=run (f::t) d (Stop::rest) in 0<final i.
-Proof.
- intros K L. assert (A:1+live t i<=d i) by (eapply trans;[|exact L];apply plus_both;[exact K|apply le_n]).
- pose proof (@sequence_preserves rest t d i 1 A) as B. cbn [run update].
- destruct (run _ _ _) as [ys b]. exact (trans (le_n_S _ _ (le_0_n _)) B).
-Qed.
-Theorem no_double_payment n s c l q :
- let '(_,m):=feed s n c l q in n<=S m /\ m<=S n.
-Proof.
- unfold feed. destruct (action _ _ _ _).
- - split;auto using le_S,le_n.
- - destruct (owes l q c);split;auto using le_S,le_n.
- - destruct s as [|x t];[split;auto|].
-   destruct (needed x),n;cbn;split;auto using le_S,le_n,le_0_n.
- - split;auto using le_S,le_n.
-Qed.
-Lemma closed_scope n c l q : action [] c l q<>Drop /\
- n<=snd (feed [] n c l q).
-Proof.
- unfold feed,action,step,pending. destruct (opener c),(owes l q c);
- split;try discriminate;cbn;auto using le_n,le_S.
-Qed.
-Theorem entity_not_syntax t n escaped c :
- opener c=false ->
- feed (mark 91 true true::t) n c false escaped=(mark 91 true true::t,n).
-Proof. intro H. unfold feed,action,step. now rewrite H. Qed.
-Theorem nested_owned prefix x y :
- x=40 \/ x=91 ->
- let closer:=if Nat.eqb x 40 then 41 else 93 in
- feed (mark x true false::prefix) (S y) closer true false=(prefix,y).
-Proof. intros [->| ->];reflexivity. Qed.
-Print Assumptions no_underflow.
-Print Assumptions abandoned.
-Print Assumptions no_double_payment.

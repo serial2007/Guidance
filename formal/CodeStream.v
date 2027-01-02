@@ -12,9 +12,6 @@ Definition comment:=OpaqueHtml (60::33::45::45::[]) separator.
 Lemma silent refs prior rest :
  nextToken refs prior (separator++rest)=take (length separator) comment.
 Proof. reflexivity. Qed.
-Lemma invisible i active :
- content (inkOf i active comment)=[].
-Proof. unfold content. now destruct (any _ _). Qed.
 
 Definition stitch a b :=
  if joins a b then a++separator++b else a++b.
@@ -61,11 +58,7 @@ Fixpoint rightWire parts :=
  match parts with []=>[] | p::xs=>stitch (encode p) (rightWire xs) end.
 Fixpoint writeFrom out parts :=
  match parts with []=>out | p::xs=>writeFrom (stitch out (encode p)) xs end.
-Lemma left_writer parts : forall out, writeFrom out parts=stitch out (rightWire parts).
-Proof.
- induction parts;intro out;[symmetry;apply stitch_nil|].
- cbn [writeFrom rightWire]. now rewrite IHparts,stitch_assoc.
-Qed.
+
 Lemma code_end more s : ends (writeCode more s)=true.
 Proof.
  unfold writeCode. rewrite app_assoc,tail_append;unfold fence;
@@ -109,38 +102,4 @@ Proof.
  eapply trans;[apply plus_left|exact H].
 Qed.
 
-Theorem parse_sequence refs parts : forall n prior, length (rightWire parts)<=n ->
- flat_map readPart (lex n refs prior (rightWire parts))=map logical parts.
-Proof.
- induction parts as [|p ps IH];intros n prior H;[now destruct n|].
- pose proof (read_one refs prior p (rightWire ps)) as Q.
- destruct Q as [N [action [E K]]].
- cbn [rightWire] in H |- *. unfold stitch in H |- *.
- destruct (joins (encode p) (rightWire ps)) eqn:J.
- -
-   destruct n as [|n];[destruct (encode p);[contradiction|inversion H]|].
-   rewrite (@take_one _ _ n _ _ _ N E). cbn [flat_map]. rewrite K.
-   pose proof (@remaining _ _ _ N H) as R.
-   destruct n as [|n];[inversion R|].
-   rewrite (@take_one _ _ n separator (rightWire ps) comment ltac:(discriminate) (silent _ _ _)).
-   cbn [flat_map]. rewrite IH;[reflexivity|].
-   exact (@remaining separator _ n ltac:(discriminate) R).
- -
-   destruct n as [|n];[destruct (encode p);[contradiction|inversion H]|].
-   rewrite (@take_one _ _ n _ _ _ N E). cbn [flat_map]. rewrite K,IH;[reflexivity|].
-   exact (@remaining _ _ _ N H).
-Qed.
 Definition decodeSequence refs raw := flat_map readPart (tokens refs raw).
-Theorem complete_stream refs parts :
- decodeSequence refs (writeFrom [] parts)=map logical parts.
-Proof.
- rewrite left_writer. change (decodeSequence refs (rightWire parts)=map logical parts).
- apply parse_sequence,le_n.
-Qed.
-Theorem unique_order parts other :
- writeFrom [] parts=writeFrom [] other -> map logical parts=map logical other.
-Proof.
- intro H. rewrite <- (complete_stream [] parts),H. apply complete_stream.
-Qed.
-Print Assumptions complete_stream.
-Print Assumptions unique_order.

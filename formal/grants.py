@@ -213,7 +213,7 @@ def extract_origins(edit):
     checked([(v["name"],expr(v["inner"][0])) for v in initial["inner"]] == [("x","0"),("y","0")],
             "initial cursor coordinates")
     fn = var(closure,"authorize")
-    skip, issue, left, lcut, first, last, right, rcut, fcut, zcut, *_ = fn["inner"][-1]["inner"]
+    skip, issue, indexed, left, lcut, first, last, right, rcut, fcut, zcut, *_ = fn["inner"][-1]["inner"]
     checked(expr(var(left, "left")) == ("if", "x", ("operator()", "locate", ("-", "x", "1")), ("-", "1"))
             and expr(var(right, "right")) == ("if", ("<", "end", ("before.size",)),
                 ("operator()", "locate", "end"), ("construct", "int", ("source.size",))),
@@ -282,7 +282,22 @@ def extract_binding(edit):
     ctor = unique(f for f in edit["inner"] if f["kind"] == "CXXConstructorDecl"
                   and "Origins" in f["type"]["qualType"])
     code = unique(c for c in ctor["inner"] if c["kind"] == "CompoundStmt")["inner"]
-    proposal = var(code[11], "authorize")["inner"][-1]["inner"][10]
+    actions=var(code[11],"authorize")["inner"][-1]["inner"]
+    indexed,proposal=actions[2],actions[11]
+    gate,lookup=indexed["inner"]
+    checked(expr(gate)==("&&",("&&","map",("!",("map.owners.isEmpty",)),),
+             ("operator==","map.plain","before")),"only an owner in the current coordinate space")
+    owner,found=lookup["inner"]
+    checked(expr(var(owner,"owner"))==("map.ownerAt","x","end") and
+            expr(found["inner"][0])==("owner.operator bool",),"existing indexed owner")
+    interval,both,done=found["inner"][1]["inner"]
+    key=("operator->","owner")
+    checked(expr(var(interval,"interval"))==("fields",(key,"first"),(key,"second")) and
+            done["kind"]=="ReturnStmt","exclusive old interval")
+    checked([expr(n) for n in both["inner"]]==["recovery",("recovery.append",("fields",
+        ("fields","x",("-","end","x"),"y",("-","newEnd","y")),("-","1"),("-","1"),"interval",
+        ("defaultValue","std::shared_ptr<const SourceFormat::OriginRuns::Writeback>"),True)),
+        ("this.grants.append","interval")],"same grant for normal and recovery publication")
     checked(expr(proposal["inner"][0]) == "recovery", "recovery draft")
     _, bounds, add, done = proposal["inner"][1]["inner"]
     checked(expr(var(bounds, "bounds")) == ("recover", "left", "right", "first", "last",
@@ -290,7 +305,7 @@ def extract_binding(edit):
             "visible cut")
     checked(expr(add) == ("recovery.append", ("fields", ("fields", "x", ("-", "end", "x"),
             "y", ("-", "newEnd", "y")), "first", "last", "bounds",
-            ("defaultValue", "std::shared_ptr<const SourceFormat::OriginRuns::Writeback>"))),
+            ("defaultValue", "std::shared_ptr<const SourceFormat::OriginRuns::Writeback>"),"fieldDefault")),
             "pending visible input")
     hidden = code[12]["inner"][-1]["inner"][3]
     note, = hidden["inner"][1]["inner"]
@@ -300,7 +315,7 @@ def extract_binding(edit):
             expr(var(get, "note")) == ("it.annotation",) and
             expr(test) == ("&&", ("note.operator bool",), ("<=", r, ("source.size",))) and
             expr(unique(use["inner"])) == ("recovery.append", ("fields", ("fields", "run.original",
-            "0", "run.start", "0"), ("-", "1"), ("-", "1"), ("fields", l, r), "note")),
+            "0", "run.start", "0"), ("-", "1"), ("-", "1"), ("fields", l, r), "note","fieldDefault")),
             "annotation attached to a surviving occurrence")
     checked(tuple(map(expr,code[14]["inner"])) == ("recovery", ("bindRecovery", "source", ("*", "recovery"))),
             "all bounds settled after final visible gap")
@@ -327,9 +342,12 @@ def extract_binding(edit):
     first, last = [((item,"grant"), field) for field in ("first", "last")]
     checked(expr(note) == (((item, "annotation"), "operator bool"),) and
             expr(unique(fixed["inner"])) == ("=", "ceiling", first) and
-            list(map(expr, free["inner"])) ==
+            list(map(expr, free["inner"][:-1])) ==
               [("=", x, ("qBound", ("construct", "qsizetype", "0"), x, "ceiling")) for x in (first,last)],
             "both endpoints before next annotation")
+    mark,owner=free["inner"][-1]["inner"]
+    checked(expr(mark)==(item,"completeOwner") and expr(owner)==("=","ceiling",first),
+            "propagate the clipped start to earlier gaps")
     alias, guard_, keep = forward["inner"][-1]["inner"]
     checked(expr(var(bottom,"floor")) == "0" and forward["kind"] == "CXXForRangeStmt" and
             expr(forward["inner"][1]["inner"][0]["inner"][-1]) == "inputs" and
@@ -363,14 +381,16 @@ Definition recover left right first last (missing rebase:bool) :=
  end.
 Inductive Pending :=
  | Fixed (a z:nat) (wire:Text) (obs:Live)
- | Visible (a z:nat) (spell:nat->nat->Text) (obs:Live).
+ | Visible (a z:nat) (spell:nat->nat->Text) (obs:Live) (pinned:bool).
 Fixpoint upper (xs:list Pending) endAt : nat*list Pending :=
  match xs with
  | []=>(endAt,[])
  | h::t=>let '(cap,ts):=upper t endAt in
    match h with
    | Fixed a z w obs=>(a,h::ts)
-   | Visible a z f obs=>(cap,Visible (Nat.min a cap) (Nat.min z cap) f obs::ts)
+   | Visible a z f obs pinned=>
+       let first:=Nat.min a cap in
+       ((if pinned then first else cap),Visible first (Nat.min z cap) f obs pinned::ts)
    end
  end.
 Definition inward source step pos :=
@@ -379,7 +399,7 @@ Fixpoint bindLeft source floor xs : list Input :=
  match xs with
  | []=>[]
  | Fixed a z w obs::rest=>input a z (Some w) [] obs::bindLeft source z rest
- | Visible l r f obs::rest=>
+ | Visible l r f obs _::rest=>
     let a:=inward source S (Nat.max floor l) in
     let z:=inward source Nat.pred (Nat.max a r) in
     input a z None (f a z) obs::bindLeft source z rest

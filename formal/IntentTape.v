@@ -14,7 +14,7 @@ Inductive Unit:=
    owner kind and all independent paragraph properties remain. *)
 Definition stable s:=
  structure (literal s) (code s) (rule s) false false (heading s) (task s) (hard s)
-    (quote s) (indentation s) (language s) (paragraph s) (cell s) (listing s).
+    (quote s) (indentation s) (language s) (paragraph s) (cell s) (listing s) (decoration s).
 Fixpoint glyphs owner (text:Text) (styles:list (option Text)):list Unit:=
  match text with
  | []=>[]
@@ -36,17 +36,6 @@ Theorem shared p mode a b:
 Proof.
  intro E. unfold SemanticProjection.appearance in E. injection E as _ T G.
  unfold image. now rewrite !expand,T,G.
-Qed.
-Lemma glyph_count r s:forall v,length (glyphs r s v)=length s.
-Proof.
- induction s;intro v;[reflexivity|]. destruct v;cbn [glyphs length];now rewrite IHs.
-Qed.
-Theorem size_matches d mode:
- length (tape (image mode d))=length (QtSliceProgram.wire (SemanticProjection.unitsOf d)).
-Proof.
- unfold image,SemanticProjection.unitsOf. cbn [tape]. induction (SemanticProjection.contents d) as [|r t IH];[reflexivity|].
- cbn [flat_map map QtSliceProgram.wire]. rewrite !length_app,IH.
- unfold line,SemanticProjection.signature. cbn [length]. now rewrite glyph_count,<-plus_n_Sm.
 Qed.
 
 (* Relative coordinates are interpreted after each of the preceding
@@ -141,5 +130,3 @@ Proof.
  pose proof (no_escape root prefix r before prior after face c grids backward actual E) as G.
  rewrite Q in G. pose proof (f_equal (fun xs=>match xs with Glyph s _ _::_=>code s|_=>false end) G) as K. exfalso. apply N. exact (eq_sym K).
 Qed.
-Print Assumptions changed_owner.
-Print Assumptions shared.

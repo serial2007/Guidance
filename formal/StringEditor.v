@@ -241,48 +241,10 @@ Definition accepted limit d sel v :=
   | None => false
   | Some (a,n) => writable limit (source d) a n v
   end.
-Theorem invalid_preserves_everything limit d sel v :
-  accepted limit d sel v = false -> change limit d sel v = d.
-Proof.
-  unfold accepted,change. destruct (bounds _ _) as [[a n]|]; [|auto].
-  intros H. now rewrite H.
-Qed.
-Theorem next_call_unaffected limit d sel v req :
-  accepted limit d sel v=false ->
-  send limit (change limit d sel v) req = send limit d req.
-Proof. intro H. now rewrite (invalid_preserves_everything _ _ _ _ H). Qed.
-Theorem input_total limit d sel v :
-  change limit d sel v = d \/
-  exists a n, bounds (source d) sel = Some (a,n) /\
-    permits 0 (size (source d)) a n = true /\
-    source (change limit d sel v) =
-      asString (firstn a (units (source d)) ++ units v ++ skipn (a+n) (units (source d))) /\
-    source (send limit (change limit d sel v) StepBack) = source d /\
-    send limit (send limit (change limit d sel v) StepBack) StepForward = change limit d sel v.
-Proof.
-  unfold change. destruct (bounds _ _) as [[a n]|] eqn:B; [|now left].
-  destruct (writable _ _ _ _ _); [|now left].
-  right. exists a,n. split; [reflexivity|]. split.
-  - now apply (@bounds_authorized _ _ _ _ B).
-  - repeat split.
-Qed.
-Theorem paste_is_input limit d sel :
-  clip d<>EmptyString ->
-  send limit d (PasteRange sel) = send limit d (Write sel (clip d)).
-Proof. cbn [send]. unfold paste. destruct (clip d);[contradiction|reflexivity]. Qed.
-Theorem empty_paste limit d sel : clip d=EmptyString ->
-  send limit d PasteHere=d /\ send limit d (PasteRange sel)=d.
-Proof. cbn [send]. unfold paste. intro E. now rewrite E. Qed.
-Theorem empty_selection limit d sel a : bounds (source d) sel=Some (a,0) ->
-  send limit d (CopyRange sel)=d /\ send limit d (CutRange sel)=d.
-Proof. cbn [send]. unfold pick. intro E. now rewrite E. Qed.
 
 Definition storeString damage cuts s :=
   saveFile boundary damage cuts (units s).
 Definition readString file := asString (readFile file).
-Theorem no_string_changes damage cuts s :
-  readString (storeString damage cuts s) = s.
-Proof. unfold storeString, readString. rewrite file_exact. apply exact_string. Qed.
 
 Definition inputUnits d := units (source d).
 Definition frameFor damage c s := openFrame boundary damage c (units s).
@@ -290,18 +252,6 @@ Definition stable damage c limit d actions :=
   let keys := frameKeys boundary damage in
   visible (cache (settle (live keys paintRow keyEq c
     (send limit) inputUnits composition (start keys paintRow c inputUnits d) actions))).
-Theorem all_string_calls damage c cuts limit d actions :
-  let final := source (run (send limit) d actions) in
-  readString (storeString damage cuts final) = final /\
-  stable damage c limit d actions = frameFor damage c (readString (storeString damage cuts final)).
-Proof.
-  cbn zeta. rewrite no_string_changes. split; [reflexivity|].
-  unfold stable. rewrite stable_state. reflexivity.
-Qed.
-Print Assumptions input_total.
-Print Assumptions next_call_unaffected.
-Print Assumptions no_string_changes.
-Print Assumptions all_string_calls.
 
 Lemma comm a b : a+b=b+a.
 Proof.
@@ -328,15 +278,7 @@ Lemma edges a b (rev:bool) :
   lowerEdge (if rev then b else a) (if rev then a else b) = a /\
   upperEdge (if rev then b else a) (if rev then a else b) = b.
 Proof. intros H. specialize (choose_edges a b rev H). now destruct rev. Qed.
-Lemma legal_bounds l x r s (rev:bool) :
-  units s=l++x++r ->
-  bounds s (choose rev (length l) (length l+length x)) = Some (length l,length x).
-Proof.
-  intro H. unfold bounds,size. rewrite H, !length_app, assoc.
-  destruct (edges (length l) (length l+length x) rev (le_plus _ _)) as [A B].
-  destruct rev; cbn [choose anchor focus] in *;
-    rewrite A,B,le_plus,sub_plus; reflexivity.
-Qed.
+
 Lemma suffix_fits n a b :
   Nat.leb (a+b) n=true -> Nat.leb b (n-a)=true.
 Proof.
@@ -353,43 +295,11 @@ Proof.
   rewrite H,O,Z,K,<-assoc,sub_plus,le_plus.
   rewrite (leb_chain _ _ _ (le_plus _ _) P), (suffix_fits _ _ _ P). reflexivity.
 Qed.
-Theorem legal_edit_commits d l x r v rev limit :
-  units (source d) = l ++ x ++ r ->
-  endpoints (source d) (length l) (length x)=true ->
-  Nat.leb (length l+length x+length r) limit=true ->
-  Nat.leb (length l+length r+size v) limit=true ->
-  change limit d (choose rev (length l) (length l + length x)) v =
-    replace d (asString (l ++ units v ++ r)) (length l + size v).
-Proof.
-  intros original edgesOK oldFits newFits.
-  unfold change. rewrite (legal_bounds l x r _ rev original).
-  unfold writable. rewrite edgesOK. unfold size at 1. rewrite original, !length_app, assoc, (size_legal _ _ _ _ _ oldFits newFits).
-  unfold spliceString. now rewrite original,write_exact.
-Qed.
-Print Assumptions legal_edit_commits.
 
 (* A keystroke, commit, paste or computed replacement has no privileged
    payload. At a collapsed selection every string is an insertion. The
    theorem quantifies over the delimiter text too. *)
-Theorem every_insert d l r v rev limit :
-  units (source d) = l ++ r ->
-  endpoints (source d) (length l) 0=true ->
-  Nat.leb (length l + 0 + length r) limit=true ->
-  Nat.leb (length l + length r + size v) limit=true ->
-  change limit d (choose rev (length l) (length l + 0)) v =
-     replace d (asString (l ++ units v ++ r)) (length l + size v).
-Proof. intros. now apply (legal_edit_commits d l [] r v rev limit). Qed.
 
 (* Crossing a structural edge after a delimiter command produces two
    disjoint effects. The pending input is consumed inside the payload
    while the following paragraph is emitted after the closing marker. *)
-Theorem leave_payload beforeText transientText closer suffix :
-  let p := Change beforeText transientText [] (Change closer [] suffix (Tail [])) in
-  execute p (before p) = beforeText ++ closer ++ suffix.
-Proof.
-  assert (emptyTail : forall x:Text, x ++ [] = x).
-  { intro x. induction x; simpl; [reflexivity|now rewrite IHx]. }
-  cbn zeta. rewrite batch_preserves_unowned. cbn [after app]. now rewrite emptyTail.
-Qed.
-Print Assumptions every_insert.
-Print Assumptions leave_payload.

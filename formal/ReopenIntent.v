@@ -43,20 +43,7 @@ Proof.
  induction old as [|x xs IH];intros [|a ys] H;try apply empty;try discriminate.
  cbn [keep] in H. destruct (same x a) as [->|D];[apply matched|apply repaired];now apply IH.
 Qed.
-Lemma shrink x old fresh:Survives old (x::fresh)->Survives old fresh.
-Proof.
- intro S. remember (x::fresh) as wanted.
- induction S;[discriminate|injection Heqwanted as -> ->;now apply repaired|now apply repaired,IHS].
-Qed.
-Lemma keep_complete old fresh:Survives old fresh ->keep old fresh=true.
-Proof.
- revert fresh. induction old as [|x xs IH];intros [|a ys] H;try reflexivity;[inversion H|].
- cbn [keep]. destruct (same x a) as [->|D].
- - inversion H;subst;apply IH;[assumption|now apply (shrink a)].
- - inversion H;subst;[contradiction|now apply IH].
-Qed.
-Theorem keep_exact old fresh :keep old fresh=true <->Survives old fresh.
-Proof. split;[apply keep_sound|apply keep_complete]. Qed.
+
 Definition safe old raw:=keep (issues old) (issues raw).
 Definition protected old raw:=
  Survives (issues old) (issues raw) /\
@@ -69,17 +56,3 @@ Proof.
  - intro H. rewrite H in Q. now inversion Q.
  - intros c E. now rewrite on_disk.
 Qed.
-Theorem no_new_E old raw c :
- issues old=[] ->safe old raw=true ->FencedCommand.encodable raw ->
- forall before row after,cold c (asString raw)=before++row::after ->
- SourceReport.error row=false.
-Proof.
- intros O G B pre row tail R.
- assert (H:faults (pre++row::tail)=[]).
- { rewrite <-R,on_disk by exact B. exact (proj1 (proj2 (after_edit _ _ G)) O). }
- clear R. induction pre as [|h t IH];cbn [app faults] in H.
- - destruct (SourceReport.error row);[discriminate|reflexivity].
- - destruct (SourceReport.error h);[discriminate|now apply IH].
-Qed.
-Print Assumptions after_edit.
-Print Assumptions no_new_E.

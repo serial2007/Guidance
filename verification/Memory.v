@@ -54,7 +54,12 @@ Definition scalar globals regs a:option Z:=
  | None=>None end.
 
 Definition Data:=list (Z*Value).
-Record Region:=region { base:Z; extent:Z; alive:bool; owner:nat; fromMalloc:bool; data:Data }.
+(* C and C++ storage are distinct even when their native addresses are
+   equal. Keep the allocation family and extent across ordinary stores. *)
+Inductive Storage:=LocalStorage|CStorage|NewStorage (array:bool) (align:Z).
+Definition storageDec (l r:Storage):{l=r}+{l<>r}.
+Proof. repeat decide equality. Defined.
+Record Region:=region { base:Z; extent:Z; alive:bool; owner:nat; provenance:Storage; data:Data }.
 Record Heap:=heap { regions:list Region; fresh:Z }.
 Definition contains r p n:=
  andb (Z.leb (base r) p) (Z.leb (Z.add p n) (Z.add (base r) (extent r))).
@@ -68,7 +73,7 @@ Fixpoint replaceRegion blocks new:=
 Definition replace h r:=heap (replaceRegion (regions h) r) (fresh h).
 Definition lifetime h p active:option Heap :=
  let fix find rs:=match rs with []=>None|r::rest=>
- if Z.eqb (base r) p then Some (replace h (region p (extent r) active (owner r) false []))
+ if Z.eqb (base r) p then Some (replace h (region p (extent r) active (owner r) (provenance r) []))
  else find rest end in find (regions h).
 Fixpoint removeFrame blocks depth :=
  match blocks with []=>[]|r::rs=>
@@ -83,7 +88,7 @@ Definition allocate h depth size alignment:option (Heap*Z) :=
  let ptr:=Z.mul a (Z.div (Z.add (fresh h) (Z.sub a one)) a) in
  let limit:=Z.add ptr (Z.max one size) in
  if andb (andb (Z.ltb Z0 ptr) (fits 64 limit)) (separate (regions h) ptr limit)
- then Some (heap (region ptr size true depth false []::regions h) limit,ptr) else None.
+ then Some (heap (region ptr size true depth LocalStorage []::regions h) limit,ptr) else None.
 
 Fixpoint fetchByte (bs:Data) p :=
  match bs with []=>value Z0 (mask 8)
@@ -105,7 +110,7 @@ Definition storeBytes h p n alignment byte:option Heap:=
  match locate (regions h) p n with
  | None=>None
  | Some r=>if aligned p alignment then
-    Some (replace h (region (base r) (extent r) true (owner r) (fromMalloc r)
+    Some (replace h (region (base r) (extent r) true (owner r) (provenance r)
           (writeBytes (data r) p (Z.to_nat n) byte))) else None end.
 Definition store h p w alignment v :=
  if I.eqb (I.mod w 8) 0 then
@@ -147,14 +152,3 @@ Fixpoint resolveAddress env addr sig links (found:option Id):option Id :=
     | Some old=>if I.eqb old (entry l) then resolveAddress env addr sig rest found else None
     | None=>resolveAddress env addr sig rest (Some (entry l)) end
    else resolveAddress env addr sig rest found end.
-
-(* Abstract C allocation lifetime. Only a live allocation base can be
-   released. This is separate from proving the implementation of libc. *)
-Definition release h address :=
- if Z.eqb address Z0 then Some h else
- match locate (regions h) address one with
- | None=>None
- | Some r=>if andb (fromMalloc r)
-                    (andb (Nat.eqb (owner r) O) (Z.eqb address (base r)))
-           then Some (replace h (region address (extent r) false O false []))
-           else None end.

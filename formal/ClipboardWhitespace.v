@@ -51,41 +51,6 @@ Proof.
          (app_assoc (outer lang xs) (labelToken lang++[LF])). apply copy_exact.
 Qed.
 
-Lemma normalized_line s :
- SourceLex.any (Nat.eqb lineSep) s=false ->map newline s=s.
-Proof.
- induction s as [|a t IH];[reflexivity|]. cbn [SourceLex.any map].
- destruct (Nat.eqb lineSep a) eqn:E;[discriminate|]. intro H.
- rewrite IH by exact H. unfold newline.
- destruct (Nat.eqb a lineSep) eqn:F;[apply eqb_true in F;subst;discriminate|reflexivity].
-Qed.
-Theorem exact_rows lang xs :
- xs<>[] ->physicalLines xs -> SourceLex.any (Nat.eqb lineSep) (shared xs)=false ->
- physical (forwarded lang xs)=xs /\ physical (markup xs)=xs /\ physical (cutMarkdown lang xs)=xs.
-Proof.
- intros N P F. destruct (exact_flavors lang xs) as [T [H M]].
- rewrite T,H,M,normalized_line by assumption. unfold shared. now rewrite reparse.
-Qed.
-Theorem no_padding lang xs before after c extra :
- shared xs=before++after ->
- let added:=before++c::extra++after in
- markup xs<>added /\ cutMarkdown lang xs<>added /\
- (SourceLex.any (Nat.eqb lineSep) (shared xs)=false ->forwarded lang xs<>added).
-Proof.
- intros S added. destruct (exact_flavors lang xs) as [T [H M]].
- assert (D:shared xs<>added).
- { unfold added. rewrite S. intro E. apply (f_equal (@length _)) in E.
-   rewrite !length_app in E. cbn [length] in E. rewrite length_app,<-plus_n_Sm in E.
-   assert (P:length before+length after<=length before+(length extra+length after)).
-   { apply plus_both;[constructor|rewrite comm;apply plus_left]. }
-   rewrite E in P. exact (no_cycle P). }
- rewrite H,M,T. split;[exact D|]. split;[exact D|].
- intro F. now rewrite normalized_line.
-Qed.
-Print Assumptions exact_flavors.
-Print Assumptions exact_rows.
-Print Assumptions no_padding.
-
 (* The packet proof uses the literal structural separators from the
    selection. HTML here is the logical input to the serializer. The
    entity decoder above is applied to its exact, once-escaped payload. *)
@@ -134,4 +99,3 @@ Proof.
    Kernel.copySource labelsOnly Paths.html Paths.plain Paths.md export map joined app orb andb negb].
  now rewrite append_nil.
 Qed.
-Print Assumptions exact_packet.

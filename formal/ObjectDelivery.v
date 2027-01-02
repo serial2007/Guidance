@@ -143,20 +143,24 @@ Print Assumptions live_object.
 (* The extraction of the persisted slice uses the prefix length of
    all earlier accepted inputs. Changing an earlier object's encoded
    width cannot redirect this occurrence. *)
-Definition object_at v requests next rank b pure objects read wins :=
+Definition object_at v requests next rank b w pure objects read wins :=
  let old:=OwnerVersions.raw v in let published:=OwnerVersions.raw next in
  exists l i t,
   RecoveryState.issuedTo v requests=l++i::t /\ length l=rank /\
   let from:=length (RecoveryBatch.prefix old 0 l (GapProgram.first i)) in
   let extracted:=selected published from (length (GapProgram.value i)) in
   extracted=GapProgram.value i /\
-  recorded old (GapProgram.first i) (GapProgram.past i) b pure objects read wins extracted.
+  if entire (GapProgram.first i) (GapProgram.past i) b then
+    RecoveryState.entireExtent b /\ extracted=fullWrite w b
+  else exists value,extracted=finish old (GapProgram.first i) b value /\
+    skipn (length (leading old (GapProgram.first i) b value)) extracted=value /\
+    recorded old (GapProgram.first i) (GapProgram.past i) b pure objects read wins value.
 Definition object_receipts v requests next :=
  forall prefix suffix prev next_ missing b pure objects w read wins seen,
  let req:=RecoveryState.BodyInput prev next_ missing b (dispatch w pure objects) read wins seen in
  requests=prefix++req::suffix ->
  eligibleRow pure objects b ->
- object_at v requests next (length prefix) b pure objects read wins.
+ object_at v requests next (length prefix) b w pure objects read wins.
 
 Theorem saved_objects base capacity ceiling repair obs v requests rich next :
  RecoveryState.controls capacity v requests obs ->
@@ -169,7 +173,11 @@ Proof.
  pose proof (NoteOrder.derived_grants _ _ _ H Q) as Valid.
  destruct (RecoveryState.ordered_at _ _ _ _ Valid l i t U) as [A Z].
  exists l,i,t. split;[exact U|]. split;[exact L|]. cbv zeta. split;[exact E|].
- destruct D as [_ [Chosen _]]. clear Decomp. rewrite E,Chosen.
+ destruct D as [_ [_ Done]]. clear Decomp. rewrite E.
+ destruct (entire (GapProgram.first i) (GapProgram.past i) b) eqn:Full.
+ - exact (proj2 Done).
+ - destruct Done as [Chosen [Slice _]].
+ eexists. split;[exact Chosen|]. split;[exact Slice|].
  exact (live_object _ _ _ _ _ _ _ _ _ A Z G).
 Qed.
 Print Assumptions saved_objects.

@@ -2,6 +2,7 @@
 #include "document/editkernel.h"
 #include "document/locationkernel.h"
 #include "document/ownerkernel.h"
+#include "document/columnkernel.h"
 #include <QHash>
 #include <QSet>
 #include <QStringList>
@@ -32,6 +33,23 @@ struct CursorMap {
   // documents need no extra entry per character.
   struct Token { int anchor, first, last; }; // inclusive raw offsets
   QList<Token> compounds;
+  using Interval=QPair<int,int>;
+  // Stable endpoints in the two pre-edit coordinate spaces. An ambiguous
+  // interval cannot acquire an owner by hash iteration order.
+  QHash<Interval,Interval> owners;
+  void bindOwner(int start,int stop,int first,int past,qsizetype size) {
+    if (start<0 || stop<0 || first<0 || past<0 ||
+        !ColumnKernel::owner(start,stop,plain.size(),first,past,size)) return;
+    const Interval old{start,stop}, raw{first,past};
+    auto it=owners.find(old);
+    if (it==owners.end()) owners.insert(old,raw);
+    else if (it.value()!=raw) it.value()=Interval{-1,-1};
+  }
+  std::optional<Interval> ownerAt(int start,int stop) const {
+    const auto it=owners.constFind({start,stop});
+    if (it==owners.cend() || it->first<0) return {};
+    return *it;
+  }
   // Pairs observed by the source scanner, in unprojected coordinates.
   // A literal backtick (including one inside code) is not an endpoint.
   struct CodeSpan { int first, past; };

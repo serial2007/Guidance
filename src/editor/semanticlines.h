@@ -170,7 +170,6 @@ class SemanticLines final : private RankTree<SemanticDetail::Lines, SemanticDeta
   using Path = SemanticDetail::Path;
   // A consumed incoming marker cannot influence the exit opener. Store
   // ranks relative to this subtree so insertion before it needs no edits.
-  // See relative_exit and empty_entry in formal/IndexedRows.v.
   static Path advance(const Tree &t, Path in, int first, int &visited) {
     if (!t) return in;
     ++visited;

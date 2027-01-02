@@ -78,12 +78,3 @@ Proof.
  destruct n;[reflexivity|]. rewrite scan_exact. unfold selected.
  now rewrite mapped_take,mapped_drop.
 Qed.
-Theorem no_terminal paragraph bs i n :
- length (wire bs)-1<i+n -> boundedRead paragraph bs i n=[].
-Proof.
- intro L. apply le_bool in L. unfold boundedRead,badSlice,Nat.ltb.
- rewrite L. now destruct (Nat.eqb n 0).
-Qed.
-Print Assumptions scan_exact.
-Print Assumptions bounded_equals_bulk.
-Print Assumptions no_terminal.

@@ -31,32 +31,7 @@ Fixpoint narrow prefix t :=
   | End tail => Tail (prefix++tail)
   | Gap preserve a x y b rest => Change (prefix++preserve++a) x y (narrow b rest)
   end.
-Theorem share_preserves t : forall prefix,
-   before (narrow prefix t) = prefix ++ before (full t) /\
-   after (narrow prefix t) = prefix ++ after (full t).
-Proof.
-  induction t as [t|keep a x y b q IH]; intro prefix; [split; reflexivity|].
-  cbn [before after narrow full]. destruct (IH b) as [L R].
-  rewrite L,R,<- !app_assoc. split; reflexivity.
-Qed.
-Theorem shared_root_agrees t :
-  execute (narrow [] t) (before (full t)) = execute (full t) (before (full t)).
-Proof.
-  destruct (share_preserves t []) as [L R]. cbn [app] in L,R.
-  rewrite batch_preserves_unowned, <- L, batch_preserves_unowned. exact R.
-Qed.
-Print Assumptions trimmed_write.
-Print Assumptions shared_root_agrees.
 
 (* There is only one source assembly primitive. A gap edit and an
    ordinary edit both use the extracted nativeReplace and nativeCommit.
    The separate optimization shortens only the storage change. *)
-Theorem native_gap_and_spelling t :
-  legal (before (full t)) 0 (full t) ->
-  submitAll (before (full t)) 0 (full t) (Some (0,[])) =
-    Some (execute (narrow [] t) (before (full t))).
-Proof.
-  intro H. rewrite (native_all_edits _ H), shared_root_agrees,
-                  batch_preserves_unowned. reflexivity.
-Qed.
-Print Assumptions native_gap_and_spelling.

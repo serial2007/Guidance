@@ -106,14 +106,16 @@ struct OwnerComparison final {
     }
     return true;
   }
-  // The optimized splice can contain extra prose from the host. It
-  // cannot replace list markers with visible text or invent new error
-  // rows. Compare structural occurrences in order, never by a text search.
+  // Only host prose can be skipped. Use the writer's own block classifier.
+  // A lost structural row or inline object must select the typed fragment
+  // even when the text on either side still matches.
   static bool keepsStructure(const QTextDocument &input, const QTextDocument &projection, bool pure) {
     if (!keepsTables(input, projection, pure)) return false;
     auto before = input.begin(), after = projection.begin();
     auto advance = [](QTextBlock &row) {
-      while (row.isValid() && !row.textList() && !sourceLine(row)) row = row.next();
+      while (row.isValid() && blockKind(row)==BlockKind::Body && !sourceLine(row) &&
+             !row.text().contains(QChar::ObjectReplacementCharacter))
+        row = row.next();
     };
     for (;;) {
       advance(before);
@@ -140,7 +142,7 @@ struct OwnerComparison final {
         Markdown::sameCodeBlock(a,a.previous())!=Markdown::sameCodeBlock(b,b.previous()) ||
         continuesList(a)!=continuesList(b) ||
         bool(a.textList())!=bool(b.textList()) || f.headingLevel()!=g.headingLevel() ||
-        f.marker()!=g.marker() || f.boolProperty(BlockMeta::HardBreak)!=g.boolProperty(BlockMeta::HardBreak) ||
+        f.marker()!=g.marker() || BlockWriter::ownedBreak(a,f)!=BlockWriter::ownedBreak(b,g) ||
         f.intProperty(QTextFormat::BlockQuoteLevel)!=g.intProperty(QTextFormat::BlockQuoteLevel) ||
         f.stringProperty(QTextFormat::BlockCodeLanguage)!=g.stringProperty(QTextFormat::BlockCodeLanguage) ||
         Markdown::paragraphStyle(a)!=Markdown::paragraphStyle(b)) return false;

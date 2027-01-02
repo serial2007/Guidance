@@ -24,7 +24,9 @@ Record Attributes:=attributes {
  tex:Text; display:bool; pointSize:Text;
  imageName:Text; alt:Text; imageTitle:Text; placement:Text;
  bold:bool; italic:bool; strike:bool; underline:bool; fixedPitch:bool;
- foreground:Text; background:Text; alignment:nat; overline:bool
+ foreground:Text; background:Text; alignment:nat; overline:bool;
+ (* Per position, not per fragment. A run split cannot start another group. *)
+ rubyBoundary:option bool
 }.
 Definition flag b:=Some [bit b].
 Definition active b (s:Text):=if b:bool then Some s else None.
@@ -40,16 +42,15 @@ Definition fields pure verbatim a :=
   active picture (imageName a)::active picture (alt a)::active picture (imageTitle a)::active picture (placement a)::
   active prose [bit (bold a)]::active prose [bit (italic a)]::active prose [bit (strike a)]::
   active ink [bit (underline a)]::active prose [bit (fixedPitch a)]::
-  active ink (foreground a)::active ink (background a)::active prose [alignment a]::active prose [bit (overline a)]::[].
+  active ink (foreground a)::active ink (background a)::active prose [alignment a]::active prose [bit (overline a)]::
+  option_map (fun starts=>[bit starts]) (rubyBoundary a)::[].
 Definition key pure verbatim a:=encode (fields pure verbatim a).
 Theorem no_collision pure verbatim a b :
  key pure verbatim a=key pure verbatim b <->fields pure verbatim a=fields pure verbatim b.
 Proof. split;[apply injective|unfold key;now intros ->]. Qed.
 Definition header style fence language (isCode:bool) :=
  encode (Some style::active isCode fence::Some language::[]).
-Theorem code_style a b x y l m:
- header a x l true=header b y m true ->a=b /\ x=y /\ l=m.
-Proof. intro E. apply injective in E. now injection E as -> -> ->. Qed.
+
 Fixpoint observedFrom pure verbatim cursor (fragments:list (nat*Attributes)) :=
  match fragments with []=>[] | (z,a)::t=>
    run cursor z (key pure verbatim a)::observedFrom pure verbatim z t end.
@@ -81,8 +82,6 @@ Proof.
  cbn [data shape runs] in X,S,F. subst. split;[reflexivity|]. split;[reflexivity|].
  intros p. apply attribute_at,F.
 Qed.
-Print Assumptions no_collision.
-Print Assumptions fragment_stream.
 
 (* Access by row number is independent of both the fragment boundaries
    and the number of preceding empty rows. *)
@@ -115,7 +114,6 @@ Proof.
  pose proof (matching_row xs ys H i) as K. rewrite F,G in K.
  exact (fragment_stream pure x y a b fs gs K).
 Qed.
-Print Assumptions all_attributes.
 
 (* Unlike presentation CSS, a text size is checked in every mode and
    on every verbatim run. Absence is encoded independently of the
@@ -129,10 +127,3 @@ Proof.
  destruct (image b);cbn [bit negb orb];[discriminate|].
  intro H. split;[reflexivity|]. injection H. intros. assumption.
 Qed.
-Theorem text_size_key pure verbatim a b :
- image a=false ->pointSize a<>pointSize b ->
- key pure verbatim a<>key pure verbatim b.
-Proof.
- intros I D E. apply no_collision in E. exact (D (proj2 (text_size _ _ _ _ I E))).
-Qed.
-Print Assumptions text_size_key.

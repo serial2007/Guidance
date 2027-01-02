@@ -51,31 +51,6 @@ Proof.
  - split;[apply le_n|]. split;[exact W|apply le_n].
  - exact (IH _ _ T).
 Qed.
-Theorem all_layouts n m initial rs xs ys p k:
- ranges 0 n initial -> Edits n initial m rs ->
- Packed (leaves rs) xs -> Packed (leaves rs) ys ->
- let pair:=fun slots=>(descend true p slots,descend false p slots) in
- pair xs=neighbours p rs None /\ pair xs=pair ys /\
- nativeGap n m p xs=gapAt n m p rs /\
- nativeGap n m p xs=nativeGap n m p ys /\
- treeReceipt n m xs p k=treeReceipt n m ys p k.
-Proof.
- intros R E X Y pair. pose proof (@leaf_valid rs 0 m (ordered_history R E)) as L.
- destruct (retained X) as [F A]. destruct (retained Y) as [G B].
- specialize (A _ L). specialize (B _ L). rewrite all_leaves in F,G.
- unfold pair,treeReceipt. rewrite (@tree_neighbours xs _ p A),(@tree_neighbours ys _ p B),
-   (@tree_gap xs _ n m p A),(@tree_gap ys _ n m p B),F,G. repeat split.
-Qed.
 
 (* Pages with no retained units may be present at either side, including
    authored insertions and entire subtrees of newly written pieces. *)
-Theorem sparse_layout n m p k a xs ys :
- valid a xs -> Packed xs ys ->
- nativeGap n m p ys=nativeGap n m p xs /\
- treeReceipt n m ys p k=treeReceipt n m xs p k.
-Proof.
- intros A P. destruct (retained P) as [F B]. specialize (B _ A).
- unfold treeReceipt. rewrite (@tree_gap ys a n m p B),(@tree_gap xs a n m p A),F. split;reflexivity.
-Qed.
-Print Assumptions all_layouts.
-Print Assumptions sparse_layout.

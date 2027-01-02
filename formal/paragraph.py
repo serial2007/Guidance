@@ -110,7 +110,7 @@ def lower(m):
     expect(init(append[6],"explicitEmpty"),("explicitParagraph","b","format","kind"))
     returned(unique(m["explicitParagraph"]),("&&",("==",("b.length",),"1"),("||",("||",("format.boolProperty","LegacyEmpty"),
            ("==","kind","Continuation")),("==","kind","Quote"))))
-    expect(append[7]["inner"][0],("&&",("&&",("&&",("==","kind","Body"),("!","explicitEmpty")),("inlineText.isEmpty",)),("==",("b.length",),"1")))
+    expect(append[7]["inner"][0],("countedBlank",("==","kind","Body"),"explicitEmpty",("inlineText.isEmpty",),("==",("b.length",),"1")))
     expect(append[7]["inner"][1]["inner"][0],("++","this.blanks"))
     expect(append[10],("this.begin","kind","depth",("||","explicitEmpty",("format.boolProperty","HardBreak"))))
     expect(append[11],("operator+=","this.result",("this.prefix","b","depth")))

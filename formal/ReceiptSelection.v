@@ -10,18 +10,6 @@ Require Import EditRender Native NativeEdit Operations Rendering StringEditor
 Inductive firstHit (p:nat) : list SourceLine -> SourceLine -> Prop :=
 | hitHere h t : bodyStart h<=p -> p<=bodyEnd h -> firstHit p (h::t) h
 | hitLater h t u : bodyEnd h<p -> firstHit p t u -> firstHit p (h::t) u.
-Lemma lookup_iff ls p u : readLine ls p=Some u <-> firstHit p ls u.
-Proof.
- split.
- - induction ls as [|h t IH];[discriminate|].
-   cbn [readLine orb]. destruct (Nat.ltb (bodyEnd h) p) eqn:E.
-   + intro K. apply hitLater; [apply le_bool,E|apply IH,K].
-   + destruct (Nat.ltb p (bodyStart h)) eqn:B;[discriminate|].
-     intro K. injection K as K. subst. apply hitHere;apply le_bool,less_true;assumption.
- - intro H. induction H as [h t L R|h t v L H IH];cbn [readLine orb].
-   + now rewrite (less_false _ _ (proj1 (le_bool _ _) R)),(less_false _ _ (proj1 (le_bool _ _) L)).
-   + assert (B:Nat.ltb (bodyEnd h) p=true) by (apply le_bool,L). now rewrite B.
-Qed.
 
 (* This proposition contains no result interval. The replacement owns
    a complete, nonempty old paragraph, with at most one visible LF
@@ -34,52 +22,8 @@ Definition replacesLine v a z p q line :=
  exists l h, tableAt v (p+1)=Some l /\ tableAt v (q-1)=Some h /\
              gridFirst l=p+1 /\ gridLast h=q-1 /\ rooted l=true /\ rooted h=true.
 
-Lemma lt_complement i j : Nat.leb i j=false <-> j<i.
-Proof.
- revert j. induction i as [|i IH];intros j;destruct j as [|j];simpl.
- - split;[discriminate|intro H;inversion H].
- - split;[discriminate|intro H;inversion H].
- - split;[intro;apply le_n_S,le_0_n|reflexivity].
- - split;[intro H;apply le_n_S,IH,H|intro H;apply IH,le_S_n,H].
-Qed.
-
 Lemma split_or x y : orb x y=false -> x=false /\ y=false.
 Proof. destruct x,y;intuition discriminate. Qed.
-Lemma double_neg x : negb x=false -> x=true.
-Proof. now destruct x. Qed.
-Lemma base_position v a :
- (if Nat.eqb (get (baseline v) a) LF then a+1 else a)=paraStart v a.
-Proof. unfold paraStart. destruct (Nat.eqb _ _);[reflexivity|apply plus_n_O]. Qed.
-
-Theorem replacement_iff v a z p q b :
- replacement v a z p q=Some b <->
- exists line, replacesLine v a z p q line /\ b=owner (rawLine line) a z p q true.
-Proof.
- unfold replacement,replacesLine. rewrite base_position. split.
- - destruct (badEdges v a z p q) eqn:G;[discriminate|].
-   destruct (readLine _ _) as [line|] eqn:I;[|discriminate].
-   destruct (wrongLine _ _ _) eqn:W;[discriminate|].
-   destruct (tableAt v (p+1)) as [l|] eqn:L;[|discriminate].
-   destruct (tableAt v (q-1)) as [h|] eqn:R;[|discriminate].
-   destruct (detachedGrid _ _ _ _) eqn:D;[discriminate|].
-   intro E. injection E as E. exists line. split;[|now symmetry].
-   unfold badEdges in G. unfold wrongLine in W. unfold detachedGrid in D.
-   apply split_or in G as [G Y]. apply split_or in G as [G X]. apply split_or in G as [A N].
-   apply split_or in W as [W Z]. apply split_or in W as [W B]. apply split_or in W as [W S].
-   cbn [negb orb] in W.
-   apply split_or in D as [D U]. apply split_or in D as [D V]. apply split_or in D as [D H].
-   change (negb (Nat.eqb (gridFirst l) (p+1))=false) in D.
-   apply double_neg,eqb_true in X,Y,Z,B,D,H. apply double_neg in U,V.
-   apply lt_complement in A,S. apply less_true,le_bool in N.
-   apply lookup_iff in I. repeat split;try assumption.
-   exists l,h. repeat split;assumption.
- - intros [line [[A [N [X [Y [I [F [S [B [Z [l [h [L [R [D [H [U V]]]]]]]]]]]]]]]] ->]].
-   apply lt_complement in A,S. apply le_bool,less_false in N. apply lookup_iff in I.
-   unfold badEdges,wrongLine,detachedGrid.
-   now rewrite A,N,X,Y,!self_equal,I,F,S,B,Z,!self_equal,L,R,D,H,U,V,!self_equal.
-Qed.
-Print Assumptions lookup_iff.
-Print Assumptions replacement_iff.
 
 (* Gap coordinates come solely from positions in the input run stream.
    Include the terminal gap even when all visible glyphs were erased. *)
@@ -169,7 +113,6 @@ Proof.
  - exists (b::s). split;[exact J|]. split;[reflexivity|discriminate].
  - intros u B. apply (proj1 (reversed_members u (b::s))) in B. destruct (T u B) as [F|F];[contradiction|exact F].
 Qed.
-Print Assumptions plan_provenance.
 
 (* Conversely no real receipt can be dropped. Multiple changes to a single
    cell or different cells of one grid may use the same owner. *)
@@ -222,17 +165,3 @@ Proof.
  destruct ((proj2 (all_gaps _ _ _ _ _ _ _ C)) _ _ _ _ G N) as [b [M A]].
  exists b. split;[apply (proj2 (reversed_members b (h::t))),M|exact A].
 Qed.
-Theorem no_input_no_plan v size attached negative :
- (forall a z p q, isGap v (retained v) 0 0 a z p q -> a=z /\ p=q) ->
- makePlan v size attached negative=None.
-Proof.
- intro H. destruct (makePlan _ _ _ _) as [bs|] eqn:P;[|reflexivity].
- destruct (plan_provenance _ _ _ _ _ P) as [_ [_ [_ [[s [_ [U T]]] O]]]].
- destruct s as [|b t];[contradiction|].
- assert (M:member b bs) by (rewrite U;apply (proj2 (reversed_members b (b::t)));now left).
- destruct (O _ M) as [a [z [p [q [G [[[A|A] _] _]]]]]];
-   destruct (H _ _ _ _ G) as [-> ->];apply lt_complement in A;
-   rewrite leb_refl in A;discriminate.
-Qed.
-Print Assumptions covers_all.
-Print Assumptions no_input_no_plan.

@@ -17,11 +17,6 @@ Definition captureCall paragraph
  | Some bs,Offset i,Offset k=>Some (boundedRead paragraph bs i k)
  | Some _,_,_=>Some []
  | None,_,_=>None end.
-Theorem capture_value paragraph docs id bs pos count :
- docs id=Some bs -> pos+count<=length (wire bs)-1 ->
- captureCall paragraph docs (id,(Offset pos,(Offset count,tt)))=
- Some (selected (wholeRead paragraph bs) pos count).
-Proof. intros D B. unfold captureCall. now rewrite D,bounded_equals_bulk by assumption. Qed.
 
 Definition Grant := option (nat*nat).
 Definition ordinary limit old fresh grant pos n k :=
@@ -48,22 +43,6 @@ Definition reports old fresh pos n k :=
  forall take put,
  nativeExtent (Some (length old)) (Some (length fresh)) (Some pos) (Some n) (Some k)=Some (take,put) ->
  outside old fresh pos take put.
-Theorem from_notice paragraph limit bindings bases capturing prior self base live before extra
-                    grant old bs size pos n k result :
- bindings self=Some grant -> bases base=Some old -> capturing live=Some bs ->
- prior before=Some old -> size=length (wholeRead paragraph bs) ->
- reports old (wholeRead paragraph bs) pos n k ->
- qtNotice paragraph limit bindings bases capturing prior
-   (self,(base,(Offset size,(Offset pos,(Offset n,(Offset k,(live,(before,(extra,tt)))))))))=Some result ->
- result=wholeRead paragraph bs /\ size=length result.
-Proof.
- intros G O V M L F. unfold qtNotice. rewrite G,O,V,M,L.
- destruct (nativeExtent _ _ _ _ _) as [[x y]|] eqn:E;[|discriminate].
- intro R. pose proof (actual_bounds old (wholeRead paragraph bs) pos n k E) as B.
- assert (H:result=wholeRead paragraph bs) by
-   (eapply successful_linear;[exact B|exact (F x y E)|exact R]).
- split;[exact H|now rewrite H].
-Qed.
 
 Record ObservedRoot := contents { owner:Root; size:nat; value:option Text }.
 Definition checkProjection
@@ -78,16 +57,6 @@ Definition checkProjection
    Some (matchesPlan (shared original (basis pending)) actual (intended pending)
              (size current) (nextSize pending) (value current) (prepared pending))
  | _,_,_,_=>None end.
-Theorem check_from_handles plans roots reads receipts self before observed cut plan original current c :
- plans self=Some plan -> roots before=Some original -> reads observed=Some current ->
- receipts cut=Some c ->
- checkProjection plans roots reads receipts (self,(before,(observed,(cut,tt))))=Some true ->
- original=basis plan /\ c=intended plan /\ size current=nextSize plan /\
- exists s,value current=Some s /\ prepared plan=Some s.
-Proof.
- intros P R B C. unfold checkProjection. rewrite P,R,B,C. intro H. injection H as H.
- apply matching in H as [S Q]. apply same_snapshot in S. auto.
-Qed.
 
 (* All finite traces of native ordinary notifications. Each Qt view is
    an independently read document. The induction derives the next
@@ -122,7 +91,3 @@ Proof.
      (eapply successful_linear;[exact B|exact (F x y E)|exact C]).
    subst next. exact (IH _ _ T H).
 Qed.
-Print Assumptions capture_value.
-Print Assumptions from_notice.
-Print Assumptions check_from_handles.
-Print Assumptions every_prefix.

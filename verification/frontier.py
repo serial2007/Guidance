@@ -22,6 +22,19 @@ def provenance(r):
     return {k:r[k] for k in ("pc","op","location","dst","callee","target","next","args") if k in r}
 
 
+def decision_sites(origins):
+    entries=[]
+    for branch in origins:
+        if "constant" in branch:
+            continue
+        head=branch["operands"][0]
+        source,line,column=head["location"].rsplit(":",2)
+        if source!="src/editor/editor.h" or int(line)<=0 or int(column)<=0:
+            raise ValueError("No compiler origin for the source comparison operand")
+        entries.append(f"({branch['site']['pc']},{line},{column})")
+    return "Definition decisionSites:list (Id*Id*Id):=\n "+"::\n ".join(entries)+"::nil.\n"
+
+
 def make(graph,report):
     functions,code=scan(graph)
     main=code[1]
@@ -118,7 +131,7 @@ def make(graph,report):
         if "reg" not in wire:
             continue
         for reader in chain[i+1:pivot]:
-            if reader.get("mode")=="direct" and wire in reader["args"] and b in reader["args"]:
+            if reader.get("mode")=="direct" and wire in reader["args"] and reader["dst"]==b.get("reg"):
                 flows.append((producer,reader,wire))
     producer,reader,wire=flows[0] if len(flows)==1 else (None,None,None)
     if not producer:
@@ -141,11 +154,18 @@ def make(graph,report):
         ret=[r["pc"] for r in code[call["target"]] if r["op"]=="ret"]
         if not ret:
             raise ValueError("No return at a measured ABI boundary")
-        return f"(port {func['entry']} ({'::'.join(map(str,ret))}::nil) {call['args'].index(doc)} {call['args'].index(wire)})"
+        result=doc.get("reg")==call["dst"]
+        n=0 if result else call["args"].index(doc)
+        return f"(port {func['entry']} ({'::'.join(map(str,ret))}::nil) {n} {call['args'].index(wire)} {str(result).lower()})"
     dest=report/"Generated.v"
     dest.write_text(fr"""Require Import NativeCodec Decision.
+Require Import Control.
+Definition controlPossible:=Progress.initialProgress image (small (count image)).
+Inductive ControlStatus:=ControlImpossible | ControlUnknown.
+Eval vm_compute in (if controlPossible then ControlUnknown else ControlImpossible).
 Local Open Scope uint63_scope.
 Definition observation:Expression:={expr}.
+{decision_sites(origins)}
 Definition callPlan:=schedule ({pcs(chain[:pivot+1])}) ({pcs(chain[pivot+1:])}) observation
  {capture['pc']} {live['reg']} {normal(producer)} {normal(reader)} {b['reg']}.
 Local Close Scope uint63_scope.
@@ -179,7 +199,7 @@ Definition argumentsAt pos := match fetch image pos with
 Fixpoint getArg (xs:list Arg) n:=match xs,n with
  | nil,_=>None|a::_,O=>Some a|_::xs,S k=>getArg xs k end.
 Definition dataIndex pos n:=match fetch image pos with
- | Some i=>match opcode i with Op_qt=>S (S (Nat.double n))|_=>n end
+ | Some i=>match opcode i with Op_qt | Op_library=>S (S (Nat.double n))|_=>n end
  | _=>n end.
 Definition regAt pos n:=match getArg (argumentsAt pos) (dataIndex pos n) with
  | Some a=>if I.eqb (kind a) 0%uint63 then Some (lo a) else None
@@ -189,7 +209,8 @@ Theorem handoff:
  regAt {reader['pc']}%uint63 {reader['args'].index(wire)}=Some {wire['reg']}%uint63 /\
  regAt {capture['pc']}%uint63 {capture['args'].index(live)}=Some (inputReg callPlan) /\
  regAt {producer['pc']}%uint63 {producer['args'].index(live)}=Some (inputReg callPlan) /\
- regAt {reader['pc']}%uint63 {reader['args'].index(b)}=Some (decodedReg callPlan) /\
+ (match fetch image {reader['pc']}%uint63 with Some i=>Some (dst i)|_=>None end)=Some (decodedReg callPlan) /\
+ returnsDocument (reader abi)=true /\
  regAt {origin['pc']}%uint63 {origin['args'].index(b)}=Some (decodedReg callPlan).
 Proof. vm_compute. repeat split. Qed.
 Section Concrete.
@@ -223,9 +244,11 @@ Proof.
  - split;[exact Z|].
    pose proof (model_sufficient image callPlan D dec coordinates coordinatesFixed (C x)
       (receiptOf (project abi e)) (nativeBinding callPlan (project abi e)) (fun k _ P M=>B _ _ M)) as K.
-   split;[symmetry;exact (discharge _ K)|].
-   apply (realized image callPlan D dec baseIds baseFixed (C x) (receiptOf (project abi e))).
-   intros k _ P M. exact (K k P M).
+   split.
+   + apply (all_sufficient image callPlan D dec baseIds baseFixed).
+     intros k _ P M. exact (K k P M).
+   + apply (realized image callPlan D dec baseIds baseFixed (C x) (receiptOf (project abi e))).
+     intros k _ P M. exact (K k P M).
 Qed.
 Definition locate_difference (X:Type) (C:X->D) x (e:Execution D)
  (failure:physicalExit e<>Some (C x)):
@@ -233,16 +256,12 @@ Definition locate_difference (X:Type) (C:X->D) x (e:Execution D)
  locate image callPlan abi D dec ids fixed (C x) e failure.
 Definition cover_all:=coverBoth image callPlan abi D dec ids fixed.
 Definition comparison_scope:=bound_decision image callPlan abi D dec ids fixed.
-Definition trace_coverage d (e:Execution D):=
- trace_alternative image callPlan abi D dec ids fixed d (project abi e).
-Definition locate_replay:=all_covered image callPlan D dec baseIds baseFixed.
 End Concrete.
 Print Assumptions handoff.
 Print Assumptions fixed.
 Print Assumptions closes.
 Print Assumptions locate_difference.
 Print Assumptions faithful.
-Print Assumptions trace_coverage.
 Print Assumptions cover_all.
 Print Assumptions comparison_scope.
 """)

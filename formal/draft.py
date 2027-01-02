@@ -130,6 +130,10 @@ def editor(m):
                      ("this.formulaPanel.isHidden",), ("protectedBlocks", "c"),
                      ("this.hasInlineCode",), ("c.hasComplexSelection",)))
     body = m["finishFormula"]
+    guard,settle=body[1]["inner"]
+    expect(guard,("&&","accept",("!",("this.formulaPanel.publishing",))))
+    expect(settle,("this.formulaPanel.input.settlePreedit",))
+    body=[body[0],*body[2:]]
     expect(init(body[1], "ticket"), ("this.formulaPanel.ticket",))
     checked(early(body[2], False) == ("||", ("!", ("ticket.operator bool",)),
             ("this.formulaPanel.publishing",)), "no recursive publication")

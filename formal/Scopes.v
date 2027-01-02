@@ -12,38 +12,6 @@ Theorem css_join l : forall state r,
   cssRun state (l++r)=cssRun (cssRun state l) r.
 Proof. induction l; intros; [reflexivity|]. cbn [app cssRun]. apply IHl. Qed.
 
-Theorem css_replay before removed after value :
-  let start:=cssRun (Plain [] 0) before in
-  let current:=cssRun start value in
-  let old:=cssRun start removed in
-  let text:=splice (before++removed++after) (length before) (length removed) value in
-  closedCss text=closed (cssRun current after) /\
-  (old=current -> closedCss text=closedCss (before++removed++after)).
-Proof.
-  cbn zeta. rewrite write_exact. unfold closedCss.
-  repeat rewrite css_join. split;[reflexivity|]. intro E. now rewrite E.
-Qed.
-Lemma sticky s : cssRun Failed s=Failed.
-Proof. induction s; [reflexivity|exact IHs]. Qed.
-Theorem mismatched_never_closes c d stack rest :
-  cssEnd c=true -> cssCloser c=0 -> quoted c=false ->
-  Nat.eqb c 92=false -> Nat.eqb c 47=false -> Nat.eqb d c=false ->
-  closed (cssRun (Plain (d::stack) 0) (c::rest))=false.
-Proof.
-  intros E L Q S A D. cbn [cssRun cssNext]. unfold cssNormal.
-  rewrite S,Q,A,L,E,D. cbn. now rewrite sticky.
-Qed.
-Theorem escaped_unit stack q c rest :
-  cssRun (Plain stack q) (92::c::rest)=cssRun (Plain stack q) rest.
-Proof. reflexivity. Qed.
-Theorem comment_payload stack s :
-  cssRun (Plain stack 0) (47::42::s)=cssRun (Comment stack false) s.
-Proof. reflexivity. Qed.
-Theorem unterminated stack q :
-   closed (Escape stack q)=false /\ closed (Comment stack true)=false /\
-   closed (Comment stack false)=false /\ closed (Plain stack (S q))=false.
-Proof. destruct stack;repeat split. Qed.
-
 (* Exact coverage, without a trusted assumption that a parser returned
    well-formed offsets. The last unit, and both sides of any isolated
    cell or opaque row, force a cut even if a span points beyond EOF. *)
@@ -70,9 +38,6 @@ Proof.
   destruct xs as [|x xs];[reflexivity|]. unfold parseUnits.
   exact (@sweep_cover (x::xs) 0 0 false [] ltac:(discriminate)).
 Qed.
-Theorem all_bytes xs :
-  flat_map raw (owners (parseUnits xs))=flat_map raw xs.
-Proof. now rewrite all_units. Qed.
 
 Lemma increasing i j : reach i j=Nat.max i j.
 Proof.
@@ -81,17 +46,6 @@ Proof.
     exact (trans (le_S i i (le_n i)) E).
   - symmetry. apply max_reverse. revert j E. induction i;intros [|j] E;
       try discriminate;try apply le_0_n. apply le_n_S. now apply IHi.
-Qed.
-Theorem no_interior_cut i bound u us :
-  edge us=false -> isolated u=false ->
-  stopAt i bound u us=true <-> bound<=i /\ last u<=i.
-Proof.
-  intros E A. unfold stopAt,cut. rewrite E,A,increasing. cbn [orb].
-  split.
-  - intro LE. apply le_bool in LE. split; apply trans with (b:=Nat.max bound (last u));auto using max_l,max_r.
-  - intros [X Y]. apply le_bool. destruct (Nat.leb bound (last u)) eqn:L.
-    + rewrite max_forward;[assumption|now apply le_bool].
-    + apply max_up; assumption.
 Qed.
 
 (* Partition at precisely the points where the native scan publishes.
@@ -126,7 +80,6 @@ Proof.
     + destruct us;[discriminate|]. exfalso. exact (blocks_cons _ _ _ _ B).
     + cbn [paintFirst errors]. now rewrite <-app_assoc.
 Qed.
-Print Assumptions joined_damage.
 
 (* A table field is a singleton component in BOTH directions. Even
    an arbitrarily large span in an earlier command cannot reach it.
@@ -141,134 +94,19 @@ Proof.
 Qed.
 Fixpoint advance i (xs:list Unit) :=
   match xs with []=>i | _::us=>advance (S i) us end.
-Theorem cell_island xs : forall u rest i bound fault pending,
-  isolated u=true -> (xs=[] -> pending=[] /\ fault=false /\ bound=0) ->
-  sweep i bound fault pending (xs++u::rest) =
-  sweep i bound fault pending xs ++
-  solo u :: sweep (S (advance i xs)) 0 false [] rest.
-Proof.
-  induction xs as [|x xs IH]; intros u rest i b f p H W.
-  - destruct (W eq_refl) as [-> [-> ->]]. now apply only_one.
-  - cbn [app sweep advance]. destruct xs as [|y ys].
-    + cbn [app]. assert (A:stopAt i b x (u::rest)=true).
-      { unfold stopAt,cut. cbn [edge]. now rewrite H. }
-      rewrite A. change (stopAt i b x []) with true. cbn [advance].
-      rewrite only_one by assumption. now rewrite <-app_assoc.
-    + change (stopAt i b x ((y::ys)++u::rest)) with (stopAt i b x (y::ys)).
-      destruct (stopAt i b x (y::ys)) eqn:D.
-      * rewrite IH;[now rewrite app_assoc|assumption|discriminate].
-      * apply IH; [assumption|discriminate].
-Qed.
-Theorem every_field prefix cell rest : grid cell=true ->
-  parseUnits (prefix++cell::rest)=
-  parseUnits prefix++solo cell::sweep (S (advance 0 prefix)) 0 false [] rest.
-Proof.
-  intro H. apply cell_island.
-  - unfold isolated. now rewrite H.
-  - auto.
-Qed.
-Theorem isolated_replacement prefix old value rest :
-  grid old=true -> grid value=true ->
-  exists before after,
-    parseUnits (prefix++old::rest)=before++solo old::after /\
-    parseUnits (prefix++value::rest)=before++solo value::after.
-Proof.
-  intros A B. rewrite !every_field by assumption. eexists; eexists; now split.
-Qed.
-Lemma syntax_never_in_cell before after :
-  separate true before=false /\ separate true after=false /\
-  canRestore true true false=false /\ crossMath true false false true=false.
-Proof. repeat split. Qed.
 
 (* Check the exact physical input of the field writer. The two chains
    of surrounding units can be arbitrary, e.g. a different table, an
    unmatched opener, duplicate text, or CSS and a hidden closing row. *)
 Require Import Operations.
-Theorem change_field (p left old right s value:Text) base :
-  let at0:=length p in
-  let before:=base+length left in
-  let src:=p++left++old++right++s in
-  let edit:=fieldEdit src at0 before base (length old) value in
-  edit=p++left++value++right++s /\
-  splice edit (at0+length left) (length value) old=src.
-Proof.
-  cbn zeta. unfold fieldEdit. rewrite sub_plus,<-length_app.
-  rewrite (app_assoc p left),write_exact,write_exact.
-  now rewrite !app_assoc.
-Qed.
-Lemma field_arity expected actual trailing :
-  fieldCount expected actual trailing=true ->
-  expected=actual \/ (trailing=true /\ expected=S actual).
-Proof.
-  unfold fieldCount. destruct (Nat.ltb 0 actual);[|discriminate].
-  cbn [andb]. destruct (Nat.eqb expected actual) eqn:E;[left;now apply eqb_true|].
-  destruct trailing,expected as [|k];try discriminate. cbn. intro A.
-  apply eqb_true in A. right. split;[reflexivity|]. rewrite A. now destruct k.
-Qed.
-Lemma field_row header n : sourceRow header 0=header /\
-    sourceRow header (S n)=header+S n+1.
-Proof.
-  unfold sourceRow. split;[|reflexivity]. change (header+0+0=header). induction header; cbn; congruence.
-Qed.
-Print Assumptions css_replay.
-Print Assumptions all_bytes.
-Print Assumptions isolated_replacement.
-Print Assumptions change_field.
 
 (* HTML uses the whole, ordered stack. A pair can never consume a
    different name, and closing a cell discards *only* its own stack.
    Coordinates are ranks plus one, so barrier=0 denotes "before input". *)
-Theorem tag_join barrier pre : forall st suffix,
-  tagRun barrier st (pre++suffix)=tagRun barrier (tagRun barrier st pre) suffix.
-Proof. induction pre;intros;[reflexivity|]. cbn [app tagRun]. apply IHpre. Qed.
-Theorem different_end barrier st a b i j :
-  Nat.eqb a b=false ->
-  let start:=tagStep barrier st (OpenTag a i) in
-  tagStep barrier start (EndTag b j)=tags ((a,i)::pendingTags st) (j::faults st) (links st).
-Proof. destruct st as [stack bad pairs]. cbn [tagStep pendingTags faults links closesTag andb]. now intros ->. Qed.
-Theorem matching_end barrier st a i j :
-  barrier<i -> i<j ->
-  let start:=tagStep barrier st (OpenTag a i) in
-  tagStep barrier start (EndTag a j)=tags (pendingTags st) (faults st) ((i,j)::links st).
-Proof.
-  destruct st as [stack bad pairs]. cbn [tagStep pendingTags faults links closesTag andb].
-  intros B A. unfold Nat.ltb. rewrite (proj1 (le_bool _ _) B),(proj1 (le_bool _ _) A).
-  assert (Nat.eqb a a=true) as E by (induction a;now cbn). now rewrite E.
-Qed.
-Theorem attribute_isolation barrier st i attr :
-  let out:=tagStep barrier st (Attribute i attr) in
-  pendingTags out=pendingTags st /\ links out=links st /\
-  faults out=(if closedCss attr then faults st else i::faults st).
-Proof. destruct st;cbn [tagStep]. destruct (closedCss attr);repeat split. Qed.
-Theorem no_tag_escape barrier outer tokens :
-  pendingTags (cellTags barrier outer tokens)=pendingTags outer /\
-  links (cellTags barrier outer tokens)=links outer /\
-  faults (cellTags barrier outer tokens)=
-     unfinished (tagRun barrier (tags [] [] []) tokens)++faults outer.
-Proof. repeat split. Qed.
-Theorem html_replay barrier st prefix value suffix :
-  tagRun barrier (tagRun barrier (tagRun barrier st prefix) value) suffix =
-  tagRun barrier st (prefix++value++suffix).
-Proof. now rewrite !tag_join. Qed.
 
 (* Mixed runs. No assumptions that fault flags are mutually exclusive,
    or that a caller has repaired any other malformed construct. *)
 Definition one u v := (u,output v u).
-Theorem local_field text a b pos suffix :
-  parseUnits (unitOf text false true a b pos ::suffix)=
-       (unitOf text false true a b pos,
-        andb (orb a b) (negb (Nat.eqb (length text) 0))) ::
-       sweep 1 0 false [] suffix.
-Proof. unfold parseUnits. rewrite only_one by reflexivity. destruct a,b;reflexivity. Qed.
-Theorem sole_error u : code u=false -> raw u<>[] ->
-   structuralFault u=true \/ inlineFault u=true -> output (damaged u) u=true.
-Proof.
-  destruct u as [s opaque cell structural bad bound]. cbn [code raw structuralFault inlineFault].
-  destruct s,opaque,structural,bad;cbn;intuition discriminate.
-Qed.
-Theorem literal_payload text table a b pos d :
-  output d (unitOf text true table a b pos)=false.
-Proof. destruct d; reflexivity. Qed.
 
 (* Physical markup and protected payload remain distinct tokens, even
    when neighbouring fields, markers and damaged snippets are identical. *)
@@ -284,26 +122,6 @@ Definition paper (marker:Text) piece :=
 Definition markField u d adjacentL adjacentR :=
   if output d u then Repair (raw u) (separate (grid u) adjacentL) (separate (grid u) adjacentR)
   else Source (raw u).
-Theorem field_marker_exact marker u d l r :
-  grid u=true ->
-  paper marker (markField u d l r)=if output d u then marker else raw u.
-Proof.
-  intro H. unfold markField. rewrite H. destruct (output d u);[|reflexivity].
-  change (marker++[]=marker). induction marker;cbn;congruence.
-Qed.
-Theorem marker_preserves u d l r : spelling (markField u d l r)=raw u.
-Proof. unfold markField. destruct (output d u);reflexivity. Qed.
+
 Definition protectAll (pieces:list (Unit*bool)) :=
   map (fun p=>markField (fst p) (snd p) true true) pieces.
-Lemma raw_pieces pieces :
-  flat_map spelling (protectAll pieces)=flat_map raw (owners pieces).
-Proof.
-  induction pieces as [|[u d] rest IH];[reflexivity|].
-  unfold protectAll,owners in *. cbn [flat_map map fst snd]. now rewrite marker_preserves,IH.
-Qed.
-Theorem every_overlay xs :
-  flat_map spelling (protectAll (parseUnits xs))=flat_map raw xs.
-Proof. rewrite raw_pieces. apply all_bytes. Qed.
-Print Assumptions matching_end.
-Print Assumptions no_tag_escape.
-Print Assumptions every_overlay.

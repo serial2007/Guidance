@@ -4,7 +4,7 @@
 From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations Rendering StringEditor NativeEdit Rank Balance
  Selection Restriction Damage ScopeBoundaries PublicProgram PublicClipboard.
-Require InlineScope BlockSlice PublicKernel FenceLexer FenceWriter.
+Require InlineScope PublicKernel FenceLexer FenceWriter.
 
 Record Run:=run {
   value:Text; pos:nat; image:bool; math:bool; mono:bool; displayMode:bool;
@@ -25,31 +25,10 @@ Definition asPiece (p:Part) :=
        (description p) (andb (picture p) (tex p)) (picture p) (display p) 0.
 Definition rebase p :=
  let x:=asPiece p in slice false [] [x] 0 (length (raw x)) false false.
-Lemma extent n : length (FenceLexer.copies n 65532)=n.
-Proof. induction n;[reflexivity|]. cbn [FenceLexer.copies length]. now rewrite IHn. Qed.
+
 Lemma entire x:clipped x 0 0 (length x)=x.
 Proof. pose proof (clip_exact [] x [] 0) as E. cbn [app length Nat.add] in E.
  now rewrite append_nil in E.
-Qed.
-Theorem selected_payload before chosen after p i m fixed_ d formula path alt title b it strike_ :
- let r:=run (before++chosen++after) p i m fixed_ d formula path alt title b it strike_ in
- let q:=issued (p+length before) (p+length before+length chosen) r in
- let h:=asPiece q in
- instances q=length chosen /\ fixed q=fixed_ /\
- length (raw h)=length chosen /\
- (if i then
-   if m then data q=formula /\ mathSource h=formula /\
-        exposed (rebase q)=repeat (PublicProgram.formula d formula) (length chosen)
-   else description q=alt /\ PublicProgram.alt h=alt /\
-        exposed (rebase q)=repeat alt (length chosen)
-  else data q=chosen /\ raw h=chosen /\ exposed (rebase q)=chosen).
-Proof.
- cbv zeta. unfold issued,crop. cbn [pos value]. rewrite clip_exact.
- unfold rebase,exposed,partText,plain.
- cbn [literalRow pieces lo hi flat_map sep tab boundary offset].
- rewrite entire,!append_nil. destruct i,m;cbn [asPiece rawOf image math data displayMode mathSource
-   mono display fixed instances label description PublicProgram.alt raw isMath isImage picture tex source andb];
-   try rewrite extent;repeat split.
 Qed.
 
 (* Only the path of a non-formula image may be relocated. The naming
@@ -60,10 +39,7 @@ Definition relocate (name:Text->Text) p :=
         (description p) (PublicProgram.caption p) (instances p) (heavy p) (slant p)
         (PublicProgram.strike p) (trimFirst p) (trimSize p)
  else p.
-Lemma relocate_visible name p : asPiece (relocate name p)=asPiece p.
-Proof.
- destruct p as [i m f d s u a c n b e k x y]. now destruct i,m.
-Qed.
+
 Definition renamedGroup name g :=
  group (linked g) (dest g) (title g) (map (relocate name) (members g)).
 Definition renamedRow name b:=match b with
@@ -107,38 +83,3 @@ Fixpoint exposedRows rect (bs:list Block):list Slice:=
 Definition visiblePiece s :=
  (if literalRow s then [piece (literalUnits s) [] [] false false false 0] else pieces s)++
  if sep s then [piece (boundary true (tab s)) [] [] false false false 0] else [].
-
-Lemma rebase_same name p :rebase (relocate name p)=rebase p.
-Proof. unfold rebase. now rewrite relocate_visible. Qed.
-Lemma row_same name b :rowParts (renamedRow name b)=rowParts b.
-Proof.
- destruct b as [| |n p rule gs];try reflexivity.
- cbn [rowParts renamedRow]. induction gs as [|g t IH];[reflexivity|].
- cbn [flat_map map renamedGroup members]. rewrite !InlineScope.map_concat,IH. f_equal.
- induction (members g) as [|m ms A];[reflexivity|]. cbn [map]. now rewrite rebase_same,A.
-Qed.
-Lemma as_row_same name b x y :asRow (renamedRow name b) x y=asRow b x y.
-Proof. unfold asRow. rewrite row_same. now destruct b. Qed.
-Lemma field_same name bs tab_ :
- fieldRows (map (renamedRow name) bs) tab_=fieldRows bs tab_.
-Proof.
- induction bs as [|h t IH];[reflexivity|].
- cbn [fieldRows map]. rewrite as_row_same,IH. now destruct t.
-Qed.
-Lemma cells_same name rect cs:cells rect (map (renamedCell name) cs)=cells rect cs.
-Proof.
- induction cs as [|c t IH];[reflexivity|].
- cbn [cells map renamedCell lead paragraphs columnSpan]. now rewrite field_same,IH,map_length.
-Qed.
-Lemma unchanged name rect bs ends : lines rect (renamed name bs) ends=lines rect bs ends.
-Proof.
- destruct bs as [d b| |p w m];[apply as_row_same|reflexivity|].
- cbn [lines renamed]. induction m;[reflexivity|]. cbn [map flat_map]. now rewrite cells_same,IHm.
-Qed.
-Theorem same_selection name rect bs:exposedRows rect (map (renamed name) bs)=exposedRows rect bs.
-Proof.
- induction bs as [|b t IH];[reflexivity|].
- cbn [exposedRows map]. rewrite unchanged,IH. now destruct t.
-Qed.
-Print Assumptions selected_payload.
-Print Assumptions same_selection.

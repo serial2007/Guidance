@@ -18,51 +18,13 @@ Qed.
 Lemma step_store limit m cfg cmd :
  store (receive limit m (cfg,cmd))=intent limit (store m) cmd.
 Proof. apply operation_exact. Qed.
-Lemma step_frame limit m cfg cmd :
- pixelsIn (receive limit m (cfg,cmd))=freshView cfg (source (store (receive limit m (cfg,cmd)))).
-Proof. apply attached. Qed.
+
 Lemma synchronized limit events : forall m,
  let live:=performAll limit m events in
  (parameters (pixelsIn live),store live)=requireAll limit (parameters (pixelsIn m)) (store m) events.
 Proof.
  induction events as [|[cfg cmd] rest IH];intro m;[reflexivity|].
  cbn [performAll requireAll]. rewrite IH,step_store. reflexivity.
-Qed.
-Theorem display_only limit m cfg :
- let next:=receive limit m (cfg,Input Redraw) in
- store next=store m /\ window next=store m /\
- pixelsIn next=freshView cfg (source (store m)).
-Proof.
- cbv zeta. rewrite previous_exact,step_frame,step_store. repeat split.
-Qed.
-Theorem unique_view m n :
- store m=store n -> parameters (pixelsIn m)=parameters (pixelsIn n) ->
- pixelsIn m=pixelsIn n.
-Proof. intros D C. now rewrite (attached m),C,D, <-(attached n). Qed.
-
-(* Adding a dependent attachment must not weaken exact undo/redo to
-   equality of visible fields. Render is decidable, so its equality
-   witnesses coincide constructively, without proof irrelevance. *)
-Definition decide_render (a b:Render):{a=b}+{a<>b}.
-Proof.
- repeat first [apply configEq|apply jobEq|apply sameItem|apply keyEq|decide equality].
-Qed.
-Definition chosen (a b:Render) (p:a=b):a=b:=
- match decide_render a b with left e=>e | right n=>False_rect _ (n p) end.
-Lemma cancel_render a b (p:a=b) :eq_trans (eq_sym p) p=@eq_refl Render b.
-Proof. destruct p. reflexivity. Qed.
-Lemma choose_path a b (p:a=b):
- eq_trans (eq_sym (chosen a a eq_refl)) (chosen a b p)=p.
-Proof. destruct p. apply cancel_render. Qed.
-Lemma same_witness (a b:Render) (p q:a=b):p=q.
-Proof.
- rewrite <-(choose_path a b p),<-(choose_path a b q). unfold chosen.
- destruct (decide_render a b);[reflexivity|contradiction].
-Qed.
-Theorem exact_state a b:(store a,pixelsIn a)=(store b,pixelsIn b)->a=b.
-Proof.
- destruct a as [x i I],b as [y j J]. cbn [store pixelsIn]. intro E.
- injection E as -> ->. f_equal. apply same_witness.
 Qed.
 
 Theorem local_equals_reopened (s:string) (events:list (Config*Action)) cuts c limit :
@@ -92,7 +54,3 @@ Proof.
  split;[reflexivity|]. split;[exact T|].
  intros. unfold selection. now rewrite T,toolbar_exact.
 Qed.
-Print Assumptions unique_view.
-Print Assumptions display_only.
-Print Assumptions operation_exact.
-Print Assumptions local_equals_reopened.

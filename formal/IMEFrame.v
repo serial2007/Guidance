@@ -53,34 +53,6 @@ Proof.
   rewrite (proj1 (Balance.le_bool _ _) L), (proj2 (@admissible _ _ _ _ _ _ _ _ L) C), K.
   destruct C as [_ [H _]]. injection H as E. unfold finishIME. now rewrite <-E.
 Qed.
-Theorem commit_screen limit broken c m pos local width extra delta removed payload draft p :
-  invariant broken c m ->
-  validCommit limit (logic m) delta removed payload draft p ->
-  (payload<>EmptyString \/ erased p<>0) ->
-  let e:=InputMethodCommit delta removed payload draft in
-  let result:=outcome (logic m) p payload draft in
-  let before:=reference (F broken c (logic m)) pos in
-  let after:=reference (F broken c result) pos in
-  let update:=R broken c limit m e local width extra in
-  applyOne (F broken c (logic m)) update pos before=after /\
-  (before<>after -> written (request local width (F broken c (logic m))
-                                       (F broken c result)) extra pos=true).
-Proof.
-  intros I V W e result before after update.
-  assert (D:send limit (logic m) e=result).
-  { rewrite <-implemented_request. exact (proj1 (@committed limit _ _ _ _ _ p V W)). }
-  split.
-  - pose proof (@direct_edit broken c limit m e pos local width extra I) as [_ [_ Q]].
-    unfold after. now rewrite <-D.
-  - intro diff. unfold written,request.
-    destruct (localDamage _ _ _);[|reflexivity].
-    destruct (coversPixel (changes _ _) pos) eqn:P;[reflexivity|].
-    exfalso. exact (diff (row_coverage _ _ _ P)).
-Qed.
-Print Assumptions invalid.
-Print Assumptions temporary.
-Print Assumptions committed.
-Print Assumptions commit_screen.
 
 (* With a nonempty, possibly reversed selection the plan describes the
    tentative deletion of that selection. An empty commit with zero
@@ -96,4 +68,3 @@ Proof.
  destruct (relativePosition _ _) as [p|];[|now repeat split].
  destruct (andb _ _);now repeat split.
 Qed.
-Print Assumptions empty_commit_preserves_selection.

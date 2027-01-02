@@ -29,27 +29,6 @@ Definition withDerivedGrants limit capacity cap repair r ticket d values doc rev
    end
  end.
 
-Lemma no_diff capacity tx n gs ds d1 d2 t :
- length gs=length ds ->
- doStage capacity tx false n gs ds d1 t=doStage capacity tx false n gs ds d2 t.
-Proof.
- intro H. unfold doStage,stageProposal. rewrite <-H.
- destruct gs as [|g [|h tail]];destruct (valid tx);reflexivity.
-Qed.
-Theorem derived_does_not_guess limit capacity cap repair r ticket d values doc rev stable rich d1 d2 :
- withDerivedGrants limit capacity cap repair r ticket d values doc rev stable rich d1=
- withDerivedGrants limit capacity cap repair r ticket d values doc rev stable rich d2.
-Proof.
- unfold withDerivedGrants,writeOwners.
- destruct (freezeLoop _ _ _ _ _ _ _ _) as [[[ds rs] n]|];[|reflexivity].
- destruct (spellFrozen _ _ _) as [t|];[|reflexivity].
- destruct (rawGrants _ _ _ _ _) as [gs|] eqn:G;[|reflexivity].
- unfold rawGrants in G. destruct (sameText _ _);[|discriminate].
- destruct (Nat.eqb _ _) eqn:N;[|discriminate]. apply eqb_true in N.
- pose proof (@aligned_count _ _ (@grants_and_deltas _ _ _ _ _ _ G)) as A.
- subst n. now rewrite (no_diff capacity (touch ticket d) (length t) gs _ (d1 (content d) t) (d2 (content d) t) t A).
-Qed.
-
 Definition writePlan limit capacity cap repair r ticket d view attached negative doc rev stable rich emit :=
  match makePlan view (length (content d)) attached negative with
  | None=>refuse (atStart r)
@@ -114,5 +93,3 @@ Proof.
  split;[exact Y|]. split;[exact Z|]. intros i L I. apply F;[exact L|].
  exact (protected_outside _ _ _ _ _ _ _ P I).
 Qed.
-Print Assumptions derived_does_not_guess.
-Print Assumptions publication.

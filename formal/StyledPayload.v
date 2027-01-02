@@ -2,10 +2,7 @@
    link. Check every decoded unit, including objects and their enclosing
    styles in innermost-first order. *)
 From Corelib Require Import Lists.ListDef.
-Require Import EditRender Operations StringEditor NativeEdit Rank Balance Bridge ScopeBoundaries
- SourceLex SourceMarkup SourceLayers AuthoringProgram LinkLabel StyledWireProgram
- HtmlFields HtmlBoundary HtmlSequence AnchorUnit AnchorObjects AnchorStream
- AnchorGuard CodeSpanProgram CodeStream StyleFrames.
+Require Import EditRender Operations StringEditor NativeEdit Rank Balance Bridge ScopeBoundaries SourceLex SourceMarkup SourceLayers AuthoringProgram LinkLabel StyledWireProgram HtmlFields HtmlBoundary HtmlSequence AnchorUnit AnchorObjects AnchorStream CodeSpanProgram CodeStream StyleFrames.
 Require AnchorSeries.
 Open Scope md_scope.
 Definition Ink:=(list Style*Value)%type.

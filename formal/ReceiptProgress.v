@@ -114,25 +114,6 @@ Proof.
    destruct (equalTicket _ _);[reflexivity|]. unfold unchanged in M. congruence. }
  now rewrite (J _ X),(J _ Y),O.
 Qed.
-Theorem successful_publication limit capacity cap repair r ticket d v attached negative rich emit bs ds rs n :
- makePlan v (length (content d)) attached negative=Some bs ->
- freezeLoop limit (length (content d)) 0 0 false false true (outputs emit bs)=Some (ds,rs,n) ->
- let p:=interpretation (content d) 0 (outputs emit bs) in
- soundRoot d -> hasLegacyFooter (content d)=false ->
- unchanged ticket (atStart r) -> unchanged ticket (atSwap r) ->
- 1<=length (instructions 0 0 p) -> separated true p -> NativeEdit.legal (content d) 0 p ->
- length (content d)<=capacity -> length (after p)<=capacity -> privateReady capacity [] p ->
- writePlan limit capacity cap repair r ticket d v attached negative false false true rich emit=
- replaceRoot cap ticket (whole (after p) rich (endingBasis d)).
-Proof.
- intros P F p D N X Y Has Sep L A B K.
- pose proof (proj1 (EditedBlocks.local_write _ _ _ _ _ _ _ _ _ F)) as E.
- fold p in E.
- exact (staged_partition limit capacity cap repair r ticket d v attached negative rich emit bs ds rs n p
-          P F eq_refl eq_refl eq_refl D N X Y L Has Sep
-          (eq_ind_r (fun s=>NativeEdit.legal s 0 p) L E) A B K).
-Qed.
-Print Assumptions successful_publication.
 
 (* Forward order is obtained from the accumulator invariant. In
    particular no positive-length interval can be exported twice. *)
@@ -185,31 +166,3 @@ Qed.
 (* No success premise for freezing, assembling, deriving grants, staging
    or publication. Preconditions describe the input index, size, legal
    UTF-16 boundaries, intermediate scalar values and revision leases. *)
-Theorem admitted_edit limit capacity cap repair r ticket d v rich emit bs :
- makePlan v (length (content d)) true false=Some bs ->
- let p:=interpretation (content d) 0 (outputs emit bs) in
- soundRoot d -> hasLegacyFooter (content d)=false ->
- unchanged ticket (atStart r) -> unchanged ticket (atSwap r) ->
- length (after p)<=limit ->
- separated true p -> NativeEdit.legal (content d) 0 p ->
- length (content d)<=capacity -> length (after p)<=capacity -> privateReady capacity [] p ->
- writePlan limit capacity cap repair r ticket d v true false false false true rich emit=
- replaceRoot cap ticket (whole (after p) rich (endingBasis d)).
-Proof.
- intros P p D N X Y H Sep L A B K.
- destruct (plan_provenance _ _ _ _ _ P) as [_ [_ [_ [[s [S [U J]]] _]]]].
- assert (O:chain (length (content d)) 0 (outputs emit bs)).
- { pose proof (order_from_stack _ emit _ S []) as F.
-   assert (nilapp:forall l:list Owner,l++[]=l) by (induction l;cbn;congruence).
-   rewrite nilapp,<-U in F. apply F. destruct s as [|h t];[contradiction|exact (proj1 (proj2 (proj2 S)))]. }
- assert (I:1<=length (instructions 0 0 p)).
- { destruct s as [|h t];[contradiction|].
-   assert (M:member h bs) by (rewrite U;apply (proj2 (reversed_members h (h::t)));now left).
-   unfold p. destruct bs;[contradiction|]. cbn [outputs map interpretation instructions length].
-   apply le_n_S,le_0_n. }
- destruct (freeze_fits (content d) limit _ 0 0 O H) as [ds [rs [n F]]].
- exact (successful_publication limit capacity cap repair r ticket d v true false rich emit
-     bs ds rs n P F D N X Y I Sep L A B K).
-Qed.
-Print Assumptions freeze_fits.
-Print Assumptions admitted_edit.

@@ -33,12 +33,28 @@ Proof.
  - cbn [cellKey app]. intro H. injection H as -> -> -> -> T. now split;[|apply item_key].
  - intro H. injection H as H. split;[reflexivity|now apply item_key].
 Qed.
+Lemma labels_injective a:forall b x y,labels a x=labels b y->a=b /\ x=y.
+Proof.
+ induction a as [|u a IH];intros [|v b] x y H;try discriminate.
+ - injection H as ->. now split.
+ - injection H as K E. destruct (split_equal _ _ _ _ K E) as [-> R].
+   destruct (IH _ _ _ R) as [-> ->]. now split.
+Qed.
+Lemma decoration_exact a b x y:
+ decorate a x=decorate b y->a=b /\ x=y.
+Proof.
+ destruct a as [l p r css],b as [m q t attr].
+ unfold decorate. cbn [identifiers codeStyle explicitBlock literalCell].
+ intro H. destruct (labels_injective _ _ _ _ H) as [-> R].
+ injection R as K E. destruct (split_equal _ _ _ _ K E) as [-> V].
+ destruct p,q,r,t;try discriminate;injection V as ->;now split.
+Qed.
 Theorem all_properties a b:equal (tag a) (tag b)=true <-> a=b.
 Proof.
  rewrite equal_iff. split;[|now intros ->].
- destruct a as [u v w pc pl h m k q i l f g s],b as [a b c pc' pl' h' m' d q' i' l' f' g' s'].
- unfold tag. cbn [literal code rule priorCode priorList heading task hard quote indentation language paragraph cell listing].
- intro E. injection E as A B C P Q D F G H I K L.
+ destruct a as [u v w pc pl h m k q i l f g s t],b as [a b c pc' pl' h' m' d q' i' l' f' g' s' t'].
+ unfold tag. cbn [literal code rule priorCode priorList heading task hard quote indentation language paragraph cell listing decoration].
+ intro H0. destruct (decoration_exact _ _ _ _ H0) as [-> E]. injection E as A B C P Q D F G H I K L.
  apply bits in A,B,C,P,Q,G.
  apply split_equal in L as [L R];[|exact K].
  injection R as X Y. apply split_equal in Y as [Y Z];[|exact X].

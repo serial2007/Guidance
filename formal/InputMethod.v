@@ -105,19 +105,6 @@ Proof.
   rewrite write_exact. cbn [app]. rewrite (app_assoc pre middle),write_exact,<-app_assoc.
   reflexivity.
 Qed.
-Lemma crossed_grants pre left selected right post v :
-  let spelling := pre++left++selected++right++post in
-  let p:=plan (length (pre++left)) (length selected) (length pre) (length (left++right)) in
-  replaceBoth spelling p v = pre++v++post.
-Proof.
-  cbn zeta. unfold replaceBoth. cbn [start deleted target erased].
-  rewrite (app_assoc pre left),write_exact. cbn [app].
-  now rewrite <-app_assoc,(app_assoc left right),write_exact.
-Qed.
-Print Assumptions admissible.
-Print Assumptions left_grants.
-Print Assumptions right_grants.
-Print Assumptions crossed_grants.
 
 Definition inRange n p := start p+deleted p<=n /\ target p+erased p<=n-deleted p.
 Lemma ordered a b : lowerEdge a b<=a /\ lowerEdge a b<=b /\
@@ -141,25 +128,6 @@ Proof.
   intro R. apply (proj1 (@admissible lim n sel delta k size pre p L)) in R.
   destruct R as [Q [_ [_ [T _]]]]. split;[exact (bound n sel Q)|exact T].
 Qed.
-Lemma removeRoom a b n : a+b<=n -> a<=n-b.
-Proof. intro H. apply le_bool,suffix_fits,le_bool. now rewrite comm. Qed.
-Theorem coverBounds n p : inRange n p ->
-  firstCut p<=target p /\ target p+erased p+deleted p<=endCut p /\ endCut p<=n.
-Proof.
-  destruct p as [a b u d]. unfold inRange,firstCut,endCut.
-  cbn [start deleted target erased]. intros [A T].
-  assert (G:u+d+b<=n).
-  { rewrite comm. apply le_bool,add_within;[rewrite (comm a b) in A;
-      apply le_bool; exact (trans (plus_left _ _) A)|now apply le_bool]. }
-  destruct b as [|b].
-  - cbn [Nat.eqb]. rewrite <-plus_n_O in G. rewrite <-plus_n_O. auto.
-  - cbn [Nat.eqb]. destruct (ordered a u) as [_ [B _]].
-    destruct (ordered a (u+d)) as [_ [_ [_ C]]]. split;[exact B|].
-    split;[exact (plus_both C (le_n _))|].
-    unfold upperEdge. now destruct (Nat.leb a (u+d)).
-Qed.
-Print Assumptions regions.
-Print Assumptions coverBounds.
 
 (* One contiguous receipt is permissible precisely where there is no
    retained interval between the two actions. The test also admits an
@@ -206,28 +174,9 @@ Proof.
     rewrite <-assoc,sub_plus. unfold splice at 1 2.
     rewrite before_removal,after_removal,assoc;auto;now apply le_bool.
 Qed.
-Print Assumptions projected.
 
 Definition kept p := endCut p-firstCut p-deleted p-erased p.
-Lemma orderedRemoval n p : inRange n p ->
-  deleted p+erased p<=endCut p-firstCut p.
-Proof.
-  intro H. destruct (@coverBounds n p H) as [A [B C]].
-  apply le_bool,suffix_fits,le_bool. rewrite (comm (deleted p) (erased p)),assoc.
-  eapply trans;[|exact B]. apply plus_both;[|constructor].
-  apply plus_both;[exact A|constructor].
-Qed.
-Lemma restore_count p n : inRange n p ->
-  endCut p-firstCut p=kept p+deleted p+erased p.
-Proof.
-  intro H. pose proof (@orderedRemoval _ _ H) as K. unfold kept.
-  set (z:=endCut p-firstCut p) in *.
-  pose proof (trans (plus_left _ _) K) as B.
-  assert (L:erased p<=z-deleted p) by (apply le_bool,suffix_fits,le_bool;assumption).
-  rewrite (comm (z-deleted p-erased p) (deleted p)), <-assoc,
-    (comm (z-deleted p-erased p)), (split_order _ _ (proj1 (le_bool _ _) L)),
-    (split_order _ _ (proj1 (le_bool _ _) B)). reflexivity.
-Qed.
+
 Definition readBack p old inserted joined :=
   let n:=joined-kept p in
   selected (replaceBoth old p inserted) (target p) n.
@@ -253,8 +202,6 @@ Proof.
   pose proof (drop_prefix (firstn (target p) t) (v++skipn (target p+erased p) t)) as D.
   rewrite (keep_length t _ (proj1 (le_bool _ _) Q)) in D. now rewrite D,keep_prefix.
 Qed.
-Print Assumptions restore_count.
-Print Assumptions exact_capture.
 
 Lemma exceeds n p : Nat.leb p n=false -> S n<=p.
 Proof. revert p. induction n;intros [|p] H;try discriminate; apply le_n_S;auto using le_0_n. Qed.
@@ -339,4 +286,3 @@ Proof.
   unfold finishIME. rewrite projected,caret_rule. unfold replaceBoth.
   cbn [start deleted erased target]. now destruct v,k.
 Qed.
-Print Assumptions ime_refines.

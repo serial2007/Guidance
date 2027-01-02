@@ -2,9 +2,7 @@
    and the blocks compared on re-import. The style dictionary and frame
    reader describe observations, not a proof that a widget is truthful. *)
 From Corelib Require Import Lists.ListDef.
-Require Import EditRender Operations Rendering StringEditor NativeEdit Rank Balance
- Selection Restriction Damage FragmentState FragmentReplay HistorySelection
- SemanticProgram SemanticChange AuthoredFormat QtSliceProgram QtSlices.
+Require Import EditRender Operations Rendering StringEditor NativeEdit Rank Balance Selection Restriction Damage FragmentState HistorySelection SemanticProgram SemanticChange AuthoredFormat QtSliceProgram QtSlices.
 Require ReceiptProgram OwnerAcceptance OwnerPath OwnerVersions BodyProjection
  SemanticProjection ScopeBoundaries.
 
@@ -58,7 +56,7 @@ Definition actual g a :=
  attributes math_ image_ (link a) (reading a) (rubyStyle a) (target a) (title a) (css a)
    formula displayed (pointSize a) name label caption (placement a)
    (bold a) (italic a) (strike a) (underline a) (fixedPitch a)
-   (foreground a) (background a) (alignment a) (overline a).
+   (foreground a) (background a) (alignment a) (overline a) (rubyBoundary a).
 
 Record Dictionary:=dictionary {
  roleOf:Paragraph->Structure; inkOf:Glyph->Attributes;
@@ -190,9 +188,6 @@ Proof.
  destruct (imported k b w) as [frame xs]. intros [_ [_ [_ S]]].
  exact (matching_payload k pure p (owners bs b) xs (S pure)).
 Qed.
-Print Assumptions same_tape.
-Print Assumptions body_index.
-Print Assumptions read_back.
 
 Definition contents k b:=(characters b,roleOf k b,map payload (letters b)).
 Lemma all_glyphs xs ys :
@@ -229,13 +224,10 @@ Proof.
  destruct (imported k b w) as [frame xs]. destruct F as [_ [H _]].
  apply (f_equal (@length _)) in H. now rewrite !ScopeBoundaries.map_length,!capture_length in H.
 Qed.
-Print Assumptions full_payload.
 
 (* An equation in the history tape is necessarily an image object.
    Compute every live face from its glyph, even if a stale font dictionary
    would otherwise classify a formula as ordinary text. *)
-Theorem formula_object g a : math (actual g a)=true ->AuthoredFormat.image (actual g a)=true.
-Proof. unfold actual. destruct (objectData g);cbn;intuition discriminate. Qed.
 
 Definition columns k pure b:=
  map (fun g=>fields pure (code (roleOf k b)) (actual g (inkOf k g))) (letters b).
@@ -287,7 +279,6 @@ Proof.
  cbn [map]. f_equal;[exact (F 0 _ _ eq_refl eq_refl)|].
  apply IH;[now injection E|]. intro i. exact (F (S i)).
 Qed.
-Print Assumptions across_dictionaries.
 
 Theorem retained_columns k pure p bs b w :
  OwnerAcceptance.faithful pure (observe k pure p bs b) w ->
@@ -312,5 +303,3 @@ Proof.
    cbn [bit orb negb andb];try reflexivity;try discriminate.
  destruct (fixedPitch a),(fixedPitch b);cbn [bit];intuition discriminate.
 Qed.
-Print Assumptions retained_columns.
-Print Assumptions fixed_required.

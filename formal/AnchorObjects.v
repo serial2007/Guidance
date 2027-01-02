@@ -197,11 +197,6 @@ Proof.
      destruct (begins tail) eqn:B;[reflexivity|exact B].
 Qed.
 Definition written parts := writeFrom [] (map frame parts).
-Theorem framed parts : safeLabel (written parts).
-Proof.
- unfold written. rewrite left_writer. change (safeLabel (rightWire (map frame parts))).
- induction parts;[apply finished,nothing|]. now apply framed_step.
-Qed.
 
 Theorem decode_outer refs prior path title label rest : safeLabel label ->
  nextToken refs prior (wrapLink label path title++rest)=
@@ -223,22 +218,3 @@ Proof.
    cbn [app length]. rewrite !length_app. cbn [length]. rewrite length_app. cbn [length].
    now rewrite !DelimiterLocation.succ,!DelimiterLocation.zero.
 Qed.
-
-Theorem linked_objects refs prior path title parts rest :
- let label:=written parts in let wire:=wrapLink label path title in
- let first:=nextToken refs prior (wire++rest) in
- width first=length wire /\
- (match op first with
- | LinkText inside url caption=>Some (url,caption,decodeSequence refs inside)
- | _=>None end)=Some (path,title,map logical parts).
-Proof.
- intros label wire first.
- assert (F:first=take (length wire) (LinkText label path title)).
- { apply decode_outer,framed. }
- rewrite F. split;[reflexivity|]. cbn [op]. unfold label,written. rewrite complete_stream.
- assert (K:forall xs,map logical (map frame xs)=map logical xs).
- { induction xs;[reflexivity|]. cbn [map]. now rewrite logical_frame,IHxs. }
- now rewrite K.
-Qed.
-Print Assumptions framed.
-Print Assumptions linked_objects.

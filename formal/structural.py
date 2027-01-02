@@ -104,8 +104,39 @@ Definition replaceInside (source:Text) start stop left right value :=
 """
 
 
+def source_ranges(statements,root):
+    """Coordinates of the actual refusal expressions, not the line of
+    the common return instruction into which Clang may have folded them."""
+    source=(root/"src/editor/editor.h").read_bytes()
+    rows=[]
+    for step in statements:
+        test=step["inner"][0]
+        if step["kind"]=="IfStmt":
+            form=early(step,False)
+            checked(form[0] in ("!","operator!=","!="),"unknown refusal polarity")
+            bit=form[0]=="!"
+        else:
+            checked(step["kind"]=="ReturnStmt","unaccounted check statement")
+            bit=True
+        loc=test["range"]
+        def point(at):
+            offset=loc[at]["offset"]
+            checked(0<=offset<len(source),"operator outside captured source")
+            row=source.count(b"\n",0,offset)+1
+            column=offset-source.rfind(b"\n",0,offset)
+            if at=="end":
+                column+=loc[at]["tokLen"]-1
+            return f"({row},{column})"
+        rows.append(f"({point('begin')},{point('end')},{str(bit).lower()})")
+    return "\nDefinition sourceGates:list ((nat*nat)*(nat*nat)*bool):=\n "+"::\n ".join(rows)+"::[].\n"
+
+
 def extract_structural():
     m=methods("editor/editor.h","Editor",{"structuralSpelling":1,"rendersAsEdited":2,"sameDocument":2,
         "flushContent":1,"bodyGapSpelling":3,"literalCellSource":4})
     m.update(methods("document/ownercomparison.h","Markdown::OwnerComparison",{"sameGrids":3}))
-    return structural(m)
+    if __package__:
+        from .viewport import ROOT
+    else:
+        from viewport import ROOT
+    return structural(m)+source_ranges(m["sameDocument"],ROOT)

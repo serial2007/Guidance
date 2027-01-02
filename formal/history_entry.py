@@ -41,8 +41,9 @@ def dispatch(editor, page, reading):
     returned(done, True)
     expect(close, ("this.finish", True))
     returned(other, False)
-    first, commit, detach, *_ = reading["finish"]
+    first, settle, commit, detach, *_ = reading["finish"]
     checked(early(first, None) == ("!", ("this.active",)), "reading finish")
+    expect(settle, ("this.settlePreedit",))
     expect(commit, ("this.commit",))
     expect(detach, ("this.targets.clear",))
 

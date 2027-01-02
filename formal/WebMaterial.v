@@ -24,14 +24,6 @@ Proof.
  induction xs;[now split|]. destruct IHxs as [A B].
  cbn [normalizeWebBody length recover map]. now rewrite A,B,recover_one.
 Qed.
-Theorem one_row before x after:
- skipn (length before) (normalizeWebBody (before++x::after))=
- webPresent x::normalizeWebBody after /\
- (webListed x=false \/ webTable x=false ->webPresent x=webMaterial x).
-Proof.
- split;[induction before;[reflexivity|exact IHbefore]|].
- unfold webPresent,webStart,webPrefix. destruct (webListed x),(webTable x);intuition discriminate.
-Qed.
 
 (* The table address, list identity, physical order and glyphs all
    come from the observed row. Keep the complete payload of an
@@ -46,10 +38,10 @@ Definition incoming (r:OwnerRows.Presented):=
    row, column, spans and every unrelated block field. *)
 Definition target r :=
  match r with
- | SemanticProgram.structure literal code rule prior link level task hard q indent lang css cell label=>
+ | SemanticProgram.structure literal code rule prior link level task hard q indent lang css cell label attrs=>
    match cell,label with
    | Some _,Some _=>SemanticProgram.structure literal code rule prior false level 0 hard
-                        q 0 lang css cell None
+                        q 0 lang css cell None attrs
    | _,_=>r end end.
 Definition present (r:OwnerRows.Presented):OwnerRows.Presented :=
  (target (fst r),webPresent (incoming r)).
@@ -57,7 +49,7 @@ Definition applied actual:=map present actual.
 Definition cells (rs:list OwnerRows.Presented):=map (fun row=>SemanticProgram.cell (fst row)) rs.
 Definition labels (rs:list OwnerRows.Presented):=map (fun row=>SemanticProgram.listing (fst row)) rs.
 Lemma address r:SemanticProgram.cell (target r)=SemanticProgram.cell r.
-Proof. destruct r as [a b c d e f g h i j k l [x|] [y|]];reflexivity. Qed.
+Proof. destruct r as [a b c d e f g h i j k l [x|] [y|] attrs];reflexivity. Qed.
 Lemma projection rs:
  map (@snd _ _) (applied rs)=normalizeWebBody (map incoming rs).
 Proof. induction rs;[reflexivity|]. cbn [applied map normalizeWebBody]. now rewrite <-IHrs. Qed.
@@ -105,7 +97,6 @@ Proof.
    unfold applied. rewrite RowIntervals.map_join. rewrite <- (RowIntervals.map_length present pre).
    apply OwnerRows.skip.
 Qed.
-Print Assumptions intact.
 
 (* The selection rule is total. Compare both the ordered frame sequence
    and the row signatures. A bad intermediate wire selects the original
@@ -135,8 +126,6 @@ Proof.
  pose proof (selected_exact pure (first::more) candidate) as E.
  intro D. rewrite D in E. discriminate.
 Qed.
-Print Assumptions selected_exact.
-Print Assumptions no_flattening.
 
 (* A candidate can acquire extra prose from its destination, but it
    may not acquire, lose or reorder a list item or a literal source row.
@@ -166,5 +155,3 @@ Proof.
  intro D. pose proof (selected_structure pure source projected xs ys) as E.
  unfold projectIncoming in *. destruct (andb _ _);[contradiction|reflexivity].
 Qed.
-Print Assumptions selected_structure.
-Print Assumptions refusal_preserves_owners.

@@ -2,12 +2,7 @@
    Session includes the committed raw root, its surviving runs, and
    both compact command stacks and their independent snapshot model. *)
 From Corelib Require Import Lists.ListDef.
-Require Import EditRender Operations Native NativeEdit Rendering StringEditor
- Rank Balance Selection Restriction Damage IndexedRows Origins Pieces Reload
- Lifetime WriteState WriteExec OwnerVersions FragmentState FragmentReplay
- CellCutsProgram HistorySelection RefHistoryProgram RefHistory SeriesProgram
- SeriesProjection SparseReplay DirectedHistory HistoryWalk RestoreVersion
- HistoryPublication.
+Require Import EditRender Operations Native NativeEdit Rendering StringEditor Rank Balance Selection Restriction Damage IndexedRows Origins Pieces Reload Lifetime WriteState WriteExec OwnerVersions FragmentState CellCutsProgram HistorySelection RefHistoryProgram RefHistory SeriesProgram SeriesProjection SparseReplay DirectedHistory HistoryWalk RestoreVersion HistoryPublication.
 Require InputIntent IntentTransfer TraceHistory RecoveryInputs DirectPaste FencedCommand CapturedRows ReceiptProgram OwnerAcceptance EditedProgram
  SemanticProjection QtCalls OwnerPath SourceSurvival SeamReparse.
 
@@ -131,15 +126,15 @@ Inductive Step : Session->Action->Session->Prop:=
 
 Definition Evidence base s a t :=
  match a with
- | Edit _ k m point c=>
+ | Edit _ k m selectedPoint c=>
     let rows:=target m in let cmd:=author k paragraph s rows c in
     blocks t=rows /\ future (compact t)=[] /\
-    cursorOf (sideOf (current (compact t)))=restorePoint rows point /\
+    cursorOf (sideOf (current (compact t)))=restorePoint rows selectedPoint /\
     exists bs offer,planned s cmd=Some (bs,offer) /\
        exact_delivery base limit capacity ceiling k paragraph s rows c bs offer (doc t)
- | Recover _ m point c=>
+ | Recover _ m selectedPoint c=>
     blocks t=target m /\ future (compact t)=[] /\
-    cursorOf (sideOf (current (compact t)))=restorePoint (target m) point /\
+    cursorOf (sideOf (current (compact t)))=restorePoint (target m) selectedPoint /\
     RecoveryInputs.finished base capacity ceiling c paragraph (blocks s) (target m) (doc s) (doc t)
  | Move backward n permit obs corr=>
     if allowed permit (HistoryPublication.orient backward s) then
@@ -151,9 +146,9 @@ Definition Evidence base s a t :=
  | Trim a b=>doc t=doc s /\ blocks t=blocks s /\
       past (compact t)=firstn a (past (compact s)) /\
       future (compact t)=firstn b (future (compact s))
- | Insert _ m point input=>
+ | Insert _ m selectedPoint input=>
     blocks t=target m /\ future (compact t)=[] /\
-    cursorOf (sideOf (current (compact t)))=restorePoint (target m) point /\
+    cursorOf (sideOf (current (compact t)))=restorePoint (target m) selectedPoint /\
     DirectPaste.effect base ceiling (doc s) input (doc t)
  | Present=>t=s
  end.

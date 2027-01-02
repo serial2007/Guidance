@@ -1,3 +1,4 @@
+From Corelib Require Import Setoids.Setoid.
 (* Carry actual left/right lexical state through both optional marks.
    Wrappers are never stripped before the inner code is recognized. *)
 From Corelib Require Import Lists.ListDef.
@@ -123,7 +124,6 @@ Proof.
      exact (read_unit _ _ _ refs (wrapper 42 _ _ 126 2 S eq_refl eq_refl D)).
    + rewrite append_nil. exact (read_unit _ _ _ refs S).
 Qed.
-Print Assumptions read_wrapped.
 
 Definition desired (m:Marks):list Style:=
  (if italic m then [MarkdownMark 42 1] else [])++
@@ -137,7 +137,6 @@ Proof.
  unfold inspect. rewrite read_wrapped.
  destruct m as [[] [] []];repeat split;reflexivity.
 Qed.
-Print Assumptions exact_run.
 
 Require Emphasis SeamReparse.
 Definition native heading heavy slanted deleted more s :=
@@ -145,19 +144,3 @@ Definition native heading heavy slanted deleted more s :=
  let inside_:=payload more s in
  let extra:=if any (Nat.eqb 96) inside_ then 1 else 0 in
  inlineCode (Emphasis.wrapArgs (Emphasis.nativeMask m)) extra (insideCode inside_).
-Theorem delivered heading heavy slanted deleted more s read :
- let m:=applied heading heavy slanted deleted in
- let raw:=native heading heavy slanted deleted more s in
- let live:=inspect (SeamReparse.names read raw) raw in
- held live=[] /\ faults live=[] /\ ink live=[inkOf 0 (desired m) (CodeRun s)] /\
- SeamReparse.Reparsed read raw.
-Proof.
- intros m raw live.
- assert (E:raw=wrap m (writeCode more s)).
- { unfold raw,native,inlineCode. rewrite (proj2 (Emphasis.native_flags _)).
-   unfold writeCode,fence,codeSpan. cbv zeta. now destruct (any _ _). }
- unfold live. rewrite E.
- destruct (exact_run m more s (SeamReparse.names read (wrap m (writeCode more s)))) as [A [B D]].
- exact (conj A (conj B (conj D (SeamReparse.rebuilt _ _)))).
-Qed.
-Print Assumptions delivered.

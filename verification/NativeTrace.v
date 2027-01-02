@@ -4,7 +4,7 @@
 Require Export Correspondence.
 
 Record Port:=port {
- bodyStart:nat; returns:list nat; documentArgument:nat; wireArgument:nat
+ bodyStart:nat; returns:list nat; documentArgument:nat; wireArgument:nat; returnsDocument:bool
 }.
 Record Ports:=ports { writer:Port; reader:Port }.
 
@@ -30,7 +30,7 @@ Definition readObject {D} (args:list Z) index (objects:QtStore D):option D:=
    Instructions outside the captured image cannot silently advance. *)
 Record Step (D:Type):=sourceStep {
  location:nat; control:option (nat*Z); bindings:list Z; changes:QtStore D;
- qtResponse:option Reply; modelView:list (Z*D)
+ qtResponse:option Reply; modelView:list (Z*D); nativeHeap:Heap
 }.
 Arguments location {D}.
 Arguments control {D}.
@@ -38,6 +38,7 @@ Arguments bindings {D}.
 Arguments changes {D}.
 Arguments qtResponse {D}.
 Arguments modelView {D}.
+Arguments nativeHeap {D}.
 Definition emit {D} (s:Step D):Event D:=event D (qtResponse s) (modelView s).
 Fixpoint runStore {D} (s:QtStore D) (xs:list (Step D)):QtStore D :=
  match xs with
@@ -50,18 +51,21 @@ Fixpoint runStore {D} (s:QtStore D) (xs:list (Step D)):QtStore D :=
    used to compute that result. *)
 Record Invocation (D:Type):=invocation {
  argumentsAtEntry:list Z; before:QtStore D; body:list (Step D);
- returnSite:option nat
+ returnSite:option nat; returnedAddress:option Z
 }.
 Arguments argumentsAtEntry {D}.
 Arguments before {D}.
 Arguments body {D}.
 Arguments returnSite {D}.
+Arguments returnedAddress {D}.
+Definition slotsAfter port (args:list Z) (result:option Z) :=
+ if returnsDocument port then match result with Some x=>x::[]|None=>[] end else args.
 Definition atEntry {D} port (a:Invocation D) :=
  readObject (argumentsAtEntry a) (documentArgument port) (before a).
 Definition atReturn {D} port (a:Invocation D):option D :=
  match returnSite a with
  | None=>None
- | Some _=>readObject (argumentsAtEntry a) (documentArgument port)
+ | Some _=>readObject (slotsAfter port (argumentsAtEntry a) (returnedAddress a)) (documentArgument port)
                (runStore (before a) (body a)) end.
 
 (* The C++ monitor stores an incomplete field on observation failure.
@@ -145,8 +149,30 @@ Fixpoint vectorAt (rs:Registers) (slot:Id) (widths:list Id):option (list Z) :=
  | w::tail=>match lookup rs slot,vectorAt rs (I.add slot 1%uint63) tail with
    | Some v,Some vs=>if defined v then Some (wrap w (raw v)::vs) else None
    | _,_=>None end end.
+(* A non-void return has no sret parameter. Its one measured word
+   must be resolved from the return instruction in this frame. *)
+Definition resultOperand p pos :=
+ match fetch p pos with
+ | Some i=>match opcode i,args i with
+   | Op_ret,a::[]=>Some a
+   | _,_=>None end
+ | None=>None end.
 Definition observedArguments p s :=
- vectorAt (regs (active s)) 1%uint63 (coordinatesAt (channels p) (pc s)).
+ let widths:=coordinatesAt (channels p) (pc s) in
+ match widths with
+ | []=>match fetch p (pc s) with
+   | Some i=>match opcode i with
+     | Op_tls=>option_map (fun z=>z::[]) (threadAddress s i)
+     | _=>Some [] end
+   | None=>None end
+ | w::tail=>match resultOperand p (pc s) with
+   | None=>vectorAt (regs (active s)) 1%uint63 widths
+   | Some a=>match tail with
+     | []=>if I.eqb w (bits a) then
+         option_map (fun v=>v::[]) (scalar (symbols s) (regs (active s)) a)
+       else None
+     | _=>None end
+   end end.
 Definition agrees {D} p s (x:Step D) :=
  location x=small (pc s) /\ control x=operandObserved p s /\
  observedArguments p s=Some (bindings x).
@@ -156,15 +182,67 @@ Proof.
    (control_dec (control x) (operandObserved p s)),
    (option_dec wire_dec (observedArguments p s) (Some (bindings x)));intuition.
 Defined.
-Definition mismatch {D} p s (x:Step D):=
- if checkStep p s x then enact p s (emit x) else Unresolved.
+(* Invariant-start tokens without uses have no matching end. For those
+   ranges compare every subsequent native memory observation, including
+   the call itself and all ordinary and exceptional continuations. *)
+Definition matchesPin (h:Heap) (v:Pin):=
+ match frozenBytes h (pinnedAddress v) (pinnedSize v) with
+ | Some bytes_=>if sameValue bytes_ (pinnedBytes v) then true else false
+ | None=>false end.
+Fixpoint consistentUntilEnd {D} v (xs:list (Step D)):bool:=
+ match xs with
+ | []=>true
+ | a::t=>andb (matchesPin (nativeHeap a) v) (consistentUntilEnd v t) end.
+Definition preserved {D} (v:Pin) (xs:list (Step D)):=
+ forall a,member a xs->frozenBytes (nativeHeap a) (pinnedAddress v) (pinnedSize v)=Some (pinnedBytes v).
+Lemma stableThrough {D} v (xs:list (Step D)):
+ consistentUntilEnd v xs=true->preserved v xs.
+Proof.
+ induction xs as [|x t IH];[intros _ a F;contradiction|].
+ cbn [consistentUntilEnd]. unfold matchesPin at 1.
+ destruct (frozenBytes _ _ _) as [value_|] eqn:E;[|discriminate].
+ destruct (sameValue _ _) as [A|];[|discriminate].
+ intros H a [B|B];[now rewrite B,E,A|exact (IH H a B)].
+Qed.
+Definition pinGuard {D} p s (xs:list (Step D)):=
+ match fetch p (pc s) with
+ | Some op=>match opcode op with
+   | Op_protect=>match pinAt s op with Some v=>consistentUntilEnd v xs|None=>false end
+   | _=>true end
+ | None=>false end.
+Definition observedPin {D} p s (xs:list (Step D)):=
+ forall i,fetch p (pc s)=Some i->opcode i=Op_protect->
+ exists v,pinAt s i=Some v /\ preserved v xs.
+Lemma checkedPin {D} p s (xs:list (Step D)):pinGuard p s xs=true->observedPin p s xs.
+Proof.
+ unfold pinGuard,observedPin. intros E i F H. rewrite F,H in E.
+ destruct (pinAt _ _) as [v|];[|discriminate].
+ exists v. split;[reflexivity|now apply stableThrough].
+Qed.
+Definition mismatch {D} p s (x:Step D) tail:=
+ if checkStep p s x then
+   if pinGuard p s (x::tail) then enact p s (emit x) else Unresolved
+ else Unresolved.
 Fixpoint firstStop {D} p s (xs:list (Step D)) (n:nat):option nat:=
  match xs with
  | []=>Some n
- | x::rest=>match mismatch p s x with
+ | x::rest=>match mismatch p s x rest with
    | Next t=>firstStop p t rest (S n)
    | Finish _=>match rest with []=>None|_=>Some (S n) end
    | Unresolved=>Some n end end.
+Fixpoint watched {D} p s (xs:list (Step D)):Prop:=
+ match xs with []=>True|a::t=>
+ observedPin p s xs /\
+ match enact p s (emit a) with Next u=>watched p u t|_=>True end end.
+Lemma watched_all {D} p (xs:list (Step D)):forall s n,
+ firstStop p s xs n=None->watched p s xs.
+Proof.
+ induction xs as [|a t IH];intros s n;[discriminate|].
+ cbn [firstStop watched]. unfold mismatch. destruct (checkStep _ _ _);[|discriminate].
+ destruct (pinGuard p s (a::t)) eqn:C;[|discriminate].
+ destruct (enact p s (emit a));try discriminate;intro H;split;
+   try exact (checkedPin _ _ _ C);try trivial;now apply (IH _ _ H).
+Qed.
 Inductive synchronized {D} (p:Program):State->list (Step D)->bool->Prop:=
  | syncDone s x b:agrees p s x->transition p s (Finish b)->
      enact p s (emit x)=Finish b->synchronized p s (x::[]) b
@@ -177,6 +255,7 @@ Proof.
  induction xs as [|x xs IH];intros s n H;[discriminate|].
  cbn [firstStop mismatch] in H. unfold mismatch in H.
  destruct (checkStep p s x) as [A|A];[|discriminate].
+ destruct (pinGuard _ _ _);[|discriminate].
  destruct (enact p s (emit x)) as [t|b|] eqn:E;[| |discriminate].
  - destruct (IH _ _ H) as [r R]. exists r.
    eapply syncNext;[exact A| |exact E|exact R].
@@ -195,8 +274,8 @@ Qed.
    returned by the comparator. *)
 Inductive prefixFailure {D} (p:Program):State->list (Step D)->nat->nat->Prop:=
  | missing s n:prefixFailure p s [] n n
- | badStep s x xs n:mismatch p s x=Unresolved->prefixFailure p s (x::xs) n n
- | overrun s x y ys n b:mismatch p s x=Finish b->
+ | badStep s x xs n:mismatch p s x xs=Unresolved->prefixFailure p s (x::xs) n n
+ | overrun s x y ys n b:mismatch p s x (y::ys)=Finish b->
     prefixFailure p s (x::y::ys) n (S n)
  | prior s x t xs n k:agrees p s x->transition p s (Next t)->
     enact p s (emit x)=Next t->prefixFailure p t xs (S n) k->
@@ -206,8 +285,9 @@ Lemma shortest {D} p (xs:list (Step D)):forall s n k,
 Proof.
  induction xs as [|x xs IH];intros s n k E;cbn [firstStop] in E.
  - inversion E;constructor.
- - destruct (mismatch p s x) as [t|b|] eqn:K.
+ - destruct (mismatch p s x xs) as [t|b|] eqn:K.
    + unfold mismatch in K. destruct (checkStep p s x) as [A|];[|discriminate].
+     destruct (pinGuard _ _ _) in K;[|discriminate].
      eapply prior;[exact A| |exact K|now apply IH].
      rewrite <-K. apply enact_sound. rewrite K;discriminate.
    + destruct xs;[discriminate|]. inversion E;subst. eapply overrun;eassumption.
@@ -237,7 +317,7 @@ Definition spanEnd {D} offset (xs:list (Step D)):=offset+Datatypes.length xs.
 Definition portsMatch {A D W} port (call:Invocation D) doc wire (offset:nat)
  (first:option (Field A)) (last:option (Field W)) :=
  binds doc (argumentsAtEntry call) first offset (bodyStart port::[]) (Some (bodyStart port))::
- binds wire (argumentsAtEntry call) last (spanEnd offset (body call))
+ binds wire (slotsAfter port (argumentsAtEntry call) (returnedAddress call)) last (spanEnd offset (body call))
        (returns port) (returnSite call)::[].
 Definition obligationsAt {D} ports (a:InvocationPair D) :=
  let w:=writer ports in let r:=reader ports in let out:=observed a in
@@ -262,7 +342,7 @@ Definition requireEvidence {P:Prop} (checks:list bool) (r:ProofOf P) :=
  gateList checks (Datatypes.length (keys r)) r.
 Definition extend {A:Type} (dec:forall a b:A,{a=b}+{a<>b}) {x y:A}
  (r:ProofOf (x=y)) (z:A):ProofOf (x=z):=
- relay dec r (pending (Datatypes.length (keys r)) (y=z)).
+ relay dec r (pending (Datatypes.length (keys r)) (y=z) (dec _ _)).
 Lemma extension_out {A} dec {x y:A} (r:ProofOf (x=y)) z:
  satisfies (frontier (extend dec r z))->satisfies (frontier r).
 Proof. unfold extend,relay;intro H. apply parts in H. exact (proj1 H). Qed.

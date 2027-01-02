@@ -1697,6 +1697,38 @@ protected:
   Viewpoint surface = makeSurface();
   EditorInput::Composition compositionSelection;
   bool preeditDelivery = false;
+  bool settlingPreedit = false;
+  bool hasPreedit() const {
+    const auto cursor=this->textCursor();
+    const auto *layout=cursor.block().layout();
+    return compositionSelection.active(cursor) || (layout && !layout->preeditAreaText().isEmpty());
+  }
+public:
+  // Resolve a pending composition while its old caret and selection
+  // still own it. A platform commit can deliver a real IME event
+  // synchronously. Never insert the candidate string ourselves.
+  void settlePreedit() {
+    if (!TypingKernel::settle(settlingPreedit,hasPreedit())) return;
+    QScopedValueRollback<bool> busy(settlingPreedit,true);
+    const auto hold=surface.keepTrack();
+    if (QGuiApplication::focusObject()==this) {
+      auto *ime=QGuiApplication::inputMethod();
+      ime->commit();
+      if (TypingKernel::resetOwner(hasPreedit(),QGuiApplication::focusObject()==this)) ime->reset();
+    }
+    if (hasPreedit()) {
+      QInputMethodEvent cancel;
+      QCoreApplication::sendEvent(this,&cancel);
+    }
+  }
+protected:
+  bool event(QEvent *event) override {
+    if (event->type()==QEvent::FocusAboutToChange || event->type()==QEvent::FocusOut) {
+      const auto *focus=dynamic_cast<QFocusEvent *>(event);
+      if (!focus || focus->reason()!=Qt::PopupFocusReason) settlePreedit();
+    }
+    return Base::event(event);
+  }
   virtual void refreshCompositionFormats(const MonoMetrics::CompositionRows &) {}
   void inputMethodEvent(QInputMethodEvent *event) override {
     if (this->isReadOnly()) return event->ignore();
@@ -1706,9 +1738,19 @@ protected:
     auto cursor = this->textCursor();
     const MonoMetrics::CompositionRows affected(cursor,*event);
     const auto refresh = qScopeGuard([&] {
-      if (affected.active()) refreshCompositionFormats(affected);
+      if (!affected.active()) return;
+      refreshCompositionFormats(affected);
+      // Reinstalling display formats can invalidate the active line.
+      // A press can arrive before the next paint needs that geometry.
+      if constexpr (std::is_base_of_v<QPlainTextEdit,Base>) {
+        const auto b=this->textCursor().block();
+        if (b.isValid() && !b.layout()->lineCount())
+          if (auto *layout=qobject_cast<QPlainTextDocumentLayout *>(this->document()->documentLayout()))
+            layout->ensureBlockLayout(b);
+      }
     });
     const bool writing = !event->commitString().isEmpty() || plan->erased();
+    const auto preview=compositionSelection.preview(!writing && !event->preeditString().isEmpty());
     const auto step = compositionSelection.advance(cursor, writing, !event->preeditString().isEmpty());
     if (step==Step::Commit || step==Step::Cancel) {
       QInputMethodEvent clear;
@@ -1725,6 +1767,12 @@ protected:
     Base::inputMethodEvent(event);
   }
   bool viewportEvent(QEvent *event) override {
+    if (event->type()==QEvent::MouseButtonPress || event->type()==QEvent::MouseButtonDblClick) {
+      const auto *mouse=static_cast<QMouseEvent *>(event);
+      if (mouse->button()==Qt::LeftButton && hasPreedit() &&
+          this->cursorForPosition(mouse->position().toPoint()).position()!=this->textCursor().position())
+        settlePreedit();
+    }
     // Let each editor resolve links, grips and other special targets first.
     const bool handled = Base::viewportEvent(event);
     if (event->type() == QEvent::Enter || event->type() == QEvent::MouseMove) {

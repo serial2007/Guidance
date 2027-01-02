@@ -34,7 +34,7 @@ def coordinates(b):
     expect(init(lf,"lf"),("construct","int",("body.indexOf","10","offset","default")))
     returned(done,("construct","Line",("fields",
          ("fields",("+","begin","first"),("if",("<","lf","0"),"end",("+","begin","lf"))),
-         ("fields",("+",at,"part.first"),("+",at,"part.second")),*("fieldDefault",)*5)))
+         ("fields",("+",at,"part.first"),("+",at,"part.second")),*("fieldDefault",)*6)))
 
 
 def pairing(m):

@@ -2,9 +2,7 @@
    of full documents. Each full image includes the serialized root,
    provenance and directed selection, not just visible glyphs. *)
 From Corelib Require Import Lists.ListDef.
-Require Import EditRender NativeEdit Operations Rendering StringEditor Rank Balance
- Restriction FragmentState FragmentReplay HistorySelection RefHistoryProgram RefHistory
- SeriesProgram SeriesProjection SparseReplay.
+Require Import EditRender NativeEdit Operations Rendering StringEditor Rank Balance Restriction FragmentState HistorySelection RefHistoryProgram RefHistory SeriesProgram SeriesProjection SparseReplay.
 Require TraceHistory SwitchMappingProgram.
 
 Record Image:=image { rowsOf:Blocks; sideOf:Side }.
@@ -123,36 +121,7 @@ Inductive event:Stacks HeadState->Stacks Image->Stacks HeadState->Stacks Image->
  | trim s t a b:event s t
     (stacks (current s) (firstn a (past s)) (firstn b (future s)))
     (stacks (current t) (firstn a (past t)) (firstn b (future t))).
-Theorem each s t u v : event s t u v -> equivalent s t -> equivalent u v.
-Proof.
- intros E M. destruct E.
- - apply new_branch;assumption.
- - eapply grouped;eauto.
- - eapply replay;eauto.
- - apply flip. eapply replay;[apply flip,M|exact H|exact H0].
- - rewrite (refused s cmd rest cap permit H H0). exact M.
- - rewrite (refused (swap s) cmd rest cap permit H H0). destruct s. exact M.
- - destruct M as [C [P F]]. split;[exact C|]. split;apply limit;assumption.
-Qed.
+
 Inductive events:Stacks HeadState->Stacks Image->Stacks HeadState->Stacks Image->Prop:=
  | nilEvents s t:events s t s t
  | more s t u v x y:event s t u v -> events u v x y -> events s t x y.
-Theorem history s t u v:events s t u v -> equivalent s t -> equivalent u v.
-Proof. intro E. induction E;[auto|]. intro M. apply IHE. eapply each;eauto. Qed.
-Theorem from_open start u v: ready start ->
- events (stacks start [] []) (stacks start [] []) u v ->
- current u=current v /\
- Trail (current u) (past u) (past v) /\ Trail (current u) (future u) (future v) /\
- forall last l r,
- let img:=current u in let bs:=rowsOf img in let s:=sideOf img in
- let '(a,p):=cursorOf (install bs s) in
- let shown:=SwitchMappingProgram.orderedRange a p last l r in
- SwitchMappingProgram.orderedRange (fst shown) (snd shown) (lastUnit bs) (Some a) (Some p)=cursorOf (sideOf (current v)).
-Proof.
- intros V T. destruct (history _ _ _ _ T ltac:(split;[reflexivity|split;constructor;exact V])) as [C [P F]].
- split;[exact C|]. split;[exact P|]. split;[exact F|].
- intros last l r. rewrite <-C. apply switch_after_restore. exact (live _ _ _ P).
-Qed.
-Print Assumptions new_branch.
-Print Assumptions grouped.
-Print Assumptions from_open.

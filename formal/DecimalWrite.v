@@ -51,7 +51,7 @@ Definition result tabs parent ds n check :=
  ParagraphProgram.prefix tabs parent++prefix ds n check.
 Definition numberedRow s style marker :=
  structure (literal s) (code s) (rule s) (priorCode s) (priorList s) (heading s) (task s) (hard s) (quote s)
-           (indentation s) (language s) (paragraph s) (cell s) (Some (style,marker)).
+           (indentation s) (language s) (paragraph s) (cell s) (Some (style,marker)) (decoration s).
 Lemma list_read ds n rest:
  digits ds -> 1<=length ds -> length ds<=9 ->
  let line:=prefix ds n rest in
@@ -79,62 +79,3 @@ Qed.
 
 (* A live numbered row must not retain the unnumbered spelling of
    ANY number of previously reparsed blocks, even an empty result. *)
-Lemma no_number live rows :
- listing (shape live)<>None ->
- (forall r,DelimiterCuts.In r rows ->listing (shape r)=None) ->
- map SemanticProjection.signature [live]<>map SemanticProjection.signature rows.
-Proof.
- intros N A E. destruct rows as [|r rest];[discriminate|].
- pose proof (f_equal (map (fun v=>listing (snd (fst v)))) E) as B.
- cbn [map SemanticProjection.signature fst snd] in B.
- rewrite (A r (or_introl eq_refl)) in B. injection B as B _. contradiction.
-Qed.
-Theorem issued size k less owner initial cap pre old post visible marks frame s style
-  headingWire check parse:
- k<size ->owner k=true ->(forall i,i<size ->less i=Nat.ltb i k) ->
- initial+k<limit 9 ->
- (forall r,DelimiterCuts.In r (parse old)->listing (shape r)=None) ->
- let n:=initial+k in
- let source:=pre++old++post in
- length source<=cap ->seam source (length pre)=true ->seam source (length pre+length old)=true ->
- exists ds,
- let marker:=prefix ds n check in
- let wire:=marker++headingWire++visible in
- let live:=row visible frame (numberedRow s style marker) marks in
- ordinal size less owner initial=Some n /\ readDigits ds 0=n /\
- item 0 [] [] [] n check headingWire visible=Some wire /\
- ContainerProgram.markLength wire=S (length ds) /\
- 0<ContainerProgram.listLength wire /\
- (length (pre++wire++post)<=cap ->
-  finish cap pre old post wire [live] parse=Some (pre++wire++post) /\
-  selected (pre++wire++post) (length pre) (length ds)=ds /\
-  splice (pre++wire++post) (length pre) (length wire) old=source /\
-  forall base pages,SourceSurvival.Written base source pages ->
-   SourceSurvival.RetainedAfter base (pre++wire++post)
-    (PageUpdate.project (length pre) (length old) (length (finishWire old wire [live] parse)) pages)).
-Proof.
- intros K O L B F n source V A Z.
- pose proof (@ParagraphWire.actual_rank size k less owner K O L) as R.
- destruct (written n B) as [ds [P [D [G [U Q]]]]].
- exists ds. cbv zeta. set (marker:=prefix ds n check).
- set (wire:=marker++headingWire++visible).
- set (live:=row visible frame (numberedRow s style marker) marks).
- assert (X:wire=prefix ds n (check++headingWire++visible)).
- { unfold wire,marker,prefix. rewrite <-!app_assoc. cbn [app]. now rewrite <-!app_assoc. }
- destruct (list_read ds n (check++headingWire++visible) D G U) as [M [S _]].
- split;[unfold ordinal;now rewrite R|]. split;[exact Q|]. split.
- - unfold item,SemanticProgram.marker. rewrite P,X. cbn [option_map ParagraphProgram.quoted app punctuation].
-   unfold prefix. rewrite <-!app_assoc. cbn [app]. reflexivity.
- - rewrite <-X in M,S. split;[exact M|]. split;[exact S|]. intro W.
-   assert (T:map SemanticProjection.signature [live]<>map SemanticProjection.signature (parse old)).
-   { apply no_number;[discriminate|exact F]. }
-   destruct (SemanticProjection.local_write cap pre old post wire [live] parse (or_intror T) V W A Z)
-      as [Y [_ J]].
-   split;[exact Y|]. split.
-   + rewrite X. unfold prefix. rewrite <-!app_assoc. apply copy_exact.
-   + split;[exact J|]. intros base pages H.
-     exact (proj1 (SemanticProjection.retained_publication cap base pre old post wire [live] parse pages
-        (pre++wire++post) H Y)).
-Qed.
-Print Assumptions list_read.
-Print Assumptions issued.

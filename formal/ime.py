@@ -185,8 +185,8 @@ def receipt():
 def extract_ime():
     receipt()
     composition()
-    delivery()
-    return observe_plan()+"""
+    closure=delivery()
+    return observe_plan()+closure+"""
 Definition consumedSplit (active hadSplit remaining stillSplit:bool) :=
  andb (andb (andb active hadSplit) remaining) (negb stillSplit).
 Definition splitReceipt p removed added :=
@@ -299,6 +299,7 @@ def wiring(body, source):
     def local(name):
         return init(unique(stmt for stmt in body if stmt.get("kind")=="DeclStmt" and
                            stmt["inner"][0].get("name")==name),name)
+    expect(local("preview"),("this.compositionSelection.preview",("&&",("!","committing"),pending)))
     expect(local("step"),("this.compositionSelection.advance","replacement","committing",pending))
     expect(local("input"),("this.replacementFormat","logical"))
     expect(local("linear"),("&&",("&&","committing",("!","annotate")),("!",("logical.hasComplexSelection",))))
@@ -320,7 +321,7 @@ def composition():
     checked("mutation" in from_members and "observer" in from_members,"bound notification lifetime")
     retire=unique(x for x in walk(bind) if x.get("kind")=="LambdaExpr")
     body=unique(retire["inner"][-1]["inner"])
-    expect(body["inner"][0],("expireComposition","removed","added"))
+    expect(body["inner"][0],("expireComposition","removed","added","this.previewDelivery"))
     expect(body["inner"][1],("this.clear",))
     disconnect,reset,empty=m["clear"]
     expect(disconnect,("disconnect","this.mutation"))
@@ -363,12 +364,15 @@ def delivery():
         return unique(s for s in f["inner"] if s.get("kind")=="CompoundStmt")["inner"]
     returned(unique(method("inputCursor")), ("this.compositionSelection.logical",("this.textCursor",)))
     returned(unique(method("deliveringPreedit")), "this.preeditDelivery")
-    locked, resolve, guard, _, caret, affected,refresh,writing, step, activate, transient, send = method("inputMethodEvent")
+    locked, resolve, guard, _, caret, affected,refresh,writing, preview, step, activate, transient, send = method("inputMethodEvent")
     checked(tuple(map(expr,init(affected,"affected")["inner"]))==("cursor",("*","event")),"preedit display rows")
     scope,callback=init(refresh,"refresh")["inner"]
     expect(scope,"qScopeGuard")
-    when,paint=unique(callback["inner"][-1]["inner"])["inner"]
-    expect(when,("affected.active",))
+    when,paint,layout=callback["inner"][-1]["inner"]
+    checked(early(when,None)==("!",("affected.active",)),"only active composition rows")
+    checked(any(n.get("member",n.get("name"))=="ensureBlockLayout" for n in walk(layout)),"restore source geometry")
+    expect(init(preview,"preview"),("this.compositionSelection.preview",("&&",("!","writing"),
+           ("!",((("event.preeditString",),"isEmpty"),)))))
     expect(paint,("this.refreshCompositionFormats","affected"))
     checked(early(locked,("event.ignore",))==("this.isReadOnly",),"IME enabled")
     expect(init(resolve,"plan"),("inputPlan",("this.inputCursor",),("*","event")))
@@ -398,3 +402,42 @@ def delivery():
     begin,collapse=enter["inner"]
     expect(begin,("operator==","step","Start"))
     expect(unique(collapse["inner"]),("this.setTextCursor","cursor"))
+
+    guard,busy,_,active,final=method("settlePreedit")
+    checked(early(guard,None)==("!",("settle","this.settlingPreedit",("this.hasPreedit",))),
+            "do not settle a recursive delivery")
+    checked(tuple(map(expr,init(busy,"busy","QScopedValueRollback<bool>")["inner"]))==
+            ("this.settlingPreedit",True),"settlement lifetime")
+    focus=("operator==",("focusObject",),"this")
+    expect(active["inner"][0],focus)
+    ime,send,reset=active["inner"][1]["inner"]
+    expect(init(ime,"ime"),("inputMethod",))
+    expect(send,("ime.commit",))
+    expect(reset["inner"][0],("resetOwner",("this.hasPreedit",),focus))
+    expect(reset["inner"][1],("ime.reset",))
+    expect(final["inner"][0],("this.hasPreedit",))
+    cancellation,notify=final["inner"][1]["inner"]
+    expect(init(cancellation,"cancel"),("defaultValue","QInputMethodEvent"))
+    expect(notify,("sendEvent","this",("&","cancel")))
+    # The event route must reach the same scope before the native mouse
+    # handler or the focus change is allowed to move the caret.
+    focus_gate=method("event")[0]["inner"]
+    event=lambda key:("==",("event.type",),key)
+    expect(focus_gate[0],("||",event("FocusAboutToChange"),event("FocusOut")))
+    stop=focus_gate[1]["inner"][-1]
+    expect(stop["inner"][0],("||",("!","focus"),("!=",("focus.reason",),"PopupFocusReason")))
+    expect(stop["inner"][1],("this.settlePreedit",))
+    pointer=method("viewportEvent")[0]["inner"]
+    expect(pointer[0],("||",event("MouseButtonPress"),event("MouseButtonDblClick")))
+    stop=pointer[1]["inner"][-1]
+    expect(stop["inner"][1],("this.settlePreedit",))
+    point=((("mouse.position",),"toPoint"),)
+    expect(stop["inner"][0],("&&",("&&",("==",("mouse.button",),"LeftButton"),("this.hasPreedit",)),
+          ("operator!=",((("this.cursorForPosition",point),"position"),),((("this.textCursor",),"position"),))))
+    return """
+Require TypingProgram.
+Definition settlement nested initial (owner pending same remaining:bool) :=
+ if TypingProgram.settle nested initial then
+ (owner,andb owner (TypingProgram.resetOwner pending same),remaining)
+ else (false,false,false).
+"""

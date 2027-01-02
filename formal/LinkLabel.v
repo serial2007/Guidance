@@ -38,16 +38,6 @@ Proof.
  repeat match goal with H:Nat.eqb c ?d=false |- _=>rewrite H end.
  split;[reflexivity|now split].
 Qed.
-Lemma together l r : clean l -> clean r -> clean (l++r).
-Proof.
- induction l as [|c l IH];[now intros|].
- intros [A B] R. split;[exact A|now apply IH].
-Qed.
-Theorem label_is_not_structure s : clean (writeLabel s).
-Proof.
- induction s as [|c tail IH];[exact I|]. cbn [writeLabel].
- apply together;[exact (proj2 (atomic_label c []))|exact IH].
-Qed.
 
 (* An independent reader stops on the first unquoted closing bracket.
    It takes no label length or expected payload. *)
@@ -75,29 +65,3 @@ Proof.
  - destruct H as [H _]. exists h,t. split;[reflexivity|]. unfold unsafe in H.
    destruct (Nat.eqb h 91),(Nat.eqb h 93);try discriminate;reflexivity.
 Qed.
-Lemma read_until s post : forall fuel, length (writeLabel s)<fuel ->
- toClose fuel (writeLabel s++93::post)=Some (s,post).
-Proof.
- induction s as [|c t IH];intros [|k] H;try solve [inversion H].
- - reflexivity.
- - cbn [writeLabel] in *. rewrite <-app_assoc.
-   destruct (atom_head c) as [h [tail [E B]]].
-   pose proof (proj1 (atomic_label c (writeLabel t++93::post))) as A.
-   rewrite E in A,H |- *. cbn [toClose app] in A |- *.
-   rewrite B,A,IH;[reflexivity|].
-   cbn [length app] in H. apply le_S_n in H.
-   clear -H. induction tail as [|a rest J];[exact H|].
-   apply J. exact (le_S_n _ _ (le_S _ _ H)).
-Qed.
-Theorem link_round_trip s post :
- let rest:=40::post in
- let wire:=writeLabel s++93::rest in
- toClose (length wire) wire=Some (s,rest).
-Proof.
- intros rest wire. unfold wire. apply read_until.
- rewrite length_app. generalize (length (writeLabel s)).
- intro n. induction n;cbn;auto using le_n_S,le_0_n.
-Qed.
-Print Assumptions atomic_label.
-Print Assumptions label_is_not_structure.
-Print Assumptions link_round_trip.

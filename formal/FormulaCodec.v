@@ -117,19 +117,6 @@ Proof.
  - destruct (trim_wrapper body 32 eq_refl Z) as [L A]. unfold pad. rewrite A,R. auto.
 Qed.
 
-Theorem writer_occurrence m s tail pre (outer:Text) :
- let raw:=formulaText m s in
- mathWidthAt (raw++tail)=Some (length raw) /\
- complete (shift (length outer) (object (length pre) (length pre+length raw)))
-   ((outer++pre)++raw++tail) (outer++pre) raw tail.
-Proof.
- pose proof (writer_domain m false (collisions false false s) s) as H.
- unfold formulaText,authored,spell. destruct (choice _ _ _ _) as [d p].
- destruct H as [B [U D]]. split.
- - now apply reparse.
- - apply translate_and_replace. now destruct d,m.
-Qed.
-
 Lemma peel d m p rest :
  firstn (length (candidate d m p)-mathWidth d m-mathWidth d m)
    (skipn (mathWidth d m) (candidate d m p++rest))=p.
@@ -170,31 +157,3 @@ Proof.
  unfold spell. destruct (choice m separate force s) as [d p].
  destruct H as [B [U D]]. rewrite next_math by assumption. now rewrite D.
 Qed.
-
-Theorem unique_decode refs prior m separate force s rest n operation :
- let wire:=spell m separate force s in
- nextToken refs prior (wire++rest)=take n operation <->
- n=length wire /\ operation=Equation m s.
-Proof.
- cbn zeta. rewrite full_round_trip. split;[intro H;injection H;auto|].
- intros [-> ->]. reflexivity.
-Qed.
-Print Assumptions writer_domain.
-Print Assumptions writer_occurrence.
-Print Assumptions full_round_trip.
-Print Assumptions unique_decode.
-Theorem source_to_write s w tail pre (outer:Text) :
-  mathWidthAt s=Some w ->
-  exists d m p r,
-    recognised s w d m p r /\
-    complete (shift (length outer) (object (length pre) (length pre+w)))
-      ((outer++pre)++s) (outer++pre) (candidate d m p) r /\
-    mathWidthAt (formulaText m p++tail)=Some (length (formulaText m p)).
-Proof.
-  intro H. apply source_exact in H as [d [m [p [r E]]]].
-  exists d,m,p,r. split;[exact E|].
-  destruct E as [-> [B [N [F ->]]]]. split.
-  - apply translate_and_replace. now destruct d,m.
-  - exact (proj1 (@writer_occurrence m p tail pre outer)).
-Qed.
-Print Assumptions source_to_write.

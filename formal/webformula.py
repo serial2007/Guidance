@@ -3,10 +3,10 @@ document. Each QTextBlock and original HTML tag is a separate observation.
 The external importer is not assumed to decode TeX."""
 if __package__:
     from .frames import methods,init,expect,early,returned,checked,expr,strip
-    from .viewport import unique,walk,lower as logical
+    from .viewport import unique,walk,editor_declaration,lower as logical
 else:
     from frames import methods,init,expect,early,returned,checked,expr,strip
-    from viewport import unique,walk,lower as logical
+    from viewport import unique,walk,editor_declaration,lower as logical
 
 
 def extract_web_formula():
@@ -15,6 +15,8 @@ def extract_web_formula():
     m.update(methods('editor/writingpage.h','WritingPage',
               dict(normalizeWebBody=1,insertClipboard=4,readClipboardHtml=3,pasteText=5,sourceClipboardMarkdown=2,insertBodyFragment=2,preparePastedImages=4)))
     m.update(methods("document/ownercomparison.h","Markdown::OwnerComparison",dict(keepsTables=3,keepsStructure=3)))
+    m["blockKind"]=editor_declaration("../document/markdownblocks.h","Markdown::blockKind",
+         "FunctionDecl","blockKind",definition=True)["inner"][-1]["inner"]
     return lower(m)
 
 
@@ -284,7 +286,24 @@ def table_projection(m):
             [("before",("input.begin",)),("after",("projection.begin",))],"role iterators")
     skip=unique(init(advance,"advance")["inner"][-1]["inner"])
     checked(skip["kind"]=="WhileStmt","role traversal")
-    expect(skip["inner"][0],("&&",("&&",("row.isValid",),("!",("row.textList",))),("!",("sourceLine","row"))))
+    fmt,*branches,last=m["blockKind"]
+    expect(init(fmt,"f"),("block.blockFormat",))
+    checks={("code","block"):"(SemanticProgram.code role)",
+        ("horizontalRule","block"):"(SemanticProgram.rule role)",
+        ("block.textList",):"(match SemanticProgram.listing role with Some _=>true | None=>false end)",
+        ("f.headingLevel",):"(negb (Nat.eqb (SemanticProgram.heading role) 0))",
+        ("f.intProperty","BlockQuoteLevel"):"(negb (Nat.eqb (SemanticProgram.quote role) 0))",
+        ("f.indent",):"(negb (Nat.eqb (SemanticProgram.indentation role) 0))"}
+    cond,yes,no=expr(last["inner"][0])[1:]
+    isBody=f"(if {checks[cond]} then {str(yes=='Body').lower()} else {str(no=='Body').lower()})"
+    for branch in reversed(branches):
+        test,ret=branch["inner"]
+        checked(ret["kind"]=="ReturnStmt","block classifier return")
+        isBody=f"(if {checks[expr(test)]} then {str(expr(ret['inner'][0])=='Body').lower()} else {isBody})"
+    skipBody=logical(expr(skip["inner"][0]),{("row.isValid",):"true",
+        ("==",("blockKind","row"),"Body"):isBody,("sourceLine","row"):"(SemanticProgram.literal role)",
+        ((("row.text",),"contains"),"ObjectReplacementCharacter","default"):
+         "(hasObject (SemanticProgram.data x))"})
     expect(skip["inner"][1],("operator=","row",("row.next",)))
     x,y,stop,bad,left,right=compare["inner"][-1]["inner"]
     expect(x,("operator()","advance","before"))
@@ -336,14 +355,14 @@ Definition keepsTables pure xs ys:=
       (sameTables xs ys).
 Definition selectedTables pure incoming candidate :=
  if keepsTables pure incoming candidate then candidate else incoming.
+Fixpoint hasObject (xs:Text):=match xs with
+ | []=>false | c::t=>orb (Nat.eqb c 65532) (hasObject t) end.
 Fixpoint markedRows (xs:list SemanticProgram.ObservedRow) :=
  match xs with
  | []=>[]
  | x::rest=>let role:=SemanticProgram.shape x in
    let other:=markedRows rest in
-   match SemanticProgram.listing role with
-   | Some _=>x::other
-   | None=>if SemanticProgram.literal role then x::other else other end end.
+   if """+skipBody+""" then other else x::other end.
 Definition keepsRoles xs ys :=
  match markedRows xs,markedRows ys with
  | [],[]=>true | a,b=>SemanticProgram.matchesRows a b end.

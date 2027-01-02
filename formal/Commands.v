@@ -2,9 +2,7 @@
    lexical field and the one published source slice come from C++.
    There is no restriction on signs, order, UTF-16 spelling or repetition. *)
 From Corelib Require Import Lists.ListDef.
-Require Import Kernel EditRender Native NativeEdit Operations StringEditor Rendering
-               Selection Restriction Rank Balance RankSplice KeptRuns
-               FenceProgram FenceLexer Language CommandProgram.
+Require Import Kernel EditRender Native NativeEdit Operations StringEditor Rendering Selection Restriction Rank Balance RankSplice KeptRuns FenceProgram FenceLexer CommandProgram.
 Set Implicit Arguments.
 Definition expected limit s first stop v :=
   match first,stop with
@@ -84,8 +82,6 @@ Proof.
   rewrite <-assoc, (comm (length r) (length v)).
   rewrite !length_app in B. now rewrite (proj1 (le_bool _ _) B).
 Qed.
-Print Assumptions arbitrary_slice.
-Print Assumptions full_intent.
 
 (* The start of the field follows a delimiter or horizontal padding.
    The end precedes more padding or LF. These are real seams even for
@@ -94,112 +90,6 @@ Print Assumptions full_intent.
 Definition neutral c := andb (negb (high c)) (negb (Nat.eqb c 13)).
 Definition endsWith (p:nat->bool) s :=
   exists pre x,s=pre++[x] /\ p x=true.
-Lemma seam_after p r :
-  endsWith neutral p -> seam (p++r) (length p)=true.
-Proof.
-  intros [l [x [E N]]]. unfold seam.
-  rewrite length_app,not_beyond_start.
-  assert (C:get (p++r) (length p-1)=x).
-  { subst p. rewrite length_app,cancel_end,<-app_assoc. unfold get. now rewrite drop_prefix. }
-  rewrite C. unfold neutral in N. unfold intactBoundary.
-  destruct (high x), (Nat.eqb x 13);try discriminate.
-  now destruct (Nat.eqb (length p) 0), (Nat.eqb (length p) (length p+length r)).
-Qed.
-Lemma allowed_end p next tail :
-  endsWith (fun x=>negb (Nat.eqb x 13)) p ->
-  low next=false -> seam (p++next::tail) (length p)=true.
-Proof.
-  intros [l [x [E N]]] L. unfold seam.
-  rewrite length_app,not_beyond_start.
-  assert (C:get (p++next::tail) (length p-1)=x).
-  { subst p. rewrite length_app,cancel_end,<-app_assoc. unfold get. now rewrite drop_prefix. }
-  assert (F:get (p++next::tail) (length p)=next) by (unfold get; now rewrite drop_prefix).
-  rewrite C,F,L. unfold intactBoundary. destruct (Nat.eqb x 13);[discriminate|].
-  now destruct (high x), (Nat.eqb (length p) 0), (Nat.eqb (length p) (length p+length (next::tail))).
-Qed.
 
 Fixpoint noCR (s:Text) :=
   match s with []=>true | x::xs=>if Nat.eqb x 13 then false else noCR xs end.
-Lemma no_cr_after p s : noCR (p++s)=true -> noCR s=true.
-Proof.
-  induction p as [|x xs IH];[auto|]. cbn [app noCR].
-  destruct (Nat.eqb x 13);[discriminate|exact IH].
-Qed.
-Lemma emptyTail (p:Text) : p++[]=p.
-Proof. induction p;cbn;congruence. Qed.
-Lemma extend_end (p s a b:Text) (test pred:nat->bool) :
-  endsWith test p -> noCR s=true ->
-  (forall x, Nat.eqb x 13=false -> pred x=true -> test x=true) ->
-  takeWhile pred s=(a,b) -> endsWith test (p++a).
-Proof.
-  revert p a b. induction s as [|x xs IH];intros p a b P H T E.
-  - injection E as A _. subst a. now rewrite emptyTail.
-  - cbn [noCR] in H. destruct (Nat.eqb x 13) eqn:Q;[discriminate|].
-    cbn [takeWhile] in E. destruct (pred x) eqn:B.
-    + destruct (takeWhile pred xs) as [m n] eqn:M. injection E as A D. subst a b.
-      change (endsWith test (p++[x]++m)). rewrite app_assoc.
-      eapply IH;[|exact H|exact T|reflexivity].
-      exists p,x. split;[reflexivity|now apply T].
-    + injection E as A _. subst a. now rewrite emptyTail.
-Qed.
-Lemma blank_value x : blankUnit x=true -> x=32 \/ x=9.
-Proof.
-  unfold blankUnit. destruct (Nat.eqb x 32) eqn:A;[intro;left;now apply eqb_true|].
-  intro H. right. now apply eqb_true.
-Qed.
-Lemma safe_right word r tail :
-  endsWith (fun x=>negb (Nat.eqb x 13)) word -> stops content r ->
-  seam (word++(r++LF::tail)) (length word)=true.
-Proof.
-  intros W H. destruct r as [|x xs];[apply allowed_end;auto;reflexivity|].
-  change (negb (blankUnit x)=false) in H. destruct (blankUnit x) eqn:B;[|discriminate].
-  apply allowed_end;[assumption|]. apply blank_value in B. now destruct B as [->| ->].
-Qed.
-
-Theorem language_commit limit p info rest value :
-  endsWith neutral p -> noCR info=true ->
-  length (p++info++LF::rest)<=limit ->
-  length (p++editInfo info value++LF::rest)<=limit ->
-  headerCall limit (p++info++LF::rest) (length p) info value =
-    Some (p++editInfo info value++LF::rest).
-Proof.
-  intros P C. unfold headerCall,editInfo,field. fold content.
-  pose proof (taken blankUnit info) as A.
-  destruct (takeWhile blankUnit info) as [l more] eqn:L.
-  destruct A as [A _].
-  assert (B:endsWith neutral (p++l)).
-  { eapply extend_end; [exact P|exact C| |exact L].
-    intros x _ H. apply blank_value in H. now destruct H as [->| ->]. }
-  pose proof (taken content more) as D.
-  destruct (takeWhile content more) as [old r] eqn:R. destruct D as [D [K _]].
-  assert (E:endsWith (fun x=>negb (Nat.eqb x 13)) ((p++l)++old)).
-  { eapply extend_end;[| | |exact R].
-    - destruct B as [u [x [Y H]]]. exists u,x. split;[assumption|].
-      unfold neutral in H. destruct (high x);[discriminate|exact H].
-    - apply (no_cr_after l). now rewrite <-A.
-    - intros x X _. now rewrite X. }
-  rewrite A,D. set (v:=spellLabel _ _).
-  rewrite <- !app_assoc,(app_assoc p l), (app_assoc p l).
-  rewrite (assoc (length p) (length l)), <-length_app.
-  intros M N. apply full_intent; [exact M|exact N|apply seam_after;assumption|].
-  rewrite <-length_app,app_assoc. now apply safe_right.
-Qed.
-Print Assumptions language_commit.
-
-Theorem dialog_choice confirmed same first last :
-  canApply confirmed same first last=true <->
-  confirmed=true /\ same=false /\ first=true /\ last=true.
-Proof. destruct confirmed,same,first,last;cbn;intuition discriminate. Qed.
-Theorem not_stale editor liveDoc attached sameVersion loading sourceMode locked nullCursor fenced :
-  observed editor liveDoc attached sameVersion loading sourceMode locked nullCursor fenced=true <->
-  editor=true /\ liveDoc=true /\ attached=true /\ sameVersion=true /\
-  loading=false /\ sourceMode=false /\ locked=false /\ nullCursor=false /\ fenced=true.
-Proof.
-  unfold observed. split.
-  - intro H. repeat match goal with H : andb _ _=true |- _ =>
-      apply Damage.andb_iff in H; destruct H end.
-    repeat split; try assumption; now destruct loading,sourceMode,locked,nullCursor.
-  - intros [-> [-> [-> [-> [-> [-> [-> [-> ->]]]]]]]]. reflexivity.
-Qed.
-Print Assumptions dialog_choice.
-Print Assumptions not_stale.

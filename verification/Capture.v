@@ -10,7 +10,8 @@ Record Call:=call {
  entry_:Field ByteString; exit_:Field ByteString
 }.
 Record Packet:=packet {lost:bool; calls:list Call;
- comparisons:list (Field ByteString*Field ByteString); steps:list Sample}.
+ comparisons:list (Field ByteString*Field ByteString);
+ snapshots:list (Field ByteString); steps:list Sample}.
 Record Sites:=sites {encodeSite:nat; decodeSite:nat;
  measuredImage:Program; measuredPlan:Schedule; compareSite:nat; measuredWrappers:list Wrapper; commonExits:list nat}.
 Fixpoint nth {A:Type} (xs:list A) n:option A :=
@@ -98,12 +99,29 @@ Definition endpoint p img pos cs c :=
     same (option_dec z_dec) (argument (values_ a) O) (Some (object result)) &&
     same wire_dec (values_ z) (object result::[])
  | _,_=>false end.
+(* The wrapper and the loop have separate temporary blocks. The
+   address of each first source operand is checked in its own activation.
+   The value projection must agree even when those addresses differ. *)
+Definition observedInput p c :=
+ match nth (steps p) (first_ c),bytes (entry_ c) with
+ | Some actual,_::_=>complete (entry_ c) &&
+     same (option_dec z_dec) (argument (values_ actual) (S O)) (Some (object (entry_ c)))
+ | _,_=>false end.
+Definition supplied p c :=
+ exists actual,nth (steps p) (first_ c)=Some actual /\ complete (entry_ c)=true /\
+     bytes (entry_ c)<>[] /\ argument (values_ actual) (S O)=Some (object (entry_ c)).
+Definition sameInputs p parent child :=
+ observedInput p parent && observedInput p child &&
+ same wire_dec (bytes (entry_ child)) (bytes (entry_ parent)).
+Definition sharedInputs p parent child :=
+ supplied p parent /\ supplied p child /\ bytes (entry_ child)=bytes (entry_ parent).
 Definition consistent p config w c child :=
  let path:=routeOf w in
  endpoint p (measuredImage config) (startPC w) (small (resumePC path)::[]) c &&
  endpoint p (measuredImage config) (entryPC path) (commonExits config) child &&
  Nat.ltb (first_ c) (first_ child) && calledAt (steps p) (small (issuePC path)) child &&
  same nat_dec (S (past_ child)) (past_ c) &&
+ sameInputs p c child &&
  same z_dec (object (exit_ child)) (object (exit_ c)) &&
  same wire_dec (bytes (exit_ child)) (bytes (exit_ c)).
 Fixpoint parentCalls config child cs :=
@@ -140,12 +158,25 @@ Proof.
  cbn [firstInvalid member]. destruct (checkCall p config x) eqn:E;[|discriminate].
  intros H c [A|A];[now subst c|now apply IH].
 Qed.
+Lemma supplied_value p c:observedInput p c=true -> supplied p c.
+Proof.
+ unfold observedInput,supplied.
+ destruct (nth (steps p) (first_ c)) as [actual|];[|discriminate].
+ destruct (bytes (entry_ c));[discriminate|].
+ intros [A B]%andb_proj. exists actual. split;[reflexivity|]. split;[exact A|].
+ split;[discriminate|exact (same_yes _ _ _ B)].
+Qed.
+Lemma shared p parent child:sameInputs p parent child=true -> sharedInputs p parent child.
+Proof.
+ intros [[A B]%andb_proj E]%andb_proj.
+ exact (conj (supplied_value _ _ A) (conj (supplied_value _ _ B) (same_yes _ _ _ E))).
+Qed.
 Theorem audited_results p config:
  audited p config=true->
  entryVisits (measuredWrappers config) O (steps p)=receipts (measuredWrappers config) (calls p) /\
  forall c w,member c (calls p)->routeAt (measuredWrappers config) (function_ c)=Some w->
  exists child,childOf p w c=Some child /\ consistent p config w c child=true /\
- object (exit_ child)=object (exit_ c) /\ bytes (exit_ child)=bytes (exit_ c).
+ sharedInputs p c child /\ object (exit_ child)=object (exit_ c) /\ bytes (exit_ child)=bytes (exit_ c).
 Proof.
  unfold audited,hasEntries. destruct (same sequence_dec _ _) eqn:E;[|discriminate].
  intro OK. split;[exact (same_yes _ _ _ E)|]. intros c w M F.
@@ -155,7 +186,9 @@ Proof.
  exists child;split;[reflexivity|]. split;[exact K|].
  unfold consistent in K.
  apply andb_proj in K. destruct K as [K B].
- apply andb_proj in K. destruct K as [_ A]. split;[exact (same_yes _ _ _ A)|exact (same_yes _ _ _ B)].
+ apply andb_proj in K. destruct K as [K A].
+ apply andb_proj in K. split;[exact (shared _ _ _ (proj2 K))|].
+ split;[exact (same_yes _ _ _ A)|exact (same_yes _ _ _ B)].
 Qed.
 (* The direct caller observes both operands before control is handed
    over. The documents may be completely different and the call may fail. *)
@@ -168,9 +201,49 @@ Definition boundPair config p r :=
     Nat.ltb (past_ r) (stamp l) &&
     matches (steps p) (Nat.pred (stamp l)) (compareSite config)
  | _=>false end.
+(* The two traces of an address are different LLVM operands. At a
+   structure return the original slot must survive the call. A direct
+   pointer result is read from ret, never from the receiver register. *)
+Definition inputSlot port :=
+ if returnsDocument port then wireArgument port else documentArgument port.
+Definition boundSlots p port c :=
+ match nth (steps p) (first_ c), nth (steps p) (Nat.pred (past_ c)) with
+ | Some a,Some z=>
+   same (option_dec z_dec) (argument (values_ a) (inputSlot port)) (Some (object (entry_ c))) &&
+   same wire_dec (values_ z) (object (exit_ c)::[]) &&
+   (if returnsDocument port then true else
+      same (option_dec z_dec) (argument (values_ a) (wireArgument port)) (Some (object (exit_ c))))
+ | _,_=>false end.
+Definition locatedSlots p port c :=
+ exists a z,nth (steps p) (first_ c)=Some a /\ nth (steps p) (Nat.pred (past_ c))=Some z /\
+   argument (values_ a) (inputSlot port)=Some (object (entry_ c)) /\
+   values_ z=object (exit_ c)::[] /\
+   (returnsDocument port=false->argument (values_ a) (wireArgument port)=Some (object (exit_ c))).
+Lemma bound_locations p port c:boundSlots p port c=true->locatedSlots p port c.
+Proof.
+ unfold boundSlots,locatedSlots.
+ destruct (nth _ _) as [a|];[|discriminate].
+ destruct (nth _ _) as [z|];[|discriminate].
+ intro E. destruct (andb_proj _ _ E) as [M N].
+ destruct (andb_proj _ _ M) as [L R]. exists a,z.
+ split;[reflexivity|]. split;[reflexivity|].
+ split;[exact (same_yes _ _ _ L)|]. split;[exact (same_yes _ _ _ R)|].
+ intro H. rewrite H in N. exact (same_yes _ _ _ N).
+Qed.
+Definition snapshotsAt p config w r :=
+ let plan:=measuredPlan config in
+ match snapshots p with
+ | a::b::[]=>
+   complete a && complete b &&
+   same nat_dec (observedSite a) (small (inputPC plan)) &&
+   same nat_dec (observedSite b) (small (decodedPC plan)) &&
+   matches (steps p) (stamp a) (observedSite a) && matches (steps p) (stamp b) (observedSite b) &&
+   Nat.ltb (stamp a) (first_ w) && same nat_dec (past_ r) (stamp b)
+ | _=>false end.
 Definition ordered p abi config w r :=
  negb (lost p) && interval (steps p) (writer abi) w &&
- interval (steps p) (reader abi) r && Nat.ltb (past_ w) (first_ r) && boundPair config p r && audited p config.
+ interval (steps p) (reader abi) r && Nat.ltb (past_ w) (first_ r) && boundPair config p r && snapshotsAt p config w r &&
+ (boundSlots p (writer abi) w && boundSlots p (reader abi) r) && audited p config.
 Definition pair p abi sites :=
  match uniqueCall p (encodeSite sites),uniqueCall p (decodeSite sites) with
  | Some w,Some r=>if ordered p abi sites w r then Some (w,r) else None
@@ -192,6 +265,13 @@ Theorem pair_audit p abi config w r:
 Proof.
  intro J. apply pair_exact in J. destruct J as [_ [_ T]].
  unfold ordered in T. exact (proj2 (andb_proj _ _ T)).
+Qed.
+Theorem pair_bindings p abi config w r:pair p abi config=Some (w,r)->
+ locatedSlots p (writer abi) w /\ locatedSlots p (reader abi) r.
+Proof.
+ intro H. apply pair_exact in H. destruct H as [_ [_ T]]. unfold ordered in T.
+ pose proof (proj2 (andb_proj _ _ (proj1 (andb_proj _ _ T)))) as B.
+ destruct (andb_proj _ _ B) as [L R]. exact (conj (bound_locations _ _ _ L) (bound_locations _ _ _ R)).
 Qed.
 Theorem failed_audit p abi config:
  audited p config=false->pair p abi config=None.
@@ -282,15 +362,128 @@ Proof.
  exists l,h,r;repeat split. now rewrite B,U,V.
 Qed.
 
+Definition actualSlots p port c (a:Activation ByteString):=
+ match nth (steps p) (first_ c),nth (steps p) (Nat.pred (past_ c)) with
+ | Some input,Some output=>
+   same wire_dec (values_ input) (operandsAtCall a) &&
+   same (option_dec nat_dec) (normalExit a) (Some (location_ output)) &&
+   same wire_dec (values_ output)
+     (if returnsDocument port then slotsAfter port (operandsAtCall a) (resultAddress a)
+      else match argument (operandsAtCall a) (wireArgument port) with
+           | Some result=>result::[] | None=>[] end)
+ | _,_=>false end.
+Definition exactActivation p c (a:Activation ByteString) :=
+ exists input output,nth (steps p) (first_ c)=Some input /\ nth (steps p) (Nat.pred (past_ c))=Some output /\
+   values_ input=operandsAtCall a /\ normalExit a=Some (location_ output) /\
+   values_ output=object (exit_ c)::[].
+Lemma exact_activation p port c a:
+ locatedSlots p port c->actualSlots p port c a=true->
+ exactActivation p c a /\
+ (returnsDocument port=true->resultAddress a=Some (object (exit_ c))).
+Proof.
+ intros [x [y [L [R [_ [Z _]]]]]]. unfold actualSlots. rewrite L,R.
+ intro K. destruct (andb_proj _ _ K) as [F V].
+ destruct (andb_proj _ _ F) as [X Y].
+ split.
+ - exists x,y. exact (conj L (conj R (conj (same_yes _ _ _ X) (conj (same_yes _ _ _ Y) Z)))).
+ - intros E. apply same_yes in V. rewrite Z,E in V. unfold slotsAfter in V. rewrite E in V.
+   destruct (resultAddress a);congruence.
+Qed.
 Definition segmentsAgree abi (e:Execution ByteString) w r p :=
  let a:=project abi e in
  let '(before,writing,transport,reading,after):=slices (steps p) w r in
  tracks before (lead a) && tracks writing (body (encodeCall a)) &&
  tracks transport (between a) && tracks reading (body (decodeCall a)) &&
- tracks after (suffixSteps a).
+ tracks after (suffixSteps a) &&
+ (actualSlots p (writer abi) w (encoder e) && actualSlots p (reader abi) r (decoder e)).
+(* At a cut the unconsumed instruction has already been marked by the
+   probe. Its document is read before executing the instruction itself.
+   The register selection and the field come from independent channels. *)
+Definition sampleCoordinate (f:Field ByteString):Coordinate:=(stamp f,object f).
+Definition liveSlot pc_ reg (c:Cursor ByteString) (f:Field ByteString):=
+ complete f && same nat_dec (observedSite f) (small pc_) &&
+ same nat_dec (stamp f) (Datatypes.length (past c)) &&
+ same sameCoordinate (Correspondence.measured reg (Some c)) (Some (sampleCoordinate f)) &&
+ same (option_dec wire_dec) (observeAt reg (Some c)) (Some (bytes f)).
+Definition liveCuts vm plan (r:Run ByteString) p :=
+ match snapshots p,segment vm (inputPC plan) (start r),segment vm (encodedPC plan) (start r) with
+ | input::output::[],Some i,Some w=>
+   match segment vm (decodedPC plan) w with
+   | Some z=>liveSlot (inputPC plan) (inputReg plan) i input &&
+             liveSlot (decodedPC plan) (decodedReg plan) z output
+   | None=>false end
+ | _,_,_=>false end.
+Definition readHere (r:Run ByteString) pc_ reg (c:Cursor ByteString) (f:Field ByteString):=
+ complete f=true /\ observedSite f=small pc_ /\
+ stamp f=Datatypes.length (past c) /\
+ Correspondence.measured reg (Some c)=Some (stamp f,object f) /\
+ Correspondence.sample (logData r) (stamp f) (object f)=Some (bytes f).
+Lemma here_read r pos reg c f:
+ alignedLog r c->liveSlot pos reg c f=true->readHere r pos reg c f.
+Proof.
+ intros L E. unfold liveSlot in E. destruct (andb_proj _ _ E) as [T V].
+ destruct (andb_proj _ _ T) as [T_ M]. destruct (andb_proj _ _ T_) as [EE H].
+ destruct (andb_proj _ _ EE) as [U A]. apply same_yes in A,H,M,V.
+ split;[exact U|]. split;[exact A|]. split;[exact H|]. split;[exact M|].
+ rewrite <-(observe_measured _ _ _ L),M in V. exact V.
+Qed.
+Definition independentCuts vm plan (r:Run ByteString) p :=
+ exists left right i w z, snapshots p=left::right::[] /\
+   segment vm (inputPC plan) (start r)=Some i /\
+   segment vm (encodedPC plan) (start r)=Some w /\
+   segment vm (decodedPC plan) w=Some z /\
+   readHere r (inputPC plan) (inputReg plan) i left /\
+   readHere r (decodedPC plan) (decodedReg plan) z right /\
+   source vm plan ByteString r=Some (bytes left) /\
+   decode vm plan ByteString (Some w)=Some (bytes right).
+Lemma exact_cuts vm plan (r:Run ByteString) p:
+ liveCuts vm plan r p=true->independentCuts vm plan r p.
+Proof.
+ unfold liveCuts,independentCuts.
+ destruct (snapshots p) as [|l [|h [|v t]]];try discriminate.
+ destruct (segment vm (inputPC plan) _) as [i|] eqn:I;[|discriminate].
+ destruct (segment vm (encodedPC plan) _) as [w|] eqn:W;[|discriminate].
+ destruct (segment vm (decodedPC plan) _) as [z|] eqn:Z;[|discriminate].
+ intro K. destruct (andb_proj _ _ K) as [L H].
+ exists l,h,i,w,z. split;[reflexivity|]. split;[reflexivity|]. split;[reflexivity|]. split;[exact Z|].
+ split;[exact (here_read _ _ _ _ _ (segmentAligned _ _ _ _ _ (originAligned r) I) L)|].
+ split;[exact (here_read _ _ _ _ _ (segmentAligned _ _ _ _ _
+       (segmentAligned _ _ _ _ _ (originAligned r) W) Z) H)|].
+ unfold source,decode. rewrite I,Z. split.
+ - exact (same_yes _ _ _ (proj2 (andb_proj _ _ L))).
+ - exact (same_yes _ _ _ (proj2 (andb_proj _ _ H))).
+Qed.
 Definition partsAgree abi config e w r p :=
+ liveCuts (measuredImage config) (measuredPlan config) (receiptOf (project abi e)) p &&
  segmentsAgree abi e w r p &&
  matchesCall (measuredImage config) (measuredPlan config) (receiptOf (project abi e)) p.
+Lemma aligned_activations abi config e w r p:
+ pair p abi config=Some (w,r)->partsAgree abi config e w r p=true->
+ exactActivation p w (encoder e) /\ exactActivation p r (decoder e) /\
+ (returnsDocument (reader abi)=true->resultAddress (decoder e)=Some (object (exit_ r))).
+Proof.
+ intros PC K. destruct (pair_bindings _ _ _ _ _ PC) as [W R].
+ destruct (andb_proj _ _ (proj1 (andb_proj _ _ K))) as [_ S]. unfold segmentsAgree in S.
+ destruct (slices _ _ _) as [[[[a b] c] d] rest].
+ destruct (andb_proj _ _ S) as [_ M]. destruct (andb_proj _ _ M) as [L H].
+ exact (conj (proj1 (exact_activation _ _ _ _ W L)) (exact_activation _ _ _ _ R H)).
+Qed.
+Lemma map_append {A B:Type} (f:A->B) (xs ys:list A):
+ map f (xs++ys)=map f xs++map f ys.
+Proof. induction xs;cbn [app map];congruence. Qed.
+Theorem aligned_sequence abi config e w r p:
+ partsAgree abi config e w r p=true->
+ map stampOf (steps p)=map signature (chronology (project abi e)).
+Proof.
+ intros C. destruct (andb_proj _ _ (proj1 (andb_proj _ _ C))) as [_ S].
+ unfold segmentsAgree in S. pose proof (partition (steps p) w r) as R.
+ destruct (slices _ _ _) as [[[[a b] c] d] rest].
+ repeat match goal with
+ | H:andb _ _=true |- _=>apply andb_proj in H;destruct H end.
+ repeat match goal with
+ | H:tracks _ _=true |- _=>apply tracks_exact in H end.
+ unfold chronology. rewrite <-R. repeat rewrite map_append. congruence.
+Qed.
 Definition selectMonitor abi sites (e:Execution ByteString) p :=
  match pair p abi sites with
  | Some (w,r)=>if partsAgree abi sites e w r p then Some (fields w r) else None
@@ -384,7 +577,7 @@ Proof.
 Qed.
 End Report.
 
-(* Exact binary payload emitted after the GDC1 header and build identity.
+(* Exact binary payload emitted after the GDC8 header and build identity.
    Decode outside the kernel only as a proposal. Import accepts a packet
    after the kernel has reconstructed every byte of the input. *)
 Definition digit (x:Z):=Z.land x (unsigned 255%uint63).
@@ -408,7 +601,33 @@ Definition payloadBytes cap :=
  boolWord (lost cap)++sizeWord (Datatypes.length (calls cap))++flat_map callBytes (calls cap)++
  sizeWord (Datatypes.length (comparisons cap))++
  flat_map (fun pair=>dataBytes (fst pair)++dataBytes (snd pair)) (comparisons cap)++
+ sizeWord (Datatypes.length (snapshots cap))++flat_map dataBytes (snapshots cap)++
  sizeWord (Datatypes.length (steps cap))++flat_map sampleBytes (steps cap).
+
+(* Bind a proposal to its independent original bytes at the same root.
+   The failed transfer is explicitly lost. Keep the original events so
+   the mismatch cannot silently change the chronological evidence. *)
+Record Recording:=recordingOf { originalBytes:ByteString; proposed:Packet }.
+Definition intact r:=same wire_dec (payloadBytes (proposed r)) (originalBytes r).
+Definition received r:=
+ let p:=proposed r in
+ if intact r then p else packet true (calls p) (comparisons p) (snapshots p) (steps p).
+Lemma accepted_wire r:intact r=true->
+ received r=proposed r /\ payloadBytes (received r)=originalBytes r.
+Proof.
+ intro H. unfold received. rewrite H. split;[reflexivity|].
+ exact (same_yes _ _ _ H).
+Qed.
+Lemma rejected_wire r abi config:intact r=false->
+ payloadBytes (proposed r)<>originalBytes r /\ lost (received r)=true /\
+ pair (received r) abi config=None.
+Proof.
+ intro H. split.
+ - unfold intact,same in H. destruct (wire_dec _ _);[discriminate|assumption].
+ - assert (A:lost (received r)=true) by (unfold received;rewrite H;reflexivity).
+   split;[exact A|]. unfold pair,ordered. rewrite A.
+   destruct (uniqueCall (received r) (encodeSite config)), (uniqueCall (received r) (decodeSite config));reflexivity.
+Qed.
 
 (* Convenient bit-exact constants for proof files. The frontend writes
    at most two machine words per byte; no UTF-8 normalization is applied. *)

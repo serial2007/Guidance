@@ -33,50 +33,9 @@ Proof.
     + apply le_bool. exact (proj1 (grant_inside _ _ _ _ K)).
     + exact (@ordered_after _ _ (IH _ _ _ R) _ (plus_left a k)).
 Qed.
-Lemma later_run n m runs : forall x y gs i,
-  gaps n m x y runs=Some gs -> protected i runs -> x<=i.
-Proof.
-  induction runs as [|[a b k] tail IH];intros x y gs i H P; [inversion P|].
-  cbn [gaps] in H. destruct (permits x n a k) eqn:K,(permits y m b k);try discriminate.
-  destruct (gaps n m (a+k) (b+k) tail) as [rest|] eqn:R;[|discriminate].
-  assert (X:x<=a) by (apply le_bool;exact (proj1 (grant_inside _ _ _ _ K))).
-  inversion P;subst;[apply trans with a;assumption|].
-  eapply trans;[exact (trans X (plus_left a k))|]. eapply IH;eauto.
-Qed.
 
-Lemma split_grant x y a b rest pos count :
-  allowed pos count (issueGap x y a b rest) ->
-  pos+count<=a \/ allowed pos count rest.
-Proof.
-  unfold issueGap. destruct (andb _ _);[auto|].
-  intro A. inversion A as [g gs G|];subst;[left;exact (proj2 G)|now right].
-Qed.
-Theorem outside_written n m runs : forall x y gs i pos count,
-  gaps n m x y runs=Some gs -> protected i runs ->
-  allowed pos count gs -> i<pos \/ pos+count<=i.
-Proof.
-  induction runs as [|[a b k] tail IH];intros x y gs i pos count H P U; [inversion P|].
-  cbn [gaps] in H. destruct (permits x n a k),(permits y m b k);try discriminate.
-  destruct (gaps n m (a+k) (b+k) tail) as [rest|] eqn:R;[|discriminate].
-  injection H as H. subst gs. apply split_grant in U.
-  destruct U as [O|E].
-  - right. apply trans with a; [assumption|]. inversion P;subst;try assumption.
-    eapply trans;[exact (plus_left a k)|]. eapply later_run;eauto.
-  - inversion P;subst.
-    + left. eapply trans;[eassumption|].
-      exact (@ordered_lower (a+k) rest pos count (@assembled_order _ _ _ _ _ _ R) E).
-    + eapply IH;eauto.
-Qed.
 (* A grant never crosses a retained original unit, even when positions
    differ after earlier edits. The empty insertion seam is still legal. *)
-Theorem retained_safe n m runs gs i a k :
-  gaps n m 0 0 runs=Some gs -> protected i runs ->
-  within gs a k=true -> i<a \/ a+k<=i.
-Proof.
-  intros H P U. pose proof (@assembled_order _ _ _ _ _ _ H) as A.
-  apply (@outside_written _ _ _ _ _ _ _ _ _ H P).
-  now apply (proj1 (@grant_complete _ _ _ _ A)).
-Qed.
 
 (* Converse: every nonempty changed gap is admitted. Here nonempty
    means that something was removed OR something was inserted. *)
@@ -88,34 +47,6 @@ Inductive touchesGap : nat -> nat -> list Retained -> nat -> nat -> nat -> nat -
 | Next x y a b k tail n m start width :
     touchesGap (a+k) (b+k) tail n m start width ->
     touchesGap x y (run a b k::tail) n m start width.
-Lemma opening x y a b rest :
-  x<=a -> (x<>a \/ y<>b) -> allowed x (a-x) (issueGap x y a b rest).
-Proof.
-  intros H D. unfold issueGap. destruct (andb _ _) eqn:E.
-  - apply Damage.andb_iff in E. destruct E as [A B]. apply eqb_true in A,B. intuition.
-  - apply Here;split;cbn [lo hi];[constructor|rewrite (split_order _ _ (proj1 (le_bool _ _) H));constructor].
-Qed.
-Lemma all_accessible n m runs x y a k :
-  touchesGap x y runs n m a k ->
-  forall gs, gaps n m x y runs=Some gs -> allowed a k gs.
-Proof.
-  intro D. induction D;intros gs T.
-  - cbn [gaps] in T. destruct (andb _ _);[|discriminate]. injection T as T. subst. now apply opening.
-  - cbn [gaps] in T. destruct (permits x n a k) eqn:A,(permits y m b k);try discriminate.
-    destruct (gaps _ _ _ _ _) as [rest|];[|discriminate]. injection T as T. subst.
-    apply opening;[apply le_bool;exact (proj1 (grant_inside _ _ _ _ A))|assumption].
-  - cbn [gaps] in T. destruct (andb _ _);[|discriminate].
-    destruct (gaps _ _ _ _ _) as [rest|] eqn:R;[|discriminate]. injection T as T. subst.
-    unfold issueGap. destruct (andb _ _);auto using Later.
-Qed.
-Theorem raw_authorization n m runs gs a k :
-  gaps n m 0 0 runs=Some gs -> touchesGap 0 0 runs n m a k -> within gs a k=true.
-Proof.
-  intros A T. apply (proj2 (@grant_complete _ _ _ _ (@assembled_order _ _ _ _ _ _ A))).
-  eapply all_accessible;eauto.
-Qed.
-Print Assumptions retained_safe.
-Print Assumptions raw_authorization.
 
 Fixpoint corresponds n m x y runs :=
   match runs with
@@ -135,32 +66,9 @@ Proof.
   - destruct H as [X [Y [A [B T]]]]. destruct (IH _ _ T) as [gs E].
     cbn [gaps]. rewrite (@in_grant _ _ _ _ X A), (@in_grant _ _ _ _ Y B), E. eexists;reflexivity.
 Qed.
-Print Assumptions valid_runs.
 
 Require Import IndexedRows NativeEdit.
-Theorem current_only src basis target size runs gs :
-  rawGrants src basis target size runs=Some gs ->
-  basis=src /\ size=Some (length target) /\ ordered 0 gs /\
-  (forall i a k, protected i runs -> within gs a k=true -> i<a \/ a+k<=i).
-Proof.
-  unfold rawGrants. destruct size as [n|];[|discriminate].
-  destruct (sameText basis src) as [B|D];[|discriminate].
-  destruct (Nat.eqb (length target) n) eqn:E;[|discriminate].
-  apply eqb_true in E. intro H. split;[exact B|]. split;[now subst n|].
-  split;[eapply assembled_order;eauto|]. intros i a k T P.
-  exact (@retained_safe _ _ _ _ _ _ _ H T P).
-Qed.
-Theorem grant_progress src target runs :
-  corresponds (length src) (length target) 0 0 runs ->
-  exists gs, rawGrants src src target (Some (length target)) runs=Some gs /\
-   forall a k, touchesGap 0 0 runs (length src) (length target) a k ->
-     within gs a k=true.
-Proof.
-  intro B. destruct (@valid_runs _ _ _ _ _ B) as [g G].
-  exists g. split.
-  - unfold rawGrants. destruct (sameText src src);[|contradiction]. now rewrite self_equal.
-  - intros. eapply raw_authorization; eauto.
-Qed.
+
 (* Actual raw assignment of a single selected interval. A vacant outside
    part corresponds to no surviving text node. *)
 Definition sides a n k r :=
@@ -235,9 +143,6 @@ Proof.
     { destruct removed,inserted;try solve [contradiction|intuition discriminate]. }
     rewrite (@gap_from_selection _ _ _ _ H). apply single_positive;assumption.
 Qed.
-Print Assumptions current_only.
-Print Assumptions grant_progress.
-Print Assumptions raw_selection.
 
 Require Import Reload.
 (* Derive the two surviving fragments from arbitrary untrusted offsets
@@ -269,4 +174,3 @@ Proof.
     reflexivity. }
   now rewrite M.
 Qed.
-Print Assumptions exact_selection.

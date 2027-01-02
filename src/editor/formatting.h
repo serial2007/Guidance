@@ -6,6 +6,7 @@
 #include "document/markdown.h"
 #include "document/style.h"
 #include "document/logicalselection.h"
+#include <cmath>
 #include <limits>
 #include <optional>
 
@@ -106,7 +107,14 @@ static_assert(ScriptFonts::usesEnglish(true, true) && !ScriptFonts::usesEnglish(
 // Body text and annotations measure the same composite font. Cache the
 // metrics for the duration of a layout pass, never in the authored style.
 struct FontGrid {
-  struct Box { int height = 0, ascent = 0; };
+  struct Box {
+    int height = 0, ascent = 0, descent = 0;
+    qreal minBias = std::numeric_limits<qreal>::max(), maxBias = std::numeric_limits<qreal>::lowest();
+    void observe(qreal lo, qreal hi) {
+      minBias = qMin(minBias, lo);
+      maxBias = qMax(maxBias, hi);
+    }
+  };
   QPaintDevice *device;
   QHash<QFont, Box> cache;
   Box measure(QFont font, const QStringList &families) {
@@ -120,17 +128,24 @@ struct FontGrid {
       if (it == cache.cend()) {
         const QFontMetricsF metrics(font, device);
         const auto height = qMax(metrics.height(), metrics.lineSpacing());
-        if (!MonoMetrics::validMetric(height) || !MonoMetrics::validMetric(metrics.ascent()))
+        if (!MonoMetrics::validMetric(height) || !MonoMetrics::validMetric(metrics.ascent()) ||
+            !std::isfinite(metrics.descent()))
           continue;
-        it = cache.insert(font, {qCeil(height), qCeil(metrics.ascent())});
+        const auto bias = metrics.ascent() - metrics.descent();
+        it = cache.insert(
+            font, {qCeil(height), qCeil(metrics.ascent()), qMax(0, qCeil(metrics.descent())), bias, bias});
       }
       result.height = qMax(result.height, it->height);
       result.ascent = qMax(result.ascent, it->ascent);
+      result.descent = qMax(result.descent, it->descent);
+      result.observe(it->minBias, it->maxBias);
     }
     if (result.height <= 0) {
       const QFontMetricsF fallback(QApplication::font(), device);
       result = {MonoMetrics::validMetric(fallback.height()) ? qCeil(fallback.height()) : 1,
-                MonoMetrics::validMetric(fallback.ascent()) ? qCeil(fallback.ascent()) : 1};
+                MonoMetrics::validMetric(fallback.ascent()) ? qCeil(fallback.ascent()) : 1,
+                MonoMetrics::validMetric(fallback.descent()) ? qCeil(fallback.descent()) : 0};
+      result.observe(result.ascent - result.descent, result.ascent - result.descent);
     }
     Q_ASSERT(result.height > 0 && result.ascent >= 0);
     return result;
@@ -1312,7 +1327,7 @@ public:
       all.prepend(QApplication::font().family());
     auto cursor = page->textCursor();
     const bool selected = !defaultsOnly && cursor.hasSelection();
-    const auto currentFormat = defaultsOnly ? QTextCharFormat{} : cursor.charFormat();
+    const auto currentFormat = selected ? cursor.charFormat() : QTextCharFormat{};
     QStringList queue;
     QString english;
     const bool explicitQueue = FontMeta::hasQueue(currentFormat);
@@ -1341,6 +1356,7 @@ public:
           queue << QApplication::font().family();
       }
     }
+    const auto originalQueue = queue;
     queue.removeIf([&](const QString &s) { return !all.contains(s); });
     if (queue.isEmpty())
       queue << QApplication::font().family();
@@ -1403,24 +1419,28 @@ public:
     fontFieldLayout->addWidget(queueContainer);
     form->addRow("字体", fontField);
 
-    const bool savedQueueMode =
-        preferences().contains("useFontQueue")
-            ? preferences().value("useFontQueue").toBool()
-            : queue.size() > 1;
+    const bool savedQueueMode = explicitQueue || localFamily
+        ? queue.size() > 1 : preferences().value("useFontQueue", queue.size() > 1).toBool();
     useQueue->setChecked(savedQueueMode);
 
+    // Only the effective override participates in layout. Remember the
+    // picker separately so disabling it does not lose the user's choice.
+    auto *englishRow = new QHBoxLayout;
+    auto *useEnglish = new QCheckBox("启用");
+    useEnglish->setObjectName("useEnglishFont");
+    useEnglish->setToolTip("关闭后，英文使用正文的字体或字体队列。");
+    useEnglish->setChecked(!english.isEmpty());
     auto *englishCombo = new ChoiceBox;
-    englishCombo->addItem("<不设置>");
+    englishCombo->setObjectName("englishFontFamily");
     englishCombo->addItems(all);
-    if (!english.isEmpty()) {
-      const int index = englishCombo->findText(english);
-      if (index >= 0)
-        englishCombo->setCurrentIndex(index);
-    }
-    form->addRow("英文字体覆盖", englishCombo);
-    englishCombo->setEnabled(!useDefaultFont->isChecked());
-    QObject::connect(useDefaultFont, &QCheckBox::toggled, &dialog,
-                     [&](bool checked) { englishCombo->setEnabled(!checked); });
+    const auto choice = english.isEmpty()
+        ? preferences().value("lastEnglishFont", "Times New Roman").toString() : english;
+    if (!choice.isEmpty() && !all.contains(choice))
+      englishCombo->addItem(choice);
+    englishCombo->setCurrentText(choice);
+    englishRow->addWidget(useEnglish);
+    englishRow->addWidget(englishCombo, 1);
+    form->addRow("英文字体覆盖", englishRow);
     auto *points = new QDoubleSpinBox;
     points->setRange(5.0, 200.0);
     points->setDecimals(1);
@@ -1498,6 +1518,7 @@ public:
     auto refreshModes = [&] {
       const bool defaultMode = useDefaultFont->isChecked();
       const bool queueMode = useQueue->isChecked() && !defaultMode;
+      englishCombo->setEnabled(useEnglish->isChecked() && !defaultMode);
       useQueue->setEnabled(!defaultMode);
       singleFont->setEnabled(!defaultMode);
       queueContainer->setEnabled(!defaultMode);
@@ -1509,8 +1530,19 @@ public:
           queueList->addItem(name);
       }
     };
-    QObject::connect(useDefaultFont, &QCheckBox::toggled, &dialog,
-                     [&](bool) { refreshModes(); });
+    QObject::connect(useDefaultFont, &QCheckBox::toggled, &dialog, [&](bool checked) {
+      if (checked) {
+        QSignalBlocker reset(useEnglish);
+        const auto inherited = selected ? preferences().value("englishFontOverride").toString() : QString();
+        useEnglish->setChecked(!inherited.isEmpty());
+        if (!inherited.isEmpty()) englishCombo->setCurrentText(inherited);
+      }
+      refreshModes();
+    });
+    QObject::connect(useEnglish, &QCheckBox::toggled, &dialog, [&](bool) {
+      if (useDefaultFont->isChecked()) useDefaultFont->setChecked(false);
+      else refreshModes();
+    });
     QObject::connect(useQueue, &QCheckBox::toggled, &dialog,
                      [&](bool) { refreshModes(); });
     refreshModes();
@@ -1559,16 +1591,20 @@ public:
                      [&] { dialog.done(selected ? 2 : 1); });
     QObject::connect(globalButton, &QPushButton::clicked, &dialog,
                      [&] { dialog.done(1); });
-    const int initialEnglish = englishCombo->currentIndex();
     dialog.adjustSize();
     const int result = dialog.exec();
     if (!result)
       return;
     const bool defaultFontMode = useDefaultFont->isChecked();
+    const bool primaryChanged = useQueue->isChecked() != savedQueueMode ||
+        (useQueue->isChecked() ? currentQueue() != queue : singleFont->currentText() != queue.first());
     QStringList finalQueue;
     QString finalEnglish;
     if (!defaultFontMode) {
-      if (useQueue->isChecked()) {
+      if (!primaryChanged) {
+        // A saved queue can contain aliases absent from this device's picker.
+        finalQueue = originalQueue;
+      } else if (useQueue->isChecked()) {
         finalQueue = currentQueue();
         if (finalQueue.isEmpty()) {
           QMessageBox::warning(page, "字体", "请至少保留一个字体。");
@@ -1582,9 +1618,9 @@ public:
         }
         finalQueue << name;
       }
-      finalEnglish = englishCombo->currentIndex() <= 0
-                         ? QString()
-                         : englishCombo->currentText();
+      if (useEnglish->isChecked())
+        finalEnglish = englishCombo->currentText();
+      preferences().setValue("lastEnglishFont", englishCombo->currentText());
     }
     const double finalSize = points->value();
     const QString finalCodeFont = selectedCodeFont.trimmed();
@@ -1613,13 +1649,18 @@ public:
     } else {
       // Saving a family change must not freeze every heading at the
       // displayed size of the selection's active end (or vice versa).
-      const bool familyChanged = defaultFontMode != usingDefault ||
-          useQueue->isChecked() != savedQueueMode || englishCombo->currentIndex() != initialEnglish ||
-          (useQueue->isChecked() ? currentQueue() != queue : singleFont->currentText() != queue.first());
       cursor.beginEditBlock();
-      if (familyChanged && defaultFontMode)
-        applyDefaultFont();
-      else if (familyChanged)
+      if (defaultFontMode) {
+        if (!usingDefault) applyDefaultFont();
+      } else if (!primaryChanged && english != finalEnglish) {
+        // Changing only the override must preserve each run's own primary
+        // queue, including inheritance from the document's current default.
+        changeSelection([&](QTextCharFormat &f) {
+          if (!FontMeta::hasQueue(f) && !FontMeta::usesFallback(f))
+            f.setProperty(FontMeta::Queue, f.fontFamilies().toStringList());
+          f.setProperty(FontMeta::English, finalEnglish);
+        });
+      } else if (primaryChanged || usingDefault)
         applyFontConfig(finalQueue, finalEnglish);
       if (resetSize && resetSize->isChecked())
         applyTextSize(0);

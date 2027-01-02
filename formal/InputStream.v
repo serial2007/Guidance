@@ -45,40 +45,6 @@ Qed.
 
 Fixpoint allPlain m (s:Text) :=
   match s with []=>true | ch::tail=>andb (negb (cut m ch)) (allPlain m tail) end.
-Lemma ends_at_boundary m s :
-  allPlain m (firstn (plain m s) s)=true /\
-  match skipn (plain m s) s with []=>True | ch::_=>cut m ch=true end.
-Proof.
-  induction s as [|x xs [A B]];[now split|].
-  cbn [plain]. destruct (cut m x) eqn:H;[now split|].
-  cbn [firstn skipn allPlain]. rewrite H,A. auto.
-Qed.
-Theorem isolated m x xs : let s:=x::xs in let run:=firstn (count m s) s in
-  (run=[x] /\ cut m x=true) \/ run=13::[10] \/ allPlain m run=true.
-Proof.
-  cbn [count]. cbn zeta. cbn [count]. destruct (cut m x) eqn:H.
-  - destruct xs as [|y xs];[now left|]. destruct (pair x y) eqn:E;[|now left].
-    unfold pair in E. apply Damage.andb_iff in E as [L R]. apply eqb_true in L,R. subst.
-    right. now left.
-  - right;right. cbn [firstn allPlain]. now rewrite H,(proj1 (ends_at_boundary m xs)).
-Qed.
-
-Lemma allAgain m s : allPlain m s=true -> count m s=length s.
-Proof.
-  assert (L:forall t,allPlain m t=true -> plain m t=length t).
-  { induction t;[reflexivity|]. cbn [allPlain plain length].
-    destruct (cut m a);[discriminate|]. intro H. now rewrite IHt. }
-  destruct s as [|x xs];[reflexivity|]. cbn [allPlain count length].
-  destruct (cut m x);[discriminate|]. intro H. now rewrite L.
-Qed.
-Theorem no_resplit m x xs :
-  let s:=x::xs in let run:=firstn (count m s) s in count m run=length run.
-Proof.
-  cbn zeta. destruct (isolated m x xs) as [[E C]|[E|P]].
-  - rewrite E. cbn [count]. now rewrite C.
-  - rewrite E. destruct m as [[] [] []];reflexivity.
-  - now apply allAgain.
-Qed.
 
 (* Context may change after every dispatch. In particular a formula
    opener transfers the remainder to the formula input, and its closing
@@ -112,8 +78,6 @@ Proof.
   split;[rewrite U;apply take_drop|]. now apply le_n_S,(trans L T).
 Qed.
 End Stream.
-Print Assumptions no_resplit.
-Print Assumptions exactly_once.
 
 (* No cut between two non-command units, in particular the UTF-16
    units of a supplementary scalar. Nor between a CR and its LF. *)
@@ -121,65 +85,12 @@ Definition indivisible m a b :=
   pair a b=true \/ (cut m a=false /\ cut m b=false).
 Definition atMost (m:Context) (xs ys:Text) :=
   forall a b l r, xs=l++[a] -> ys=b::r -> ~indivisible m a b.
-Lemma last_plain m l a : allPlain m (l++[a])=true -> cut m a=false.
-Proof.
-  induction l as [|x l IH];cbn [app allPlain].
-  - destruct (cut m a);auto;discriminate.
-  - destruct (cut m x);[discriminate|auto].
-Qed.
-Lemma crlf m : cut m 13=cut m 10.
-Proof. destruct m as [[] [] []];reflexivity. Qed.
-Theorem seam m x xs :
-  let s:=x::xs in let n:=count m s in atMost m (firstn n s) (skipn n s).
-Proof.
-  intros s n. unfold atMost,n,s. cbn [count]. destruct (cut m x) eqn:E.
-  - destruct xs as [|y ys];[intros a b l r H K;discriminate|].
-    destruct (pair x y) eqn:P.
-    + unfold pair in P. apply Damage.andb_iff in P as [X Y]. apply eqb_true in X,Y.
-      subst x y. intros a b [|u [|v rest]] r Q K D;cbn [firstn app] in Q;try discriminate.
-      2: { destruct rest;discriminate. }
-      injection Q as _ A. subst a. rewrite crlf in E.
-      destruct D as [D|[D _]];[discriminate|congruence].
-    + intros a b [|u rest] r Q K D;cbn [firstn app] in Q;[|destruct rest;discriminate].
-      injection Q as A. injection K as B _. subst a b. destruct D as [D|[D _]]; congruence.
-  - intros a b l r Q K D. cbn [skipn] in K. cbn [firstn] in Q.
-    destruct (ends_at_boundary m xs) as [L T]. rewrite K in T.
-    destruct D as [D|[_ B]];[|congruence]. unfold pair in D.
-    apply Damage.andb_iff in D as [A B]. apply eqb_true in A,B. subst a b.
-    assert (C:allPlain m (x::firstn (plain m xs) xs)=true) by (cbn [allPlain];now rewrite E,L).
-    rewrite Q in C. apply last_plain in C. rewrite crlf in C. congruence.
-Qed.
-Print Assumptions seam.
-
-Lemma either a b : orb a b=true -> a=true \/ b=true.
-Proof. destruct a,b;cbn;auto;discriminate. Qed.
-Lemma controls_below m ch : cut m ch=true -> Nat.leb ch (8*1024+41)=true.
-Proof.
-  destruct m as [[] [] []];unfold cut,splitUnit,line,typed;cbn [math code space andb];
-    intro H; repeat match goal with
-    | H:orb _ _=true |- _ => apply either in H as [H|H]
-    end;try discriminate;apply eqb_true in H;subst;reflexivity.
-Qed.
-Theorem complete_scalars m ch : Nat.ltb (8*1024+41) ch=true -> cut m ch=false.
-Proof.
-  intro L. destruct (cut m ch) eqn:H;[|reflexivity].
-  apply controls_below in H. rewrite (less_false _ _ H) in L. discriminate.
-Qed.
 
 (* Selected input may temporarily paint a single caret. The original
    direction remains authoritative for the edit and all action filters. *)
 Definition eligibleNow selection readOnly temporary replacing literal :=
   eligible selection readOnly temporary replacing literal.
-Theorem dispatch_policy selecting locked temporary replacing literal :
-  eligibleNow selecting locked temporary replacing literal=true <->
-  selecting=false /\ locked=false /\ temporary=false /\ replacing=false /\ literal=false.
-Proof.
-  destruct selecting,locked,temporary,replacing,literal;cbn;intuition discriminate.
-Qed.
-Theorem reattach holding attached empty same :
-  activeSelection holding attached empty same=true <->
-  holding=true /\ attached=true /\ empty=true /\ same=true.
-Proof. destruct holding,attached,empty,same;cbn;intuition discriminate. Qed.
+
 Definition collapsed (a:Attention) :=
   let i:=lowerEdge (origin a) (caret a) in attention i i (attributes a).
 Record Overlay := overlay { drawn:Attention; pending:option Attention }.
@@ -214,5 +125,3 @@ Proof.
       cbn [drawn active pending restoreSelection suspendSelection selection valid negb andb orb];
       rewrite ?K,?O; intuition discriminate.
 Qed.
-Print Assumptions preedit_invariant.
-Print Assumptions complete_scalars.

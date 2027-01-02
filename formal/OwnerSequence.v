@@ -251,10 +251,3 @@ Proof.
         (physical (encode (k::t))))))=Done (map logical (k::t))).
    unfold reduce. cbn [role original]. now rewrite IH.
 Qed.
-Theorem unique (refs:SourceMarkup.Attributes) x y:supported x->supported y->encode x=encode y ->
- map logical x=map logical y.
-Proof.
- intros X Y E. pose proof (round_trip refs _ X) as R. rewrite E,(round_trip refs _ Y) in R.
- now injection R.
-Qed.
-Print Assumptions round_trip.

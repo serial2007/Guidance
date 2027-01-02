@@ -34,28 +34,8 @@ Definition scaledFormat f paragraph inherited factor :=
 Definition scaleFormats runs inherited factor :=
  map (fun r=>scaledFormat (fst r) (snd r) inherited factor) runs.
 Definition zoom p paragraph inherited factor := scaledFormat (owner p) paragraph inherited factor.
-Theorem scale_without_drift f marker base first last :
- zoom (scaledFormat f marker base first) marker base last=scaledFormat f marker base last.
-Proof. reflexivity. Qed.
-Theorem source_survives runs inherited factor :
- map owner (scaleFormats runs inherited factor)=map (@fst Face bool) runs.
-Proof. induction runs;[reflexivity|]. unfold scaleFormats in *;cbn [map]. f_equal;assumption. Qed.
-Theorem paragraph_has_no_object f base factor :
- dimensions_ (scaledFormat f true base factor)=None.
-Proof. destruct f as [obj];destruct obj;reflexivity. Qed.
-Theorem aligned j l old :
- alignment j l old=if j then Justify else if l then if old then Keep else Left else Keep.
-Proof. destruct j,l,old;reflexivity. Qed.
+
 Definition lineGrid positive valid old fixed := if Kernel.grid positive valid then fixed else old : nat.
-Theorem line_grid positive valid old fixed :
- lineGrid positive valid old fixed=if positive then if valid then fixed else old else old.
-Proof. destruct positive,valid;reflexivity. Qed.
-Theorem sample w h x y :
- canReduce w h x y=true <-> w=true /\ h=true /\ x=true /\ y=true.
-Proof. destruct w,h,x,y;cbn;intuition discriminate. Qed.
-Theorem ready w h x y :
- dimensions w h x y=true <-> w=true /\ h=true /\ x=true /\ y=true.
-Proof. destruct w,h,x,y;cbn;intuition discriminate. Qed.
 
 Record Render := view { parameters:Config; cache:Scans; shown:Frame }.
 Definition direct c rows oldCache previous tiles :=
@@ -104,5 +84,3 @@ Proof.
  rewrite raw_roles. cbn [structural sections decisions finish fragments votes].
  rewrite <-joined_damage. repeat split.
 Qed.
-Print Assumptions grammar_frame.
-Print Assumptions refresh_exact.

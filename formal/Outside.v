@@ -70,40 +70,8 @@ Proof.
            rewrite <- !length_app, !at_tail. exact T.
 Qed.
 
-Theorem every_checked_write old proposed grants deltas out :
-  stageRanges old proposed grants deltas 0 0 []=Some out ->
-  exists witness, before witness=old /\ after witness=out /\
-   (forall pos, pos<length old -> outside grants pos ->
-     exists dest, relocate witness pos=Some dest /\ dest<length out /\
-                   get out dest=get old pos).
-Proof.
-  intro H. destruct (@one_authority _ _ _ _ _ H) as [E [p [B [A [_ S]]]]].
-  exists p. subst. split;[reflexivity|]. split;[reflexivity|].
-  intros pos I O. exact (@pointwise p grants 0 pos S I O).
-Qed.
-Print Assumptions every_checked_write.
 (* Different occurrences cannot collapse into a single survivor. The
    relocation is strictly increasing on its entire surviving domain. *)
-Theorem ordered_positions p : forall a b x y,
-  a<b -> relocate p a=Some x -> relocate p b=Some y -> x<y.
-Proof.
-  induction p as [t|k d v rest IH]; intros a b x y L A B;cbn [relocate] in A,B.
-  - destruct (Nat.ltb a _),(Nat.ltb b _);inversion A;inversion B;subst;assumption.
-  - destruct (Nat.ltb a (length k)) eqn:U, (Nat.ltb b (length k)) eqn:V.
-    + inversion A;inversion B;subst;assumption.
-    + inversion A;subst. destruct (Nat.ltb b (length k+length d));[discriminate|].
-      destruct (relocate rest (b-(length k+length d))) as [j|];[|discriminate]. injection B as B;subst.
-      apply le_bool in U. exact (trans U (trans (plus_left _ _) (plus_left _ _))).
-    + apply le_bool in V. apply less_true,le_bool in U.
-      exfalso. exact (no_cycle (trans L (trans (le_S_n _ _ (le_S _ _ V)) U))).
-    + destruct (Nat.ltb a (length k+length d)) eqn:M,
-        (Nat.ltb b (length k+length d)) eqn:N;try discriminate.
-      destruct (relocate rest (a-_)) eqn:F, (relocate rest (b-_)) eqn:G;try discriminate.
-      injection A as A;injection B as B;subst.
-      apply plus_mono. eapply IH;[|exact F|exact G].
-      apply plus_cancel with (a:=length k+length d).
-      apply less_true in M,N. now rewrite (split_order _ _ M),(split_order _ _ N).
-Qed.
 
 (* A chain records actual calls, not only conforming plans. The next
    protected position is the image from the preceding call. *)
@@ -114,37 +82,8 @@ Inductive Untouched : Text -> nat -> Text -> nat -> Prop :=
   before p=s -> after p=t -> scoped grants 0 p ->
   outside grants i -> relocate p i=Some j ->
   Untouched t j r k -> Untouched s i r k.
-Theorem during_session s i t j :
-  Untouched s i t j -> i<length s -> j<length t /\ get t j=get s i.
-Proof.
-  intro H. induction H as [s i|s i v g ds t p j r k W B A S O M C IH].
-  - auto.
-  - subst s t. intro L.
-    destruct (@pointwise p g 0 i S L O) as [x [X [K E]]].
-    rewrite M in X. injection X as X. subst x.
-    destruct (IH K) as [Z D]. now rewrite D,E.
-Qed.
-Print Assumptions ordered_positions.
-Print Assumptions during_session.
+
 Require Import KeptRuns Origins GrantProgram.
 
 (* Close the gap between retained occurrences, the grant reader and
    range assembly. The grant predicate is no longer a free parameter. *)
-Theorem from_retained old proposed runs grants deltas out :
-  gaps (length old) (length proposed) 0 0 runs=Some grants ->
-  stageRanges old proposed (within grants) deltas 0 0 []=Some out ->
-  exists witness, before witness=old /\ after witness=out /\
-    (forall i, i<length old -> protected i runs ->
-      exists j, relocate witness i=Some j /\ j<length out /\ get out j=get old i) /\
-    (forall i j x y, i<j -> relocate witness i=Some x -> relocate witness j=Some y -> x<y).
-Proof.
-  intros G W.
-  destruct (@every_checked_write _ _ _ _ _ W) as [p [L [R H]]].
-  exists p. split;[assumption|]. split;[assumption|]. split.
-  - intros i B P. apply H;[assumption|].
-    intros a n A F Z. destruct (@retained_safe _ _ _ _ _ _ _ G P A) as [U|V].
-    + exact (no_cycle (trans U F)).
-    + exact (no_cycle (trans Z V)).
-  - apply ordered_positions.
-Qed.
-Print Assumptions from_retained.

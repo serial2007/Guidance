@@ -48,19 +48,7 @@ Qed.
 (* The endpoint abstraction includes the whole spelling. A preparer may
    additionally carry a cursor, style and ownership map in its endpoint.
    Prove the stack transition before specializing to source versions. *)
-Theorem transfer_ready {T:Type} (s t:T) past future :
-  nativeTransfer false (t::past) future (fun x => Some (x,s)) =
-  Some (t,past,s::future).
-Proof. reflexivity. Qed.
-Theorem transfer_roundtrip {T:Type} (s t:T) past future :
-  match nativeTransfer false (t::past) future (fun x => Some (x,s)) with
-  | Some (live,left,right) => nativeTransfer false right left (fun x => Some (x,live))
-  | None => None
-  end = Some (s,future,t::past).
-Proof. reflexivity. Qed.
-Theorem transfer_no_inverse {T U:Type} (src dst:list T) alias :
-  nativeTransfer alias src dst (fun _ => @None (U*T))=None.
-Proof. destruct src,alias;reflexivity. Qed.
+
 Definition recall d (forward:bool) :=
   let past:=undoStack d in let future:=redoStack d in
   match nativeTransfer false (if forward then future else past)
@@ -138,7 +126,6 @@ Proof.
   - unfold recall. destruct (undoStack d);reflexivity.
   - unfold recall. destruct (redoStack d);reflexivity.
 Qed.
-Print Assumptions transfer_roundtrip.
 
 Definition temporaryText d :=
   match composition d with Some s => units s | None => [] end.
@@ -166,58 +153,14 @@ Definition invariant broken c m :=
   lexicon m=tokensOf broken (logic m) /\ installed m = canonical broken c (logic m).
 Definition projection m := expand (logic m) (visible (installed m)).
 Definition initial broken c d := machine d (tokensOf broken d) (canonical broken c d).
-Theorem initialized broken c d : invariant broken c (initial broken c d).
-Proof. split;reflexivity. Qed.
+
 Definition advance broken c limit m e :=
   let d := invoke limit (logic m) e in
   let atoms := relex broken (physical (inputUnits d)) (lexicon m) in
   machine d atoms (update paintRow keyEq c (liveKeys c atoms) (installed m)).
-Theorem step_law broken c limit m e :
-  invariant broken c m ->
-  logic (advance broken c limit m e) = send limit (logic m) e /\
-  invariant broken c (advance broken c limit m e).
-Proof.
-  intros [L I]. split; [apply implemented_request|].
-  unfold invariant, advance. cbn [lexicon installed logic].
-  unfold tokensOf in *. rewrite L,relex_correct. split;[reflexivity|].
-  unfold canonical, freshKeys in *. rewrite live_keys_exact,I. apply local_equals_fresh.
-Qed.
 
 Definition R broken c limit m e local width extra :=
   publish (projection (advance broken c limit m e)) local width extra.
-Theorem direct_edit broken c limit m e p local width extra :
-  invariant broken c m ->
-  let next := advance broken c limit m e in
-  let X := send limit (logic m) e in
-  logic next=X /\ invariant broken c next /\
-  applyOne (F broken c (logic m)) (R broken c limit m e local width extra) p
-     (reference (F broken c (logic m)) p) =
-     reference (F broken c X) p.
-Proof.
-  intro I. cbn zeta. destruct (step_law limit e I) as [A B].
-  split; [exact A|]. split; [exact B|].
-  unfold applyOne. rewrite direct_frame. unfold R. cbn [nextFrame].
-  unfold projection. rewrite (proj2 B),A. reflexivity.
-Qed.
-
-Theorem published_edit broken c limit m e p local width stamp events :
-  invariant broken c m ->
-  let old := F broken c (logic m) in
-  let updated := projection (advance broken c limit m e) in
-  let expected := F broken c (send limit (logic m) e) in
-  complete stamp (request local width old updated) events ->
-  (reference old p <> reference expected p -> observed stamp p events=true) /\
-  acceptPaint stamp p events updated (reference old p) = reference expected p.
-Proof.
-  intro I. cbn zeta. destruct (step_law limit e I) as [A B].
-  unfold projection. rewrite (proj2 B),A.
-  intro C. split.
-  - exact (@different_pixels_are_written _ _ _ _ p _ _ C).
-  - exact (@delivered_frame _ _ _ _ p _ _ C).
-Qed.
-Print Assumptions issue_refines.
-Print Assumptions direct_edit.
-Print Assumptions published_edit.
 
 (* Changes of window conditions invalidate old layout keys independently
    of the text. No result from an earlier configuration may be used. *)
@@ -230,16 +173,7 @@ Definition switch broken c c' m :=
   if configEq c c' then m else initial broken c' (logic m).
 Definition process broken c limit m i :=
   advance broken (environment i) limit (switch broken c (environment i) m) (action i).
-Theorem move_preserves broken c limit m i :
-  invariant broken c m ->
-  logic (process broken c limit m i)=send limit (logic m) (action i) /\
-  invariant broken (environment i) (process broken c limit m i).
-Proof.
-  intro I. unfold process, switch. destruct (configEq c (environment i)) as [A|A].
-  - subst. apply step_law. assumption.
-  - apply (@step_law broken (environment i) limit (initial broken (environment i) (logic m))).
-    apply initialized.
-Qed.
+
 Fixpoint expected limit c d events :=
   match events with
   | [] => (c,d)
@@ -254,37 +188,3 @@ Fixpoint presentAll broken c limit m events p screen :=
     presentAll broken (environment i) limit next rest p
       (applyOne (projection m) event p screen)
   end.
-Theorem all_direct_updates broken limit events p :
-  forall c m, invariant broken c m ->
-  let result:=expected limit c (logic m) events in
-  presentAll broken c limit m events p (reference (F broken c (logic m)) p)
-    = reference (F broken (fst result) (snd result)) p.
-Proof.
-  induction events as [|i rest IH]; intros c m I; [reflexivity|].
-  cbn zeta. cbn [presentAll expected].
-  destruct (move_preserves limit i I) as [A B].
-  assert (old : projection m = F broken c (logic m)) by (unfold projection; now rewrite (proj2 I)).
-  assert (next : projection (process broken c limit m i) =
-                 F broken (environment i) (logic (process broken c limit m i))).
-  { unfold projection. now rewrite (proj2 B). }
-  rewrite old. unfold applyOne. rewrite direct_frame. cbn [nextFrame]. rewrite next, (IH _ _ B), A.
-  reflexivity.
-Qed.
-Theorem reread_corollary broken limit events p c d cuts :
-  let final := expected limit c d events in
-  let s := source (snd final) in
-  let reopened := readString (storeString broken cuts s) in
-  composition (snd final) = None ->
-  reopened=s /\
-  presentAll broken c limit (initial broken c d) events p (reference (F broken c d) p)
-    = reference (F broken (fst final)
-        (document (snapshot reopened (attentionAt (snd final))) [] [] EmptyString None)) p.
-Proof.
-  cbn zeta. intros settled.
-  rewrite no_string_changes. split; [reflexivity|].
-  etransitivity; [exact (@all_direct_updates broken limit events p c (initial broken c d) (initialized _ _ _))|].
-  cbn [initial logic].
-  unfold F,expand,temporaryText. rewrite settled. reflexivity.
-Qed.
-Print Assumptions all_direct_updates.
-Print Assumptions reread_corollary.

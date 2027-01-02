@@ -7,9 +7,6 @@ Require Import EditRender Operations Rendering Kernel Native NativeEdit
  PlanProgram DeliveryProgram Notice QtCollateral QtNotification.
 Set Implicit Arguments.
 
-Lemma strip_equal a b c : a+b=a+c -> b=c.
-Proof. intro E. now rewrite <-(sub_plus a b),E,sub_plus. Qed.
-
 Lemma terminal_count available reported :
  noticeFits available reported=true ->
  let take:=noticeUnits available reported in
@@ -114,8 +111,6 @@ Proof.
  { generalize (Eq n T). generalize (n-d). intros q E. now rewrite E,<-assoc,!sub_plus. }
  rewrite Cut. split;apply Eq;assumption.
 Qed.
-Print Assumptions shape.
-Print Assumptions restrict_shape.
 
 Require Import SourceCall IndexedRows.
 
@@ -191,5 +186,3 @@ Proof.
  split;[exact A|]. split;[exact X|]. split;[exact Y|]. split;[|exact E].
  apply any_envelope;now rewrite <-X,<-Y.
 Qed.
-Print Assumptions real_wings.
-Print Assumptions actual_envelope.

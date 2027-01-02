@@ -95,10 +95,15 @@ def driver(build,tools,folder):
     names=subprocess.check_output([tools/"llvm-nm","--defined-only","--format=posix",folder/"entry.bc"],
                                   text=True).splitlines()
     root,=[s.split()[0] for s in names if "codecRoundTrip" in s]
-    subprocess.run([tools/"llvm-extract","--func="+root,folder/"entry.bc",
+    adapters=[s.split()[0] for s in names if "codecPublish" in s or "codecDisplay" in s]
+    if len(adapters)!=2:
+        raise RuntimeError("Ambiguous verifier adapter definitions")
+    wire=[s.split()[0] for s in names if s.split()[0].startswith("_ZN19GuidanceObservation4Wire")]
+    kept=[root,*adapters,*wire]
+    subprocess.run([tools/"llvm-extract",*["--func="+k for k in kept],folder/"entry.bc",
                     "-o",folder/"root.bc"],cwd=build,check=True)
     selected=subprocess.check_output([tools/"llvm-nm","--defined-only","--format=posix",
                                       folder/"root.bc"],text=True).splitlines()
-    if [s.split()[0] for s in selected]!=[root]:
+    if sorted(s.split()[0] for s in selected)!=sorted(kept):
         raise RuntimeError(f"Unexpected definition imported from driver: {selected[:4]}")
     return root

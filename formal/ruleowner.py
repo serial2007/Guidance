@@ -31,7 +31,7 @@ def binding(m):
     returned(done,("enough","count"))
     expect(m["bind"][14],("this.rulers.clear",))
     expect(init(m["bind"][15],"literal"),("if",("blocks.any",("|","Fence","Ruler")),"doc","nullptr"))
-    silent=m["bindLines"][6]["inner"][-1]["inner"][9]
+    silent=m["bindLines"][6]["inner"][-1]["inner"][10]
     expect(silent["inner"][0],("&&",("&&",("!","delimiter"),("!","display")),"silent"))
     guard,record=silent["inner"][1]["inner"][0]["inner"]
     expect(guard,("&&","document",("||",("candidate","line"),("candidate",("tablePayload","line")))))

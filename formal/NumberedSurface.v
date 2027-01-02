@@ -10,8 +10,6 @@ Require ListRead OwnerSequence RawSource RetainedRows DecimalWrite SemanticProgr
 Definition ordinary text :=
  ListRead.plainStart text /\ RetainedRows.plain text=true /\
  forall col, child (pos text col 0)=None /\ token (pos text col 0)=None.
-Lemma empty :ordinary [].
-Proof. repeat split. Qed.
 
 Lemma prose_tail fuel s col :
  (forall k,child (pos s k 0)=None /\ token (pos s k 0)=None) ->
@@ -80,7 +78,6 @@ Proof.
    now rewrite R.
  - intros p mode t. rewrite PasteIntent.material_roles. reflexivity.
 Qed.
-Print Assumptions written_role.
 
 (* A numbered operation places the marker on the actual header. This
    conclusion is about the very tape used by the next version. *)
@@ -117,4 +114,3 @@ Proof.
  intros N refs text T. destruct (written_role refs n text N T) as [mark_ [wire [A [_ [W [Q _]]]]]].
  rewrite M in A. injection A as <-. now rewrite <-W.
 Qed.
-Print Assumptions at_position.

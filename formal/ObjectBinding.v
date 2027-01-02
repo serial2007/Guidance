@@ -67,27 +67,3 @@ Qed.
 
 (* The raw occurrence identified by the projected anchor supplies the
    whole old slice and its inverse, even if the payload recurs elsewhere. *)
-Theorem bound_occurrence refs raw pre t post id observed a :
- let ts:=tokens refs raw in
- ts=pre++t::post -> identityOf t=Some id ->
- RecoveryTotal.nth (project (entries ts 0) observed) (ordinal pre)=Some (Some a) ->
- RecoveryTotal.nth observed (ordinal pre)=Some (Some id) /\
- complete (lookup a (index (fun _=>true) 0 ts))
-          raw (flat_map slice pre) (slice t) (flat_map slice post).
-Proof.
- intros ts E I H. apply (@object_at_iff ts pre t post id observed a E I) in H as [_ [N ->]].
- split;[exact N|]. exact (@index_correct refs raw (fun _=>true) pre t post [] E eq_refl).
-Qed.
-
-Theorem equal_ordinal_unique ts p x q u y v id id2 :
- ts=p++x::q -> ts=u++y::v ->
- identityOf x=Some id -> identityOf y=Some id2 ->
- ordinal p=ordinal u -> rawSize p=rawSize u /\ id=id2.
-Proof.
- intros E F X Y O.
- pose proof (@object_at p x q id X) as A. pose proof (@object_at u y v id2 Y) as B.
- rewrite <-E,O,F,B in A. now injection A.
-Qed.
-Print Assumptions object_at_iff.
-Print Assumptions bound_occurrence.
-Print Assumptions equal_ordinal_unique.

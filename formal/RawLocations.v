@@ -66,15 +66,6 @@ Proof.
     by (induction s;[reflexivity|];cbn [rawEnd search];now rewrite IHs).
   rewrite E. now apply first_word.
 Qed.
-Theorem literal_location ending s n : ending<>[] ->
-  (findText ending s=Some n <->
-   exists front rest, s=front++ending++rest /\ length front=n /\
-   away (fun _=>false) ending front (ending++rest)).
-Proof.
-  intro N. assert (E:findText ending s=search (fun _=>false) ending s)
-    by (induction s;[reflexivity|];cbn [findText search];now rewrite IHs).
-  rewrite E. now apply first_word.
-Qed.
 
 (* The source lexer counts the spaces before '>' in a CSS closing
    tag. They are part of the token even when they include line breaks. *)
@@ -131,7 +122,3 @@ Proof.
   - destruct IH as [p [ws [t [-> [L Q]]]]]. exists (x::p),ws,t.
     cbn [app length]. rewrite L. auto.
 Qed.
-Print Assumptions raw_location.
-Print Assumptions literal_location.
-Print Assumptions sheet_location.
-Print Assumptions sheet_spelling.

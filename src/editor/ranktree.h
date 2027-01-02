@@ -9,7 +9,7 @@
 
 namespace Logical {
 // AVL tree ordered by implicit paragraph rank. Split and concatenate
-// do not renumber surviving rows. formal/Rank.v bounds a lookup by height.
+// do not renumber surviving rows.
 struct NoMemo {
   template<class V> static bool equivalent(const V &, const V &) { return true; }
   template<class N> void rebuild(const N &) {}
@@ -116,7 +116,7 @@ private:
 protected:
   // Recover old ranges before changing their rank. Only the outline
   // consumes the adjoining summaries. Do not query a suffix for other
-  // clients. See formal/RankSplice.v for order and work bounds.
+  // clients.
   struct Neighbours { Value prefix, suffix, firstAfter; };
   bool acceptsRanks(int at, int removed, std::int64_t inserted) const {
     return EditKernel::spliceable(count(tree),at,removed,inserted,(std::numeric_limits<int>::max)());
@@ -157,7 +157,7 @@ protected:
 private:
   // The return bit describes the dependency of the subtree memo only.
   // Always install the new value and refresh aggregate counts. Topology
-  // changes never use this shortcut (formal/PrefixPath.v, point_ok).
+  // changes never use this shortcut.
   static bool replaceAt(Tree &t, int index, const Value &value, Value *previous) {
     bool changed;
     const int middle = count(t->left);
@@ -179,7 +179,6 @@ protected:
   }
   // possible(total) must be exactly the disjunction of the individual
   // hits. Only the lower boundary and the first hit can cut a subtree.
-  // formal/FenceLookup.v counts failed descents as well as successes.
   template<class Possible>
   static int firstMatching(const Tree &t, int start, int from, const Possible &possible) {
     if (!t || start+count(t)<=from || !possible(t->total)) return -1;

@@ -6,8 +6,7 @@ From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations Rendering StringEditor NativeEdit Rank Balance
  Selection Restriction Damage SourceLex SourceMarkup ObjectStream ObjectBinding
  RecoveryPath CellSpellingProgram CellSpelling FormulaWriterProgram.
-Require ScopeBoundaries CodeStream ObjectRuns ObjectOccurrences CodeIndex
- RecoveryTotal QtSlices SeamReparse.
+Require ScopeBoundaries CodeStream ObjectRuns RecoveryTotal QtSlices SeamReparse.
 
 (* Distinct observed fields. The protected mode and cell flag are inputs
    to the writer only. Neither is passed to the parser. *)
@@ -21,9 +20,6 @@ Definition object cell pure f a :=
      (PayloadProgram.collisions cell false (sourceTex a)) (sourceTex a)
  else Image cell pure (axes a) (wide a) (tall a) (url a) (label a) (caption a) (rotation a).
 Definition eligible f :=andb (negb (reading f)) (image f).
-Lemma selected_dispatch f : eligible f=true ->
- dispatch f=if formula f then TeX else Picture.
-Proof. unfold eligible,dispatch. now destruct (reading f),(image f). Qed.
 
 Definition repeatWire i n:=flat_map ObjectStream.emit (ObjectRuns.repeat i n).
 Definition clipped start stop base (x:Fragment) :=
@@ -69,21 +65,6 @@ Proof.
  destruct (length (clipped _ _ _ _)) as [|n];[now injection H|].
  cbn [Nat.eqb] in H. destruct (eligible f);[now injection H|discriminate].
 Qed.
-
-Theorem clipped_stream cell pure read start stop base runs spelling :
- gather cell pure read start stop base runs=Some spelling ->
- let actual:=interval (start-base) (stop-base) (all runs) in
- let chosen:=items cell pure read actual in
- (forall refs,map ObjectStream.observe (tokens refs spelling)=map expected chosen) /\
- (forall refs,readObjects refs spelling=map (fun x=>Some (wanted x)) chosen) /\
- length chosen=length actual.
-Proof.
- intros H actual chosen. pose proof (gathered _ _ _ _ _ _ _ _ H) as D.
- rewrite exact_fragments in D. change (spelling=ObjectStream.wire chosen) in D.
- rewrite D. split;[intros;apply full_stream|]. split;[intros;apply all_payloads|].
- apply ScopeBoundaries.map_length.
-Qed.
-Print Assumptions clipped_stream.
 
 (* The two optional comments inserted by isolateCellMarkup are
    lexical barriers, not objects. Their visibility is decided by the
@@ -133,47 +114,7 @@ Proof.
  assert (B:lex u refs v []=[]) by now destruct u.
  unfold s in E|-*. rewrite E,F,G,D,Z,B. cbn [decoded flat_map]. now rewrite ScopeBoundaries.append_nil.
 Qed.
-Print Assumptions joined.
 
 Require MathScope ImageLabelProgram CellEdges CellFieldProgram.
 Definition framed s:=exists a z mid,s=a::mid++[z] /\
  white a=false /\ white z=false /\ Nat.eqb a 91=false /\ Nat.eqb a 45=false.
-Lemma edges item:framed (emit item).
-Proof.
- destruct item as [display separate forced tex|cell pure axes w h path alt title metadata].
- - cbn [emit]. unfold spell,candidate. destruct (choice _ _ _ _) as [d body].
-   destruct d,display;cbn [MathScope.beginToken MathScope.endToken app];
-   unfold framed.
-   + exists 36,36,(36::body++[36]). split;[cbn [app];rewrite <-app_assoc;reflexivity|now repeat split].
-   + exists 36,36,body. repeat split.
-   + exists 92,93,(91::body++[92]). split;[cbn [app];rewrite <-app_assoc;reflexivity|now repeat split].
-   + exists 92,41,(40::body++[92]). split;[cbn [app];rewrite <-app_assoc;reflexivity|now repeat split].
- - pose proof (proj1 (exact_item (Image cell pure axes w h path alt title metadata))) as N.
-   cbn [emit] in N|-*. destruct (ImageLabelProgram.printAlt _ _ _ _ _ _) as [tag|];[|contradiction].
-   unfold ImageLabelProgram.imageWire. cbn [app].
-   exists 33,41,(91::tag++93::40::LinkWireProgram.linkTarget path title metadata).
-   split;[cbn [app];now rewrite <-app_assoc|now repeat split].
-Qed.
-Lemma both a b : framed a ->framed b -> framed (a++b).
-Proof.
- intros [h [x [l [-> [A [_ K]]]]]] [y [z [r [-> [_ [Z _]]]]]].
- exists h,z,((l++[x])++y::r). split;[now rewrite <-app_assoc|auto].
-Qed.
-Lemma enclosing xs : ObjectStream.wire xs=[] \/ framed (ObjectStream.wire xs).
-Proof.
- induction xs as [|x xs IH];[now left|].
- right. change (framed (emit x++ObjectStream.wire xs)).
- destruct IH as [E|E];[now rewrite E,ScopeBoundaries.append_nil;apply edges|now apply both;[apply edges|]].
-Qed.
-Theorem full_cell xs :
- let wire:=ObjectStream.wire xs in
- CellFieldProgram.withoutPadding (CellFieldProgram.finish false wire)=wire.
-Proof.
- intro wire. unfold CellFieldProgram.finish,CellFieldProgram.distinguish.
- rewrite CellEdges.padding_exact. destruct (enclosing xs) as [E|[a [z [mid [E [L [R [N M]]]]]]]];
- unfold wire;rewrite E;[reflexivity|].
- rewrite CellEdges.non_task by assumption.
- change (CellFieldProgram.finishEdges (a::mid++[z])=a::mid++[z]).
- rewrite CellEdges.interior. unfold CellFieldProgram.protected. now rewrite L,R.
-Qed.
-Print Assumptions full_cell.

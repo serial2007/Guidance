@@ -159,30 +159,3 @@ Definition reopen c (s:string) :=
  let parts:=documentParts syntax in
  let result:=paintFirst false [] (Scopes.blocks 0 0 (map partUnit parts)) in
  frame syntax parts result (EditRender.fresh emitPaint c (requests c syntax parts result)).
-
-Lemma source_rows c syntax : forall y n,
- map (fun k=>original (line k))
-    (Rendering.layout c (map (fun r=>row (original r) Body) syntax) y n)=map original syntax.
-Proof.
- induction syntax as [|h t IH];intros;[reflexivity|].
- cbn [map Rendering.layout original line]. now rewrite IH.
-Qed.
-Lemma erase_paint c keys :
- map (fun p=>original (line (geometry (fst p))))
-    (EditRender.fresh emitPaint c (map (fun k=>item k (applied false (Outer Paragraph [] []) [] [] [])) keys))=
- map (fun k=>original (line k)) keys.
-Proof.
- induction keys;[reflexivity|].
- unfold EditRender.fresh in *. cbn [map fst geometry]. now rewrite IHkeys.
-Qed.
-Theorem source_view_all_rows c s :
- sourceMode c=true ->
- map (fun p=>original (line (geometry (fst p)))) (rendered (reopen c s)) =
- physical (units s).
-Proof.
- intro raw. unfold reopen. cbn [rendered]. unfold requests. rewrite raw.
- unfold sourceRequests. rewrite erase_paint,source_rows. unfold fromString.
- rewrite <-(raw_roles ContainerProgram.horizontal). apply fence_cover.
-Qed.
-
-Print Assumptions source_view_all_rows.

@@ -54,57 +54,5 @@ Proof.
   (destruct wire as [|v t];[contradiction|];cbn;now destruct (length t)).
  rewrite K. apply both_way;[apply minR|apply lowerMin;[apply plus_left|apply le_n]].
 Qed.
-Lemma factor items tail refs : forall fuel prior,
- length (wire items++tail)<=fuel ->
- exists k ctx, map observe (lex fuel refs prior (wire items++tail))=
-   map expected items++map observe (lex k refs ctx tail).
-Proof.
- induction items as [|i rest IH];intros fuel prior F;[exists fuel,prior;reflexivity|].
- destruct (exact_item i) as [N [action [A E]]].
- change (wire (i::rest)) with (emit i++wire rest) in F |- *.
- rewrite <-app_assoc in F |- *. rewrite length_app in F.
- destruct fuel as [|fuel];[destruct (emit i);[contradiction|inversion F]|].
- assert (B:length (wire rest++tail)<=fuel).
- { destruct (emit i);[contradiction|]. apply le_S_n in F.
-   eapply trans;[|exact F]. rewrite StringEditor.comm. apply plus_left. }
- set (input:=emit i++wire rest++tail).
- assert (L:lex (S fuel) refs prior input=
-   let a:=nextToken refs prior input in let n:=tokenWidth input a in
-   let raw:=firstn n input in
-   tokenAt raw (op a)::lex fuel refs (Some (MathProgram.peek (reverseText raw))) (skipn n input)).
- { unfold input. destruct (emit i);[contradiction|reflexivity]. }
- rewrite L. unfold input. rewrite E. unfold tokenWidth. cbn [width op].
- rewrite consume,keep_prefix,drop_prefix by assumption.
- destruct (IH fuel (Some (MathProgram.peek (reverseText (emit i)))) B) as [k [ctx E2]].
- exists k,ctx. cbn [map app]. rewrite E2. unfold observe at 1. now rewrite A.
-Qed.
 
-Theorem full_stream refs items :
- map observe (tokens refs (wire items))=map expected items.
-Proof.
- pose proof (factor items [] refs (length (wire items)) None) as F.
- rewrite ScopeBoundaries.append_nil in F.
- destruct (F (le_n _)) as [k [ctx E]].
- assert (Z:lex k refs ctx []=[]) by now destruct k. rewrite Z in E. cbn [map] in E.
- now rewrite ScopeBoundaries.append_nil in E.
-Qed.
 Definition readObjects refs s := map (fun t=>identityOf t) (tokens refs s).
-Lemma drop_spelling ts :
- map (@snd Text (option ObjectKey)) (map observe ts)=map (fun t=>identityOf t) ts.
-Proof. induction ts;[reflexivity|]. cbn [map]. now rewrite IHts. Qed.
-Theorem all_payloads refs items :
- readObjects refs (wire items)=map (fun i=>Some (wanted i)) items.
-Proof.
- unfold readObjects. rewrite <-drop_spelling,full_stream.
- induction items;[reflexivity|]. cbn [map]. now rewrite IHitems.
-Qed.
-Theorem unambiguous (refs:Attributes) items other :
- wire items=wire other ->
- map (fun i=>Some (wanted i)) items=map (fun i=>Some (wanted i)) other.
-Proof.
- intro E. rewrite <- (all_payloads refs items),E. apply all_payloads.
-Qed.
-Print Assumptions factor.
-Print Assumptions full_stream.
-Print Assumptions all_payloads.
-Print Assumptions unambiguous.

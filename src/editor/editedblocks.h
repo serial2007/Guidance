@@ -53,7 +53,7 @@ private:
                    table->firstCursorPosition().block(),table->lastCursorPosition().block()};
     }
     const auto line=owners.lineAt(oldPoint);
-    if (!line || first.textList() || first.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ||
+    if (!line || first.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ||
         Markdown::horizontalRule(first)) return {};
     auto last=first;
     const bool code=Markdown::code(first);
@@ -66,9 +66,13 @@ private:
       // receipt until the surviving right edge of the original paragraph.
       while (last.position()+last.length()-1<newEnd) {
         last=last.next();
-        if (!last.isValid() || last.position()>newEnd || !Markdown::bodyLine(last)) return {};
+        if (!last.isValid() || last.position()>newEnd ||
+            (!Markdown::bodyLine(last) && (!last.textList() || Markdown::verbatim(last) ||
+                                           QTextCursor(last).currentTable()))) return {};
       }
-      if (first.length()==1 || last.length()==1 || (first!=last && line->fence)) return {};
+      // A list marker remains an owner when its text has zero width.
+      if ((first.length()==1 && !first.textList()) || (last.length()==1 && !last.textList()) ||
+          (first!=last && line->fence)) return {};
     }
     const int left=first.position(), right=last.position()+last.length()-1;
     const int a=left ? base.original(left-1)+1 : 0;

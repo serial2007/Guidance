@@ -33,7 +33,7 @@ public:
     }
     constexpr bool extend(Range b) {
       // Compare only in the intermediate version. Rebase the right
-      // edge to each endpoint before narrowing. See formal/Adjacent.v.
+      // edge to each endpoint before narrowing.
       if (!valid() || !b.valid() || b.start > next() || b.end() < start)
         return false;
       const int left = qMin(start, b.start);

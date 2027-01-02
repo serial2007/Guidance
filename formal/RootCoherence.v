@@ -23,15 +23,6 @@ Definition faithful n s :=
 
 Lemma sound n s:agrees n s=true ->faithful n s.
 Proof. apply SemanticProjection.gate_evidence. Qed.
-Theorem unique n i s t :
- agrees n s=true -> agrees i t=true ->
- raw (doc s)=raw (doc t) ->mode (survey n)=mode (survey i) ->
- SemanticProjection.appearance p (mode (survey n)) (seen p survey n s)=
- SemanticProjection.appearance p (mode (survey i)) (seen p survey i t).
-Proof.
- intros X Y D M. pose proof (proj1 (sound _ _ X)) as L.
- pose proof (proj1 (sound _ _ Y)) as R. rewrite L,R. unfold requested. now rewrite D,M.
-Qed.
 
 (* None denotes the absence of a discrepancy, never a fabricated
    witness of a successful native action. Missing coverage and a
@@ -72,25 +63,6 @@ Proof.
    cbn [audit length]. rewrite E,(projects _ _ _ _ _ _ _ A),<-plus_n_Sm.
    exact (IH (S n) rest Q).
 Qed.
-Theorem rejected_at n s actions t rank :
- Steps p limit capacity ceiling s actions t ->
- audit n s actions=Some (Different rank) ->
- exists before u later,actions=before++later /\ rank=n+length before /\
- Steps p limit capacity ceiling s before u /\ agrees rank u=false /\
- Steps p limit capacity ceiling u later t.
-Proof.
- intro T. revert n. induction T as [s|s a u tail t A B IH];intros n F.
- - cbn [audit] in F. destruct (agrees n s) eqn:E;[discriminate|]. injection F as <-.
-   exists [],s,[]. rewrite <-plus_n_O. repeat split;auto;constructor.
- - cbn [audit] in F. destruct (agrees n s) eqn:E.
-   + rewrite (projects _ _ _ _ _ _ _ A) in F.
-     destruct (IH _ F) as [pre [v [post [C [N [P [D R]]]]]]].
-     exists (a::pre),v,post. cbn [app length]. rewrite <-plus_n_Sm.
-     split;[now rewrite C|]. split;[exact N|]. split;[econstructor;eassumption|auto].
-   + injection F as <-. exists [],s,(a::tail). rewrite <-plus_n_O.
-     split;[reflexivity|]. split;[reflexivity|]. split;[constructor|].
-     split;[exact E|econstructor;eassumption].
-Qed.
 
 (* A restored, joined or recovered version cannot use a certificate for
    another revision. Each transition is tied to both its incident frames. *)
@@ -124,6 +96,3 @@ Proof.
  exact (conj G (conj N L)).
 Qed.
 End Authority.
-Print Assumptions at_command.
-Print Assumptions rejected_at.
-Print Assumptions unique.

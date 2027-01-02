@@ -95,9 +95,23 @@ Theorem provenance:
         out.write(f"""Definition countAtBody:=Eval vm_compute in tally image {action} {halt} {halt-entry+1}%nat {entry}.
 Definition multiplicity:{{n:nat|countAtBody=Some n}}.
 Proof. eexists;reflexivity. Defined.
-Definition bound D dec:=coverageCount image {action} {halt} {entry}
- (proj1_sig multiplicity) {halt-entry+1}%nat (proj2_sig multiplicity)
- callPlan abi D dec ids (fixed D dec).
+Definition measuredCount D (e:Execution D) b:=
+ match edgeOf {loop['branch']['pc']} with
+ | Some (bodyStart,_)=>everyCount image {action} {halt} bodyStart (proj1_sig multiplicity)
+     (initial (entryData (receiptOf (project abi e)))) (chronology (project abi e)) b
+ | None=>False end.
+Theorem bound D (e:Execution D) b:
+ synchronized image (initial (entryData (receiptOf (project abi e))))
+         (chronology (project abi e)) b ->measuredCount D e b.
+Proof.
+ unfold measuredCount. pose proof provenance as P.
+ repeat match type of P with
+ | (_ /\\ (_ /\\ _))=>destruct P as [_ P]
+ end.
+ rewrite (proj1 P). intro S_.
+ exact (@repeated D image {action} {halt} {entry} _ {halt-entry+1}%nat
+         (proj2_sig multiplicity) _ _ _ S_).
+Qed.
 Eval vm_compute in countAtBody.
 Local Close Scope uint63_scope.
 Print Assumptions provenance.

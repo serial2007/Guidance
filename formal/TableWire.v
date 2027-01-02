@@ -1,3 +1,4 @@
+From Corelib Require Import Setoids.Setoid.
 (* SourceFormat::formatTable emits ASCII padding, two outer pipes and
    one separator between consecutive cells. Reconstruct fields from
    that physical string. The reader has no access to column widths. *)

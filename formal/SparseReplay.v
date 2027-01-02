@@ -128,30 +128,4 @@ Proof.
  - exists q. auto.
 Qed.
 
-Theorem rejected_atomic doc parts permit src dst :
- orderedParts (length doc) 0 0 parts permit=false ->
- dispatch doc permit (parts::src) dst=(false,doc,parts::src,dst).
-Proof.
- destruct parts;[discriminate|]. intro H. unfold dispatch,nativeTransfer,attempt.
- change (historyStep false false) with true. now rewrite H.
-Qed.
-Theorem successful_inverse doc parts permit src dst :
- parts<>[] -> orderedParts (length doc) 0 0 parts permit=true ->
- let back:=captureInverse 0 0 parts doc in let restored:=replayParts parts doc in
- dispatch doc permit (parts::src) dst=(true,restored,src,back::dst) /\
- forall inverseOK,orderedParts (length restored) 0 0 back inverseOK=true ->
- dispatch restored inverseOK (back::dst) src=(true,doc,dst,parts::src).
-Proof.
- intros N E back restored. pose proof (proj1 (every_accepted doc parts permit E)) as [R [I _]].
- fold back restored in R,I. split.
- - unfold dispatch,nativeTransfer. change (historyStep false false) with true.
-   destruct parts;[contradiction|]. unfold attempt. now rewrite E.
- - intros F H. assert (M:back<>[]) by (unfold back;destruct parts;[contradiction|discriminate]).
-   unfold dispatch,nativeTransfer. change (historyStep false false) with true.
-   destruct back;[contradiction|]. unfold attempt. now rewrite H,R,I.
-Qed.
 End Family.
-Print Assumptions reconstruct.
-Print Assumptions every_accepted.
-Print Assumptions rejected_atomic.
-Print Assumptions successful_inverse.

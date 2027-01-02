@@ -2,11 +2,7 @@
    Undo restores both, retaining the document's line-ending basis. It
    always issues a new ticket, even on return to the same spelling. *)
 From Corelib Require Import Lists.ListDef.
-Require Import EditRender Operations Rendering StringEditor Native NativeEdit
- Rank Balance Selection Restriction Damage Origins Pieces Reload Lifetime
- WriteState WriteExec WriteCommit OwnerVersions FragmentState FragmentReplay
- HistorySelection RefHistoryProgram RefHistory SeriesProgram SeriesProjection
- SparseReplay DirectedHistory HistoryWalk.
+Require Import EditRender Operations Rendering StringEditor Native NativeEdit Rank Balance Selection Restriction Damage Origins Pieces Reload Lifetime WriteState WriteExec WriteCommit OwnerVersions FragmentState HistorySelection RefHistoryProgram RefHistory SeriesProgram SeriesProjection SparseReplay DirectedHistory HistoryWalk.
 Require SourceSurvival SeamReparse PageSplice TraceHistory.
 
 Definition endpoint v point :=

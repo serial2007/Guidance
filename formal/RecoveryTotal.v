@@ -72,14 +72,6 @@ Proof.
    intros [E _]. rewrite E,self_equal in L. discriminate.
 Qed.
 
-Theorem no_borrow xs ys i x y :
- nth xs i=Some x -> nth ys i=Some y -> sourceKey x<>y ->
- forall p, nth (project xs ys) i<>Some (Some p).
-Proof.
- intros X Y N p H. apply original_ordinal in H as [_ [t [T [U _]]]].
- rewrite X in T. injection T as T. subst t. congruence.
-Qed.
-
 (* After all context-dependent spellings have been exhausted, the
    fallback is derived from the selected live units. Their metadata
    contains the original TeX, image, ruby and character properties. *)
@@ -126,53 +118,5 @@ Proof.
    + right. split;[now constructor|exact T].
 Qed.
 
-Theorem rejected_gap_live isolated live rows proposals
-    (encode:list Atom->Text) a z p runs :
- Failed isolated live rows proposals ->
- chooseGap isolated live rows proposals (encode (liveUnits a z p runs))=
- encode (interval (a-p) (z-p) (all runs)).
-Proof.
- intro H. rewrite clip_exact. induction H;[reflexivity|].
- cbn [chooseGap]. fold (check isolated live rows x).
- destruct (check _ _ _ _) eqn:C;[|exact IHFailed].
- exfalso. apply H. now apply check_iff.
-Qed.
-
 (* The index selects the corresponding full owner even if earlier
    owners were rewritten to a different length. *)
-Theorem repaired_values xs :
- snd (repair xs)=map (fun t=>OwnerPath.reconcile (replayed t) (proposal t) (emitted t)) xs.
-Proof.
- induction xs as [|t xs IH];[reflexivity|]. cbn [repair map].
- destruct (repair xs) as [d values]. cbn in IH. now rewrite IH.
-Qed.
-Theorem rejection_is_sticky pre x post :
- replayed x=false -> fst (repair (pre++x::post))=true.
-Proof.
- intro E. induction pre as [|t pre IH];cbn [repair app].
- - rewrite E. now destruct (repair post).
- - destruct (repair (pre++x::post)) as [d v]. cbn in IH. subst d. now destruct (replayed t).
-Qed.
-Lemma element_after {A:Type} (f:A->Text) pre x post :
- nth (map f (pre++x::post)) (length pre)=Some (f x).
-Proof. induction pre;[reflexivity|exact IHpre]. Qed.
-Theorem per_owner pre x post :
- nth (snd (repair (pre++x::post))) (length pre)=
-   Some (if replayed x then proposal x else emitted x).
-Proof. rewrite repaired_values,element_after. unfold OwnerPath.reconcile. now destruct (replayed x). Qed.
-
-Theorem never_reuse_rejected pre post old current a b live :
- inlineKey a<>inlineKey b \/ role a<>role b ->
- let ok:=sameOwner (old++a::current) (old++b::current) in
- forall rejected,
- let output:=repair (pre++slot rejected live ok::post) in
- fst output=true /\ nth (snd output) (length pre)=Some live.
-Proof.
- intros D ok rejected. unfold ok. rewrite (changed_payload old current a b D).
- split;[apply rejection_is_sticky;reflexivity|now rewrite per_owner].
-Qed.
-Print Assumptions original_ordinal.
-Print Assumptions no_borrow.
-Print Assumptions choose_exact.
-Print Assumptions rejected_gap_live.
-Print Assumptions never_reuse_rejected.

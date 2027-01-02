@@ -9,7 +9,7 @@
 namespace SourceEdit {
 // Input is the encoded *content*. A U+FEFF moved to the first position
 // would otherwise be consumed as the file signature on the next read.
-// Exactly one header protects it. See formal/Signature.v.
+// Exactly one header protects it.
 inline QByteArray utf8Document(QByteArray content, bool bom) {
   if (bom || content.startsWith("\xef\xbb\xbf"))
     content.prepend("\xef\xbb\xbf",3);

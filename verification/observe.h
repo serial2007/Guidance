@@ -30,6 +30,7 @@ struct Instruction {
 };
 struct Comparison { Field left, right; };
 struct Capture {
+  std::vector<Field> snapshots;
   std::vector<Comparison> comparisons;
   std::vector<Invocation> calls;
   std::vector<Instruction> instructions;
@@ -44,18 +45,20 @@ public:
   Session &operator=(const Session &)=delete;
 };
 }
+extern "C" void guidance_observe_document(std::uint32_t site,const QTextDocument *doc) noexcept;
 extern "C" void guidance_observe_comparison(std::uint32_t site,const QTextDocument *left,
                                                const QTextDocument *right) noexcept;
 extern "C" void guidance_observe_word(std::uint32_t,std::uint32_t,std::uint64_t) noexcept;
 extern "C" void guidance_observe_pc(std::uint32_t,std::uint32_t,std::uint64_t) noexcept;
 extern "C" std::uint64_t guidance_observe_enter(std::uint32_t,std::uint32_t,
-                                        const QTextDocument *,const QString *) noexcept;
+                                        const QTextDocument *,const void *) noexcept;
 extern "C" void guidance_observe_exit(std::uint64_t token,std::uint32_t,std::uint32_t,
-                                       const QTextDocument *,const QString *) noexcept;
+                                       const QTextDocument *,const void *) noexcept;
 
-// Available only from GuidanceObserved. The caller supplies a live Editor
-// on its GUI thread and owns the returned capture. No automatic file I/O.
-extern "C" int guidance_capture_codec(void *editor, GuidanceObservation::Capture *result) noexcept;
+// Verification build only. Consumes an isolated body-mode Editor on its
+// GUI thread. Publication runs its real callbacks and replaces the body.
+// Never pass a user's active editor or attach external save callbacks.
+extern "C" int guidance_capture_disposable_editor(void *editor, GuidanceObservation::Capture *result) noexcept;
 // Record actual commands in the observation binary, without forcing a
 // synthetic document-wide export. The caller owns the GUI-thread scope.
 extern "C" int guidance_capture_region(void (*operation)(void *),void *context,

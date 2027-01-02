@@ -2,13 +2,7 @@
    strings. Each observation is made on precisely that proposal in its
    own read window. The observer and serializer remain explicit. *)
 From Corelib Require Import Lists.ListDef.
-Require Import EditRender Operations Rendering NativeEdit StringEditor Rank
-  SourceRows SourceMarkup SourceDisplay LiveEdit RenderModel
-  QtSliceProgram QtSlices PlanProgram DeliveryProgram NotificationFrame
-  OwnerPath OwnerReplay CellSpellingProgram CellSpelling RecoveryPath RecoveryTotal
-  StructuralProgram StructuralRoute ObservedRecovery WholeGap TotalRecovery
-  UnifiedPairing UnifiedClosure RecoveryPublication NotificationPairing
-  ReceiptCut OccurrenceClosure FencedCommand.
+Require Import EditRender Operations Rendering NativeEdit StringEditor Rank SourceRows SourceMarkup SourceDisplay LiveEdit RenderModel QtSliceProgram QtSlices PlanProgram DeliveryProgram NotificationFrame OwnerPath OwnerReplay CellSpellingProgram CellSpelling RecoveryPath RecoveryTotal StructuralProgram StructuralRoute ObservedRecovery WholeGap TotalRecovery UnifiedPairing UnifiedClosure NotificationPairing ReceiptCut OccurrenceClosure FencedCommand.
 Set Implicit Arguments.
 
 Record Window := windowAt { prior:Text; fragment:string; following:Text }.

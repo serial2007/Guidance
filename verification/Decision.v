@@ -64,9 +64,7 @@ Theorem bound_decision p plan abi D dec ids (fixed:fixedSource p plan abi D dec 
  Decisions p (pc (now before)) (past after) (cone plan) true.
 Proof.
  intro K. destruct (projection_closes _ _ _ _ _ _ fixed d e K) as [_ [C _]].
- cbn zeta. pose proof (model_sufficient p plan D dec
-   (keys (chainProof p plan D dec d (receiptOf (project abi e)) (nativeBinding plan (project abi e))))) as X.
- clear X.
+ cbn zeta.
  unfold chainProof,relay in C. apply parts in C. destruct C as [Q _].
  unfold proofPlan in Q.
  destruct (chain_inv _ _ _ _ _ _ Q) as [before [L M]].

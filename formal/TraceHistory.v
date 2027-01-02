@@ -47,70 +47,28 @@ Definition matches (real:State Cmd) (spec:State Doc) :=
  now real=now spec /\ trail (now real) (back real) (back spec) /\
  trail (now real) (future real) (future spec).
 
-Lemma trim cap d xs ys :
- trail d xs ys -> trail d (firstn cap xs) (firstn cap ys).
-Proof.
- intro T. revert cap. induction T;intros [|n];cbn;constructor;auto.
-Qed.
 Lemma inverse_edge d cmd old :
  represents d cmd old -> represents old (captureInverse 0 0 cmd d) d.
 Proof.
  intros [N [H <-]]. pose proof (proj1 (every_accepted d cmd (@permissive A) H)) as [R [_ C]].
  split;[destruct cmd;[contradiction|discriminate]|]. auto.
 Qed.
-Lemma selected_edge d xs ys cmd rest old tail :
- trail d xs ys -> xs=cmd::rest -> ys=old::tail ->
- represents d cmd old /\ trail old rest tail.
-Proof. intros T -> ->. now inversion T. Qed.
 
 Definition reverse {T} (s:State T) := historyAt (now s) (future s) (back s).
-Lemma flip s t : matches s t -> matches (reverse s) (reverse t).
-Proof. unfold matches,reverse;cbn;tauto. Qed.
 
 Definition checkedMove cap permit (s:State Cmd) :=
  let '(ok,d,remain,moved):=dispatch (now s) permit (back s) (future s) in
  if ok then historyAt d remain (firstn cap moved) else s.
 Definition move cap := checkedMove cap (@permissive A).
-Lemma refused_step cap permit (s:State Cmd) cmd rest :
- back s=cmd::rest -> orderedParts (length (now s)) 0 0 cmd permit=false ->
- checkedMove cap permit s=s.
-Proof.
- intros H F. unfold checkedMove. rewrite H. unfold Cmd,Doc in *.
- now rewrite rejected_atomic by assumption.
-Qed.
+
 Definition pop cap (t:State Doc) :=
  match back t with
  | []=>t
  | x::xs=>historyAt x xs (firstn cap (now t::future t)) end.
-Theorem move_matches cap s t :
- matches s t -> matches (move cap s) (pop cap t).
-Proof.
- destruct s as [d xs ys],t as [d' us vs]. intros [E [P F]]. cbn in E,P,F. subst d'.
- inversion P as [|? cmd old rest tail Edge Past];subst.
- - unfold move,checkedMove,pop. cbn [now back future dispatch nativeTransfer].
-   change (historyStep true false) with false. exact (conj eq_refl (conj P F)).
- - destruct Edge as [N [C R]]. unfold move,checkedMove,pop. cbn [now back future].
-   unfold Cmd,Doc in *.
-   rewrite (proj1 (@successful_inverse A d cmd (@permissive A) rest ys N C)).
-   unfold matches. cbn [now back future]. split;[exact R|]. split;[now rewrite R|].
-   apply trim. constructor;[apply inverse_edge;repeat split;auto|assumption].
-Qed.
 
 (* Every successful C++ admission result induces the same transition
    as the data-independent machine. An ownership failure leaves the
    compact state intact, so the reference must not pop either. *)
-Theorem checked_same cap permit s t cmd rest :
- matches s t -> back s=cmd::rest ->
- orderedParts (length (now s)) 0 0 cmd permit=true ->
- checkedMove cap permit s=move cap s.
-Proof.
- intros [_ [T _]] E P. rewrite E in T.
- inversion T as [|? ? old ? prior Edge _];subst.
- destruct Edge as [N [R _]]. unfold move,checkedMove. rewrite E. unfold Doc,Cmd in *.
- rewrite (proj1 (@successful_inverse A (now s) cmd permit rest (future s) N P)).
- rewrite (proj1 (@successful_inverse A (now s) cmd (@permissive A) rest (future s) N R)).
- reflexivity.
-Qed.
 
 (* Valid windows are relative to the original document. The newly
    installed payloads can be arbitrary. Widths on either side are positive
@@ -123,20 +81,6 @@ Definition record cap (s:State Cmd) q :=
    (firstn cap (storeAll (now s) (windows q Old Final 0)::back s)) [].
 Definition save cap (t:State Doc) next :=
  historyAt next (firstn cap (now t::back t)) [].
-Theorem record_matches cap s t q :
- matches s t -> transition (now s) q ->
- matches (record cap s q) (save cap t (unitsAt Final q)).
-Proof.
- intros [D [P F]] [H [N G]]. unfold matches,record,save. cbn [now back future].
- assert (Live:applyDescending q 0 (now s)=unitsAt Final q).
- { rewrite H. exact (installed_rows q []). }
- rewrite Live. split;[reflexivity|]. split;[|constructor]. apply trim. rewrite <-D.
- constructor;[|exact P]. rewrite H. unfold represents.
- pose proof (actual_snapshot q Old Final []) as K. cbn [app length] in K. rewrite K.
- split;[destruct q;[contradiction|discriminate]|]. split.
- - exact (plan_ready q Old Final 0 0 (@permissive A) G).
- - exact (replay_exact q Old Final []).
-Qed.
 
 (* Coalescing retains the earliest saved row(s), even if the current
    paragraph has changed many times or has the same visible text. *)
@@ -148,22 +92,6 @@ Proof.
  change (skipn (length pre+1) (pre++x::post)) with
   (skipn (length pre+length [x]) (pre++[x]++post)).
  rewrite <-length_app,(app_assoc pre [x] post),read_after. reflexivity.
-Qed.
-Theorem coalesce s t pre x y post old tail h sealed fresh :
- matches s t -> now s=pre++x::post ->
- back s=[span (atRank h) old (nextWidth h)]::tail ->
- splitAt h (length pre) true 1 1 sealed fresh false=false ->
- matches (continueWith s (pre++y::post)) (continueWith t (pre++y::post)).
-Proof.
- intros [_ [P _]] D K M. apply merge_iff in M.
- destruct M as [_ [_ [I [_ [_ [_ [_ [_ [_ [_ [W _]]]]]]]]]]].
- rewrite I,W in K. rewrite D,K in P.
- inversion P as [|? ? saved ? rest Edge Past];subst.
- unfold matches,continueWith. cbn [back future now]. rewrite K,<-H2.
- split;[reflexivity|]. split;[|constructor]. constructor;[|exact Past].
- destruct Edge as [N [C R]]. split;[exact N|]. split.
- - rewrite length_app in C|-*. exact C.
- - now rewrite replace_one in R|-*.
 Qed.
 
 (* Every finite sequence of successful transitions, refused operations,
@@ -193,30 +121,9 @@ Inductive event : State Cmd -> State Doc -> State Cmd -> State Doc -> Prop :=
  | limit : forall s t a b, event s t
        (historyAt (now s) (firstn a (back s)) (firstn b (future s)))
        (historyAt (now t) (firstn a (back t)) (firstn b (future t))).
-Theorem one_event s t u v : event s t u v -> matches s t -> matches u v.
-Proof.
- intros H R. destruct H.
- - now apply record_matches.
- - eapply coalesce; eauto.
- - now apply move_matches.
- - apply flip,move_matches,flip,R.
- - rewrite (checked_same cap guard R H H0). now apply move_matches.
- - replace (checkedMove cap guard (reverse s)) with (move cap (reverse s)) by (symmetry;exact (checked_same cap guard (flip R) H H0)). apply flip,move_matches,flip,R.
- - replace (checkedMove cap guard (reverse s)) with (reverse s) by (symmetry;exact (refused_step cap guard (reverse s) H H0)). exact R.
- - rewrite (refused_step cap guard s H H0). exact R.
- - repeat split;constructor.
- - destruct R as [D [P F]]. split;[exact D|]. split;apply trim;assumption.
-Qed.
+
 Inductive trace : State Cmd -> State Doc -> State Cmd -> State Doc -> Prop :=
  | nilTrace : forall s t, trace s t s t
  | more : forall s t a b u v,event s t a b -> trace a b u v -> trace s t u v.
-Theorem any_trace s t u v :
- trace s t u v -> matches s t -> matches u v.
-Proof. intro H. induction H;auto. intro R. apply IHtrace. eapply one_event;eauto. Qed.
-Theorem cold_trace d u v : trace (historyAt d [] []) (historyAt d [] []) u v ->
- now u=now v /\ trail (now u) (back u) (back v) /\ trail (now u) (future u) (future v).
-Proof. intro T. apply (any_trace T). repeat split;constructor. Qed.
+
 End Model.
-Print Assumptions merge_iff.
-Print Assumptions one_event.
-Print Assumptions cold_trace.

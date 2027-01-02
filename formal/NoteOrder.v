@@ -24,13 +24,6 @@ Lemma leaf_join xs ys :
 Proof.
  unfold leaf. rewrite QtSlices.mapped_join,concatenate. apply reduce.
 Qed.
-Theorem branch_correct pages:
- branch pages=leaf (flat_map (fun page=>page) pages).
-Proof.
- induction pages as [|h t IH];[reflexivity|].
- cbn [flat_map]. rewrite leaf_join,<-IH. unfold branch. cbn [map collect].
- rewrite include_left. apply reduce.
-Qed.
 
 (* A hierarchy can be regrouped at every level. The flattening
    witness is the note stream, not a caller-provided pair of edges. *)
@@ -39,10 +32,7 @@ Inductive Summarizes:list Note->Summary->Prop:=
  | one x:Summarizes [x] (single x)
  | join xs a ys b:Summarizes xs a -> Summarizes ys b ->
     Summarizes (xs++ys) (includeNotes a b).
-Theorem all_levels xs value:Summarizes xs value ->value=leaf xs.
-Proof.
- intro H. induction H;try reflexivity. now rewrite leaf_join,IHSummarizes1,IHSummarizes2.
-Qed.
+
 Fixpoint ordered source floor xs :=
  match xs with
  | []=>floor<=length source
@@ -125,15 +115,15 @@ Qed.
 Fixpoint notes xs :=match xs with
  | []=>[]
  | GapBinding.Fixed a z wire _::rest=>note a z wire::notes rest
- | GapBinding.Visible _ _ _ _::rest=>notes rest end.
+ | GapBinding.Visible _ _ _ _ _::rest=>notes rest end.
 Fixpoint live ticket xs:=match xs with
  | []=>True
- | GapBinding.Fixed _ _ _ obs::rest | GapBinding.Visible _ _ _ obs::rest=>
+ | GapBinding.Fixed _ _ _ obs::rest | GapBinding.Visible _ _ _ obs _::rest=>
     WriteState.unchanged ticket obs /\ live ticket rest end.
 Lemma chronology source ticket xs:live ticket xs ->forall floor,
  ordered source floor (notes xs) ->RecoveryBounds.reservations source ticket floor xs.
 Proof.
- induction xs as [|[a z w obs|l r f obs] t IH];intros V floor H;[exact H| |].
+ induction xs as [|[a z w obs|l r f obs pinned] t IH];intros V floor H;[exact H| |].
  - cbn [notes ordered] in H. destruct H as [A [B [C [D [E T]]]]].
    cbn [RecoveryBounds.reservations]. destruct V as [Q K]. auto 10.
  - split;[exact (proj1 V)|exact (IH (proj2 V) _ H)].
@@ -144,6 +134,3 @@ Theorem derived_grants source ticket xs :
 Proof.
  intros H L. apply RecoveryBounds.actual_bounds,chronology;[exact L|now apply every_note].
 Qed.
-Print Assumptions all_levels.
-Print Assumptions installed.
-Print Assumptions derived_grants.

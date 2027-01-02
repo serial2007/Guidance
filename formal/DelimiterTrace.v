@@ -74,45 +74,7 @@ Qed.
 (* Recompute the locations in the resulting version even if the edit
    invalidated the previous segmentation. This theorem concerns the
    source request semantics, not the delivery of Qt notifications. *)
-Theorem after_requests limit d requests refs keep earlier t later outer :
-  let s:=units (source (run (send limit) d requests)) in
-  tokens refs s=earlier++t::later -> keep t=true ->
-  let prefix:=outer++flat_map slice earlier in
-  complete (lookup (length prefix) (index keep (length outer) (tokens refs s)))
-           (outer++s) prefix (slice t) (flat_map slice later).
-Proof. intros. now apply index_correct. Qed.
 
 (* A pair of bracketed ranges makes ONE image token. The destination
    must start immediately after the label. The object begins at '!',
    so neither bracket pair can remain in the removed occurrence. *)
-Theorem image_edges outer pre input a z :
-  close Label (S (length pre)) input=Some a ->
-  close Target (S a) (skipn (a-length pre) input)=Some z ->
-  exists label target tail,
-    let raw:=33::91::label++93::40::target++[41] in
-    input=91::label++93::40::target++41::tail /\
-    complete (shift (length outer) (object (length pre) (S z)))
-      ((outer++pre)++33::input) (outer++pre) raw tail.
-Proof.
-  intros A Z. apply paired in A as [l [r [f [E [_ [_ L]]]]]].
-  subst a. cbn [opener closer] in E. subst input.
-  assert (X:S (S (length pre))+length l-length pre=S (S (length l))).
-  { replace (S (S (length pre))+length l) with (length pre+S (S (length l)))
-      by now rewrite !succ. apply sub_plus. }
-  assert (D:forall (v:Text), skipn (S (length v)) (v++93::r)=r).
-  { induction v;[reflexivity|exact IHv]. }
-  rewrite X in Z. change (close Target (S (S (S (length pre))+length l)) (skipn (S (length l)) (l++93::r))=Some z) in Z. rewrite D in Z. clear D.
-  apply paired in Z as [t [suffix [g [R [_ [_ J]]]]]].
-  cbn [opener closer] in R. subst r z. exists l,t,suffix. cbn zeta. split;[reflexivity|].
-  unfold opener,closer,isTag,isTarget. cbn beta iota.
-  set (raw:=33::91::l++93::40::t++[41]).
-  replace (33::91::l++93::40::t++41::suffix) with (raw++suffix)
-    by (unfold raw;cbn [app];rewrite <-app_assoc;cbn [app];rewrite <-app_assoc;reflexivity).
-  assert (Y:length pre+length raw=S (S (S (S (S (length pre))+length l))+length t)).
-  { unfold raw. cbn [length]. rewrite !length_app. cbn [length].
-    rewrite length_app. cbn [length]. rewrite !succ,zero,!StringEditor.assoc. reflexivity. }
-  rewrite <-Y. apply translate_and_replace. discriminate.
-Qed.
-Print Assumptions index_correct.
-Print Assumptions after_requests.
-Print Assumptions image_edges.

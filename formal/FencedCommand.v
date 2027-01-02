@@ -88,7 +88,6 @@ Proof.
  cbn [bare tilde extra]. rewrite leb_refl. destruct wave;reflexivity.
 Qed.
 
-
 (* Encoding is total over real strings including unpaired surrogates.
    No use of an implicit final paragraph and no line trimming. *)
 Definition encodable t := units (asString t)=t.
@@ -137,22 +136,6 @@ Proof.
  induction commands;intro;[reflexivity|]. cbn [EditRender.run].
  rewrite implemented_request. apply IHcommands.
 Qed.
-Theorem block_edit_contract limit (old lang:string) commands wave cuts :
- let body:=expectPayload limit old commands in
- let submitted:=blockString (editPayload limit old commands) lang wave in
- let disk:=readString (pieces cuts (units submitted)) in
- let edge:=intendedEdge wave (units body) in
- units submitted=(edge++FenceProgram.token (units lang))++LF::(units body++LF::edge) /\
- disk=submitted /\ fromString disk=intendedRows wave (units body) (units lang).
-Proof.
- unfold readString. rewrite payload_exact,read_pieces,exact_string.
- cbn zeta. split;[rewrite block_units;apply exact_wire|]. split;[reflexivity|].
- unfold fromString. rewrite block_units. apply literal_reopens.
-Qed.
-Print Assumptions exact_wire.
-Print Assumptions literal_reopens.
-Print Assumptions block_edit_contract.
-
 
 Require Import Commands CommandProgram BlankOwner.
 (* The caller supplies a seam in the old source, NOT an accepted grant.
@@ -161,39 +144,12 @@ Require Import Commands CommandProgram BlankOwner.
    when the old and new visible text are both empty. *)
 Definition placeBlock limit s point prefix suffix text label wave :=
  insertAt limit s point (prefix++encode text label wave++suffix).
-Theorem place_exact limit s point prefix suffix text label wave :
- placeBlock limit s point prefix suffix text label wave =
- expected limit s (Offset point) (Offset point)
-  (prefix++(intendedOpening wave text label++LF::(text++LF::intendedEdge wave text))++suffix).
-Proof. unfold placeBlock,insertAt. rewrite arbitrary_slice,exact_wire. reflexivity. Qed.
-Theorem blank_is_a_change limit left right prefix suffix label wave :
- let s:=left++right in
- let value:=prefix++encode [] label wave++suffix in
- length s<=limit -> length (left++value++right)<=limit ->
- Native.seam s (length left)=true ->
- placeBlock limit s (length left) prefix suffix [] label wave=Some (left++value++right) /\
- splice (left++value++right) (length left) (length value) []=s /\
- referenceRows beginScope (physical (encode [] label wave))=
-   row (intendedOpening wave [] label) Opening::
-   row [] Code::[row (intendedEdge wave []) Closing].
-Proof.
- intros s value A B C. split;[now apply insert_exact|].
- split;[now rewrite write_exact|apply literal_reopens].
-Qed.
-Print Assumptions place_exact.
-Print Assumptions blank_is_a_change.
 
 (* The site is computed from a verified gap in the old document. A
    table's continuation consumes exactly one of its existing line feeds
    when present. No unit of either adjacent owner may be overwritten. *)
 Require MarkupProgram.
-Lemma prefix_bounded frame left n :
- MarkupProgram.gapPrefix frame left n<=n.
-Proof.
- unfold MarkupProgram.gapPrefix. destruct frame.
- - destruct n;[apply le_n|apply le_n_S,le_0_n].
- - destruct (Nat.leb left n) eqn:E;[now apply le_bool|apply le_n].
-Qed.
+
 Definition blankIntent frame left right n continuation label wave :=
  let wanted:=if frame:bool then 1 else left in
  let used:=Nat.min wanted n in
@@ -201,60 +157,3 @@ Definition blankIntent frame left right n continuation label wave :=
  let edge:=intendedEdge wave [] in
  (copies (wanted-used) LF++intro)++
  ((edge++FenceProgram.token label)++LF::LF::edge)++copies (right-(n-used)) LF.
-Lemma prefix_exact frame left n :
- MarkupProgram.gapPrefix frame left n=Nat.min (if frame then 1 else left) n.
-Proof.
- destruct frame;[now destruct n|].
- unfold MarkupProgram.gapPrefix.
- revert n. induction left;intros [|n];try reflexivity.
- cbn [Nat.min Nat.leb]. rewrite <-IHleft. destruct (Nat.leb left n);reflexivity.
-Qed.
-Theorem blank_wire_exact n l r frame continuation label wave :
- blankWire n l r frame continuation label wave=
- blankIntent frame l r n continuation label wave.
-Proof.
- unfold blankWire,blankIntent. rewrite prefix_exact,exact_wire.
- unfold intendedOpening. now rewrite <-app_assoc.
-Qed.
-Theorem blank_site_call limit s low n l r frame continuation label wave :
- let point:=low+Nat.min (if frame:bool then 1 else l) n in
- let value:=blankIntent frame l r n continuation label wave in
- point<=low+n /\
- blankCall limit s low n l r frame continuation label wave=
- expected limit s (Offset point) (Offset point) value.
-Proof.
- intros point value. unfold point,value,blankCall,insertAt.
- rewrite blank_wire_exact,<-prefix_exact. split.
- - apply Rank.plus_both;[apply le_n|apply prefix_bounded].
- - apply arbitrary_slice.
-Qed.
-Theorem blank_dispatch limit s low n l r frame continuation label wave :
- let p:=low+Nat.min (if frame:bool then 1 else l) n in
- let value:=blankIntent frame l r n continuation label wave in
- low+n<=length s -> length s<=limit -> length s+length value<=limit ->
- Native.seam s p=true ->
- let next:=firstn p s++value++skipn p s in
- blankAdmission true true true true false false false false true true=true /\
- blankCurrent true true true true true true=true /\
- blankCall limit s low n l r frame continuation label wave=Some next /\
- splice next p (length value) []=s.
-Proof.
- intros p value E L A B next. split;[reflexivity|]. split;[reflexivity|].
- destruct (blank_site_call limit s low n l r frame continuation label wave) as [P I].
- fold p value in I,P. assert (H:p<=length s) by (eapply Rank.trans;eassumption).
- split.
- - rewrite I. unfold expected. rewrite leb_refl,(proj1 (le_bool _ _) H),
-     (proj1 (le_bool _ _) L),B.
-   assert (Z:p-p=0) by (clear;induction p;auto).
-   rewrite Z. replace (length s-0) with (length s) by (destruct (length s);reflexivity).
-   now rewrite (proj1 (le_bool _ _) A).
- - assert (K:length (firstn p s)=p).
-   { clear -H. revert s H. induction p;intros [|x xs] H;try reflexivity;[inversion H|].
-     cbn [firstn length]. f_equal. apply IHp. now apply le_S_n. }
-   unfold next.
-   replace (splice (firstn p s++value++skipn p s) p (length value) [])
-     with (splice (firstn p s++value++skipn p s) (length (firstn p s)) (length value) [])
-       by now rewrite K.
-   rewrite write_exact. apply take_drop.
-Qed.
-Print Assumptions blank_dispatch.

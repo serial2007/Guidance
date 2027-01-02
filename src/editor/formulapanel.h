@@ -102,7 +102,7 @@ protected:
         return true;
       }
     }
-    return QPlainTextEdit::event(event);
+    return ViewportControl::event(event);
   }
   void keyPressEvent(QKeyEvent *event) override {
     const int key = event->key();

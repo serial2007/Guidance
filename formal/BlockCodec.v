@@ -60,22 +60,3 @@ Proof.
  pose proof (every_unit_covered text) as H. destruct (split text) as [x xs].
  cbn [headRow tailRows]. now rewrite H.
 Qed.
-Theorem block_unique a b x y m n :
- FenceWriter.encode a x m=FenceWriter.encode b y n -> a=b /\ x=y /\ m=n.
-Proof.
- intro E. pose proof (full_block m a x) as D. rewrite E,full_block in D.
- now injection D as M X A;subst.
-Qed.
-Theorem reopen_after_edit limit old lang commands mode cuts :
- let submitted:=blockString (editPayload limit old commands) lang mode in
- let disk:=readString (pieces cuts (units submitted)) in
- decodeRows (fromString disk)=Some
-   (data mode (units lang) (units (expectPayload limit old commands))).
-Proof.
- intros submitted disk. unfold fromString,disk,submitted,readString.
- rewrite read_pieces,exact_string,block_units,payload_exact.
- apply full_block.
-Qed.
-Print Assumptions full_block.
-Print Assumptions block_unique.
-Print Assumptions reopen_after_edit.

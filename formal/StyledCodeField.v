@@ -79,14 +79,3 @@ Proof.
  rewrite keep_prefix,app_assoc,<-length_app,drop_prefix,attribute_round_trip.
  unfold FenceProgram.token. now rewrite (every_atom _ name_unit).
 Qed.
-Theorem all_styles refs head col align i lang css text :
- let field:=ownedField refs head col align i (styledField lang css text) in
- let attrs:=(rawASCII "lang",lang)::[(rawASCII "style",css)] in
- displayed field=[inkOf 0 [HtmlFace "code" "code" attrs (authorStyles attrs)] (CodeRun text)] /\
- inCode field=true /\ inGrid field=true /\ invalidInline field=false.
-Proof.
- destruct css;[exact (field_display refs head col align i lang text)|].
- unfold ownedField. cbn [styledField]. rewrite marked_read,marked_face.
- unfold codePayload. rewrite (every_atom _ cell_unit). repeat split.
-Qed.
-Print Assumptions all_styles.

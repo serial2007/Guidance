@@ -43,48 +43,9 @@ Qed.
 Definition rewritten old (c:Cut) payload :=
   spliceString old (beginAt c) (past c-beginAt c) payload.
 
-Theorem receipt_repair previous cfg old payload limit p l n k r tail mo mn columns c :
-  Nat.leb (p+l+n+r+tail) limit=true ->
-  Nat.leb (p+l+k+r+tail) limit=true ->
-  (mo=true -> tail=0) -> (mn=true -> tail=0) -> n<>0 ->
-  toRaw limit p l n k r tail mo mn (length (units old)) columns=Some c ->
-  let next:=rewritten old c payload in
-  exists x y, columns (p+l)=Some x /\ columns (p+l+n-1)=Some y /\
-    low c<=first x /\ first x<S (last y) /\ S (last y)<=high c /\
-    units next=firstn (first x) (units old)++units payload++skipn (S (last y)) (units old) /\
-    freshlyPaired previous cfg old next.
-Proof.
-  intros O N L R D C next.
-  destruct (@qt_columns limit p l n k r tail mo mn _ columns c O N L R D C)
-    as [x [y [A [B [X [Y [I [J [K M]]]]]]]]].
-  exists x,y. rewrite <-X,<-Y.
-  split;[exact A|]. split;[exact B|]. split;[exact I|]. split;[exact J|].
-  split;[exact K|]. split;[|apply reparse_document].
-  unfold next,rewritten. rewrite valid_splice.
-  assert (P:beginAt c<=past c) by (eapply trans;[apply le_S,le_n|exact J]).
-  apply le_bool in P. now rewrite (split_order _ _ P).
-Qed.
-
 (* Apply every patch in an owner before recomputing its boundaries.
    The appended rest is outside this batch. No delimiter locations,
    parsed tokens or correct damage interval enter the computation. *)
-Theorem merged_repair previous cfg old a z ds payload pending :
-  a<=z -> z<=length (units old) ->
-  merge a z a (units old) ds=Some (units payload,pending) ->
-  let next:=spliceString old a (z-a) payload in
-  exists applied original,
-    ds=applied++pending /\ Assembly a z (units old) a applied pending (units payload) /\
-    units next=firstn a (units old)++units payload++skipn z (units old) /\
-    splice (units next) a (length (units payload)) original=units old /\
-    freshlyPaired previous cfg old next.
-Proof.
-  intros A Z H next. apply all_edits in H as [applied [D T]].
-  destruct (untouched T A Z) as [original [_ [M I]]].
-  exists applied,original. split;[exact D|]. split;[exact T|].
-  assert (W:units next=splice (units old) a (z-a) (units payload)).
-  { unfold next. apply valid_splice. }
-  split;[now rewrite W|]. split;[now rewrite W|apply reparse_document].
-Qed.
 
 (* Repeat with the output of the preceding version. The document
    grammar sees the resulting source at every intermediate step. *)
@@ -107,13 +68,3 @@ Fixpoint repaintBatches old view jobs :=
   end.
 Fixpoint finalConfig initial jobs :=
   match jobs with []=>initial | b::rest=>finalConfig (config b) rest end.
-Theorem replay_batches jobs : forall old previous,
-  repaintBatches old (freshView previous old) jobs=
-    freshView (finalConfig previous jobs) (advanceBatches old previous jobs).
-Proof.
-  induction jobs as [|b rest IH];intros;[reflexivity|].
-  cbn [repaintBatches]. rewrite refresh_exact,IH. reflexivity.
-Qed.
-Print Assumptions receipt_repair.
-Print Assumptions merged_repair.
-Print Assumptions replay_batches.

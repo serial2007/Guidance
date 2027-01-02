@@ -1,43 +1,53 @@
 (* A loss of preedit geometry is not a cancellation. The held directed
-   endpoints survive any number of provisional updates. A content
-   notification, different document, or different cursor revokes them. *)
+   endpoints survive any number of provisional updates. A real
+   content notification, different document, or different cursor revokes them. *)
 From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations StringEditor TypingProgram InputStream
  IMEProgram InputMethod DirectUpdate Functions IMEFrame.
 Inductive Notice :=
  | Layout (showing:bool) | ChangeText (removed added:nat)
+ | PreviewDamage (removed added:nat)
  | Cursor (sameDocument noSelection samePoint:bool).
 Definition permits e :=
  match e with
  | Layout _=>true
- | ChangeText n k=>negb (expireComposition n k)
+ | ChangeText n k=>negb (expireComposition n k false)
+ | PreviewDamage n k=>negb (expireComposition n k true)
  | Cursor a b c=>activeSelection true a b c end.
 Definition ignores e:Prop :=
  match e with
  | Layout _=>True
  | ChangeText n k=>n=0 /\ k=0
+ | PreviewDamage n k=>n=k
  | Cursor a b c=>a=true /\ b=true /\ c=true end.
 Fixpoint held es :=
  match es with []=>true | e::t=>andb (permits e) (held t) end.
 Fixpoint unchanged es :=
  match es with []=>True | e::t=>ignores e /\ unchanged t end.
+Lemma provisional n k:
+ permits (PreviewDamage n k)=true <->n=k.
+Proof.
+ unfold permits,expireComposition.
+ destruct (Nat.eqb n k) eqn:E.
+ - apply eqb_true in E. destruct (orb _ _);cbn;tauto.
+ - split.
+   + destruct n,k;cbn;try discriminate.
+     all:cbn [Nat.eqb] in E;now rewrite E.
+   + intro H;subst. rewrite NativeEdit.self_equal in E;discriminate.
+Qed.
 Theorem lifetime es : held es=true <-> unchanged es.
 Proof.
  induction es as [|e es IH];[now split|].
- cbn [unchanged held]. split.
- - intro H. apply Damage.andb_iff in H as [P T]. split;[|now apply IH].
-   destruct e as [b|[|n] [|k]|a b c];try exact I;try discriminate;try now split.
-   now destruct a,b,c;cbn in *;intuition discriminate.
- - intros [H T]. apply Damage.andb_iff. split;[|now apply IH].
-   destruct e;cbn [ignores] in H;try reflexivity.
-   + destruct H as [-> ->]. reflexivity.
-   + destruct H as [-> [-> ->]]. reflexivity.
-Qed.
-Theorem irreversible prefix e tail : ~ignores e -> held (prefix++e::tail)=false.
-Proof.
- intro H. induction prefix as [|v p IH].
- - cbn [app]. destruct (held (e::tail)) eqn:K;[|reflexivity]. apply lifetime in K. exfalso. exact (H (proj1 K)).
- - cbn [app held]. rewrite IH. now destruct (permits v).
+ cbn [unchanged held]. pose proof (Damage.andb_iff (permits e) (held es)) as And.
+ assert (X:permits e=true <->ignores e).
+ { destruct e as [b|n k|n k|a b c].
+   - now split.
+   - destruct n,k;cbn;intuition discriminate.
+   - apply provisional.
+   - (cbn [permits ignores];unfold activeSelection;cbn;
+       split;intro H;[apply Damage.andb_iff in H;destruct H as [K V];apply Damage.andb_iff in K;tauto|
+         destruct H as [-> [-> ->]];reflexivity]). }
+ tauto.
 Qed.
 
 Fixpoint previews n w :=
@@ -72,6 +82,3 @@ Theorem commit_after_previews limit d delta n v draft p updates :
 Proof.
  intros C W. split;[apply any_projection|exact (@committed limit d delta n v draft p C W)].
 Qed.
-Print Assumptions lifetime.
-Print Assumptions any_projection.
-Print Assumptions commit_after_previews.

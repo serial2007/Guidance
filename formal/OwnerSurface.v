@@ -18,9 +18,9 @@ Definition withCode mono a :=
  let open:=AuthoredFormat.attributes in
  match a with
  | AuthoredFormat.attributes _ _ l r y t title css _ _ size _ _ _ place
-      b i s u _ fore back align over=>
+      b i s u _ fore back align over ruby=>
    open false false l r y t title css [] false size [] [] [] place
-      b i s u mono fore back align over end.
+      b i s u mono fore back align over ruby end.
 Fixpoint twice n:=match n with 0=>0|S k=>S (S (twice k)) end.
 Fixpoint unpack n:=match n with
  | 0=>(false,0) | S 0=>(true,0)
@@ -46,7 +46,7 @@ Definition value k x:=match x with
  | AnchorStream.EmbeddedValue CodeStream.Unexpected=>[] end.
 Definition unitsOf t (x:StyledPayload.Ink):=value (style t (fst x)) (snd x).
 Definition structural code prior lang:=
- SemanticProgram.structure false code false prior false 0 0 false 0 0 lang [] None None.
+ SemanticProgram.structure false code false prior false 0 0 false 0 0 lang [] None None SemanticProgram.bareBlock.
 Definition body:=structural false false [].
 Definition Row:=(SemanticProgram.Structure*(list FragmentState.Glyph*FragmentState.Boundary))%type.
 Definition atRoot role gs:Row:=(role,(gs,FragmentState.RootBreak)).
@@ -56,7 +56,7 @@ Definition line t label prior text:Row:=
    objects. The first row owns the frame marker. Any further paragraphs
    in the same cell are ordinary paragraph breaks. *)
 Definition address r c code prior lang:=
- SemanticProgram.structure false code false prior false 0 0 false 0 0 lang [] (Some (r,c,1,1)) None.
+ SemanticProgram.structure false code false prior false 0 0 false 0 0 lang [] (Some (r,c,1,1)) None SemanticProgram.bareBlock.
 Definition inCell t r c edge payload:list Row:=
  match payload with
  | TablePayload.Narrative xs=>[(address r c false false [],(flat_map (unitsOf t) xs,edge))]
@@ -83,12 +83,12 @@ Definition exitRow:Row:=(body,([],FragmentState.CloseGrid)).
 Definition table t g:=
  let matrix:=TableDocument.matrix g in
  down t (length matrix) (length (TableDocument.align g)) 0 matrix++[exitRow].
-Definition heading n:=SemanticProgram.structure false false false false false n 0 false 0 0 [] [] None None.
-Definition ruler:=SemanticProgram.structure false false true false false 0 0 false 0 0 [] [] None None.
+Definition heading n:=SemanticProgram.structure false false false false false n 0 false 0 0 [] [] None None SemanticProgram.bareBlock.
+Definition ruler:=SemanticProgram.structure false false true false false 0 0 false 0 0 [] [] None None SemanticProgram.bareBlock.
 Definition listRole style marker depth status prior :=
- SemanticProgram.structure false false false false prior 0 status false 0 depth [] [] None (Some (style,marker)).
+ SemanticProgram.structure false false false false prior 0 status false 0 depth [] [] None (Some (style,marker)) SemanticProgram.bareBlock.
 Definition diagnostic :=
- SemanticProgram.structure true false false false false 0 0 false 0 0 [] [] None None.
+ SemanticProgram.structure true false false false false 0 0 false 0 0 [] [] None None SemanticProgram.bareBlock.
 Definition expand t item:list Row:=match item with
  | OwnerSequence.Item style marker depth status prior xs=>
    [atRoot (listRole style marker depth status prior) (flat_map (unitsOf t) xs)]
@@ -156,12 +156,7 @@ Proof.
    now rewrite at_index.
  - specialize (IH (pre++[(r,gs)])). rewrite length_app,comm,<-app_assoc in IH. exact IH.
 Qed.
-Theorem code_columns t k c mono :
- expose t body (character k mono c)=(c,None,Some mono).
-Proof.
- unfold expose,character,ink. cbn [FragmentState.face].
- rewrite recover_style. destruct (face t k). reflexivity.
-Qed.
+
 Theorem listing_rows t s lang :
  map (packet t) (expand t (OwnerSequence.Listing s lang))=
  let chars:=map (fun c=>(c,@None (bool*Text*Text*Text*bool),Some true)) in
@@ -178,5 +173,3 @@ Proof.
  cbn [expand map]. rewrite M. f_equal.
  induction (tailRows (split s));[reflexivity|]. cbn [map]. now rewrite M,IHl.
 Qed.
-Print Assumptions code_columns.
-Print Assumptions listing_rows.

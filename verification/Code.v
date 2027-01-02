@@ -13,21 +13,21 @@ Inductive Tag :=
  | Op_getelementptr | Op_load | Op_store | Op_trunc | Op_zext | Op_sext
  | Op_ptrtoint | Op_inttoptr | Op_extractvalue | Op_insertvalue
  | Op_atomic_load | Op_atomic_store | Op_rmw_add | Op_rmw_sub | Op_rmw_xchg | Op_rmw_or
- | Op_free | Op_uadd_overflow | Op_umul_overflow | Op_ctlz | Op_cttz
+ | Op_uadd_overflow | Op_umul_overflow | Op_ctlz | Op_cttz
  | Op_qt | Op_indirect | Op_call | Op_invoke | Op_landingpad | Op_resume | Op_ret
  | Op_br | Op_phi | Op_switch | Op_select | Op_unreachable
  | Op_copy | Op_move | Op_fill | Op_assume | Op_expect | Op_trap
  | Op_add | Op_sub | Op_mul | Op_sdiv | Op_udiv | Op_srem | Op_urem
  | Op_and | Op_or | Op_xor | Op_shl | Op_lshr | Op_ashr
  | Op_cmp_eq | Op_cmp_ne | Op_cmp_ult | Op_cmp_ule | Op_cmp_ugt | Op_cmp_uge
- | Op_cmp_slt | Op_cmp_sle | Op_cmp_sgt | Op_cmp_sge.
+ | Op_cmp_slt | Op_cmp_sle | Op_cmp_sgt | Op_cmp_sge | Op_fcmp | Op_tls | Op_fmath | Op_fpint | Op_library | Op_record | Op_catch | Op_narrow | Op_protect.
 Record Relocation:=relocation {
  table:Id; displacementBytes:Id; functionSymbol:Id; signature:Id; entry:Id
 }.
 Record Program:=program {
  count:Id; pointers:SText.string; binary:SText.string; tagOf:Id->Tag; relocations:list Relocation;
  (* ABI argument widths of the observed definitions, indexed by entry
-    and exit PC. An exit observes the structure-result pointer only. *)
+    and exit PC. Exits observe the indirect or direct result pointer. *)
  channels:list (Id*list Id)
 }.
 Record Arg:=arg {kind:Id; bits:Id; lo:Id; hi:Id}.

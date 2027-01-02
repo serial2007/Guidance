@@ -25,8 +25,9 @@ def source(m):
     expect(test,"singleCell")
     end=("+","after","added")
     expect(init(m["bodyGapSpelling"][9],"current"),("if","cell",("cell.cellAt","after"),("rect",)))
-    expect(init(m["bodyGapSpelling"][10],"singleCell"),("&&",("current.isValid",),
-           ("inside","after",end,("current.firstPosition",),("current.lastPosition",))))
+    expect(init(m["bodyGapSpelling"][10],"singleCell"),("&&",("&&",("current.isValid",),
+           ("inside","after",end,("current.firstPosition",),("current.lastPosition",))),
+           ("!",("this.ownsGrid",("*","cell"),"after",end))))
     value, separate, write=block["inner"]
     expect(init(value,"value"),("serializeCellSlice","cell","current","after",end,
                                   "this.page.pureMarkdown","Entity"))

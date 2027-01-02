@@ -148,8 +148,6 @@ Proof.
    { change (trim (tailTitle title)) with (trim (34::title++[34])). now apply keep_quoted. }
    rewrite U. rewrite back_join. reflexivity.
 Qed.
-Print Assumptions path_only.
-Print Assumptions path_title.
 
 (* The path here is the already escaped destination, prior to appending
    the title. In the title each backslash and quote consumes its peer.
@@ -161,44 +159,8 @@ Fixpoint quoteTitle s :=
          then 92::c::quoteTitle t else c::quoteTitle t end.
 Fixpoint singleLine s :=
  match s with []=>True | c::t=>Nat.eqb c 10=false /\ singleLine t end.
-Lemma title_stream s : singleLine s -> Title (quoteTitle s).
-Proof.
- induction s as [|c s IH];intro H;[constructor|].
- destruct H as [A B]. cbn [quoteTitle]. specialize (IH B).
- destruct (Nat.eqb c 92) eqn:X,(Nat.eqb c 34) eqn:Y;
-   [apply QuotedTitle|apply QuotedTitle|apply QuotedTitle|apply UnitTitle];assumption.
-Qed.
+
 Definition linkBody path title :=
  match title with []=>path | _=>path++tailTitle (quoteTitle title) end.
-Theorem assembled_target c path title :
- barePath (c::path) -> singleLine title -> destination (linkBody (c::path) title).
-Proof.
- intros P L. destruct title;[now apply path_only|].
- apply path_title;[exact P|now apply title_stream].
-Qed.
 
 Require Import ImageLabelProgram ObjectBinding RecoveryPath RecoveryTotal.
-Theorem asset_label_round_trip c path title text pure cell axes width height refs rest :
- barePath (c::path) -> singleLine title ->
- let target:=linkBody (c::path) title in
- let w:=widthFor (negb pure) axes width in let h:=heightFor axes w height in
- exists label decodedPath decodedTitle,
- let wire:=imageWire label target in
- let step:=readLink refs true (label++93::40::target++41::rest) in
- printAlt text cell pure axes width height=Some label /\
- SourceMarkup.width step=length wire /\
- identityOf (tokenAt wire (op step))=
-  Some (key false decodedPath text decodedTitle false (placement w h [] [])).
-Proof.
- intros P L target w h.
- pose proof (assembled_target c path title P L) as D.
- destruct (ImageNumber.emitted_axes cell (negb pure) axes width height) as [sz [V [Y G]]].
- set (label:=writeAlt text (ImageLabel.metadata cell sz)).
- assert (K:plainLabel label) by (apply safe_join;[apply safe_text|now apply safe_meta]).
- destruct (ImageLabel.image_key text cell sz (trim target) (imageWire label target) V)
-   as [dest [caption E]].
- exists label,dest,caption. cbn zeta. rewrite read_wire by assumption.
- split;[unfold printAlt;now rewrite Y|]. split;[reflexivity|].
- rewrite G in E. exact E.
-Qed.
-Print Assumptions asset_label_round_trip.

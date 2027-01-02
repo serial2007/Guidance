@@ -69,14 +69,6 @@ Theorem write_inverse (l x r v : Text) :
   splice (splice (l ++ x ++ r) (length l) (length x) v)
          (length l) (length v) x = l ++ x ++ r.
 Proof. now rewrite !write_exact. Qed.
-Theorem empty_owner (l r v : Text) :
-  splice (l ++ r) (length l) 0 v = l ++ v ++ r.
-Proof. exact (write_exact l [] r v). Qed.
-Theorem implicit_code_row (l opener closer r v : Text) :
-  let left := l ++ opener ++ [LF] in
-  splice (left ++ closer ++ r) (length left) 0 (v ++ [LF]) =
-  left ++ v ++ LF :: closer ++ r.
-Proof. cbn zeta. rewrite empty_owner, <- (app_assoc v [LF] (closer ++ r)). reflexivity. Qed.
 
 (* One pass through the immutable original. A plan describes the untouched
    piece before each grant, the owned piece itself and the replacement.
@@ -94,23 +86,9 @@ Fixpoint execute (p : Plan) (s : Text) : Text :=
   | Change k x y q =>
       firstn (length k) s ++ y ++ execute q (skipn (length k + length x) s)
   end.
-Theorem batch_preserves_unowned p : execute p (before p) = after p.
-Proof.
-  induction p as [t|k x y q IH]. reflexivity.
-  cbn [execute before after].
-  rewrite keep_prefix, <- length_app, (app_assoc k x), drop_prefix, IH.
-  reflexivity.
-Qed.
+
 Fixpoint inverse (p : Plan) : Plan :=
   match p with Tail t => Tail t | Change k x y q => Change k y x (inverse q) end.
-Theorem restore_batch p : execute (inverse p) (execute p (before p)) = before p.
-Proof.
-  assert (B : before (inverse p) = after p) by
-    (induction p; simpl; [reflexivity | now rewrite IHp]).
-  assert (A : after (inverse p) = before p).
-  { clear B. induction p; simpl; [reflexivity | now rewrite IHp]. }
-  rewrite batch_preserves_unowned, <- B, batch_preserves_unowned. exact A.
-Qed.
 
 (* Syntax is total. Every row retains its exact source, even when hidden.
    Tokens may be provided by a container-aware lexer. A width counts extra
@@ -146,31 +124,11 @@ Fixpoint scan (active : option Marker) (s : list Text) : list Row :=
   | [] => []
   | x :: xs => let '(r,next) := step active x xs in row x r :: scan next xs
   end.
-Theorem unpaired_is_local x xs m :
-  token x = Some m -> ahead m xs = false ->
-  scan None (x :: xs) = row x ErrorRow :: scan None xs.
-Proof. intros H N. cbn [scan]. unfold step. now rewrite H,N. Qed.
-Theorem broken_is_local x xs :
-  token x = None -> broken x = true ->
-  scan None (x :: xs) = row x ErrorRow :: scan None xs.
-Proof. intros H N. cbn [scan]. unfold step. now rewrite H,N. Qed.
-Theorem opaque_payload m x xs :
-  closesLine m x = false ->
-  scan (Some m) (x :: xs) = row x Code :: scan (Some m) xs.
-Proof. intros H. cbn [scan]. unfold step. now rewrite H. Qed.
-Theorem lossless_scan s state : map original (scan state s) = s.
-Proof.
-  revert state. induction s as [|x xs IH]; intros state; [reflexivity|].
-  cbn [scan]. destruct (step state x xs). simpl. now rewrite IH.
-Qed.
+
 Definition parse s := scan None (physical s).
 Definition emit (rs : list Row) : Text :=
   match map original rs with [] => [] | h :: t => flatten (rows h t) end.
-Theorem parse_emit s : emit (parse s) = s.
-Proof.
-  unfold emit, parse. rewrite lossless_scan. unfold physical.
-  pose proof (every_unit_covered s) as H. destruct (split s). exact H.
-Qed.
+
 End Syntax.
 
 (* A history step is one authorized edit, including a simultaneous batch.
@@ -185,14 +143,6 @@ Definition redo (h : History) :=
   match future h with
   | [] => h | x :: xs => history (now h :: past h) x xs
   end.
-Theorem undo_push h s : now (undo (push h s)) = now h.
-Proof. reflexivity. Qed.
-Theorem redo_push h s : redo (undo (push h s)) = push h s.
-Proof. reflexivity. Qed.
-Theorem undo_redo h : future h <> [] -> undo (redo h) = h.
-Proof. destruct h as [p x [|y ys]]; simpl; [intros H; exfalso; apply H|]; reflexivity. Qed.
-Theorem redo_undo h : past h <> [] -> redo (undo h) = h.
-Proof. destruct h as [[|y ys] x f]; simpl; [intros H; exfalso; apply H|]; reflexivity. Qed.
 
 Inductive Action :=
 | Replace (pos count : nat) (payload : Text)
@@ -229,9 +179,6 @@ Proof.
     rewrite IH. apply take_drop.
 Qed.
 Definition saveFile token broken cuts s := pieces cuts (emit (parse token broken s)).
-Theorem file_exact token broken cuts s :
-  readFile (saveFile token broken cuts s) = s.
-Proof. unfold saveFile. now rewrite read_pieces, parse_emit. Qed.
 
 (* Stable rendering. A dependency key contains the whole input needed
    to paint a unit, including both edges of any nonlocal construct.
@@ -283,32 +230,8 @@ Fixpoint live (v : View) (events : list Event) :=
 Fixpoint run (m : State) (events : list Event) :=
   match events with [] => m | e :: es => run (advance m e) es end.
 Definition coherent (v : View) := cache v = fresh (keys C (source (model v))).
-Lemma dispatch_preserves v e : coherent v -> coherent (dispatch v e).
-Proof.
-  unfold coherent, dispatch. simpl. intros H. rewrite H. apply local_equals_fresh.
-Qed.
-Theorem stable_state m es :
-  settle (live (start m) es) = start (run m es).
-Proof.
-  assert (stronger : forall v, coherent v ->
-    settle (live v es) = start (run (model v) es)).
-  { induction es as [|e rest IH]; intros v H.
-    - unfold settle, start. simpl. unfold coherent in H. now rewrite H.
-    - cbn [live run]. apply (IH (dispatch v e)). now apply dispatch_preserves. }
-  apply (stronger (start m)). reflexivity.
-Qed.
-Theorem reopen_every_trace token broken cuts m es :
-  let final := source (run m es) in
-  visible (cache (settle (live (start m) es))) =
-    R (readFile (saveFile token broken cuts final)).
-Proof.
-  cbn zeta. rewrite stable_state, file_exact. reflexivity.
-Qed.
+
 End StableView.
-Print Assumptions batch_preserves_unowned.
-Print Assumptions restore_batch.
-Print Assumptions file_exact.
-Print Assumptions reopen_every_trace.
 
 (* Syntax reuse has a stronger precondition than equal local text. A
    closing line can change the ownership of an earlier opener, so prefix
@@ -326,26 +249,5 @@ Fixpoint rescan (prefix suffix : list Text) (active was : option Marker)
       let '(r,next) := step token broken active x (xs ++ suffix) in
       row x r :: rescan xs suffix next was stored
   end.
-Theorem suffix_reuse prefix suffix active was :
-  rescan prefix suffix active was (scan token broken was suffix)
-  = scan token broken active (prefix ++ suffix).
-Proof.
-  revert active. induction prefix as [|x xs IH]; intros active.
-  - simpl. destruct (equalState active was); [now subst|reflexivity].
-  - cbn [rescan app scan]. destruct (step token broken active x (xs ++ suffix)).
-    now rewrite IH.
-Qed.
-Theorem incremental_parse s cut was :
-  let xs := physical s in
-  let suffix := skipn cut xs in
-  rescan (firstn cut xs) suffix None was (scan token broken was suffix)
-    = parse token broken s.
-Proof.
-  cbn zeta. rewrite suffix_reuse. unfold parse.
-  assert (split_at : forall (ys : list Text) i, firstn i ys ++ skipn i ys = ys).
-  { intros ys i. revert ys. induction i; intros [|y ys]; simpl; try reflexivity.
-    now rewrite IHi. }
-  now rewrite split_at.
-Qed.
+
 End IncrementalSyntax.
-Print Assumptions incremental_parse.

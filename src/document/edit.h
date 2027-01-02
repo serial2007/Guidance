@@ -681,6 +681,7 @@ public:
     int first, last; // Original glyph positions, if present.
     Grant grant;
     std::shared_ptr<const SourceFormat::OriginRuns::Writeback> annotation;
+    bool completeOwner = false;
   };
   // EditMethods.applyText and PlannedInput.one_owned_step.
   // Prepare privately. The callback can be rejected by the widget,
@@ -724,6 +725,9 @@ private:
       } else {
         it->grant.first = qBound(qsizetype(0), it->grant.first, ceiling);
         it->grant.last = qBound(qsizetype(0), it->grant.last, ceiling);
+        // Reserve this owner before processing earlier glyph-only gaps.
+        // The forward pass cannot return bytes already consumed on the left.
+        if (it->completeOwner) ceiling=it->grant.first;
       }
     }
     qsizetype floor = 0;
@@ -782,6 +786,19 @@ private:
         grants.append({x,end});
         rawRanges.append({x,end-x,y,newEnd-y});
         return;
+      }
+      // Prefer a complete old owner over two inferred glyph columns.
+      // The new text never supplies an endpoint in the physical source.
+      if (map && !map->owners.isEmpty() && map->plain==before) {
+        const auto owner=map->ownerAt(x,end);
+        if (owner) {
+          const Grant interval{owner->first,owner->second};
+          if (recovery)
+            recovery->append({{x,end-x,y,newEnd-y},-1,-1,interval,{},true});
+          else
+            grants.append(interval);
+          return;
+        }
       }
       // Both retained neighbours keep their complete spelling. This
       // narrows the grant even when an entity or escape spans many

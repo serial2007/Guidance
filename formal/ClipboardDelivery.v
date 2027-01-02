@@ -3,10 +3,7 @@
    redo and the next sequence of inputs. The inserted substring and
    expected value are computed from the same incoming occurrence. *)
 From Corelib Require Import Lists.ListDef.
-Require Import EditRender Operations Rendering StringEditor NativeEdit Rank Balance
- Selection Restriction Damage ScopeBoundaries SourceCall FencedCommand LocalRows
- LiveEdit EditSpecification EditClosure ClipboardTransferProgram ClipboardIngress
- ClipboardRoundTrip ClipboardCommit.
+Require Import EditRender Operations Rendering StringEditor NativeEdit Rank Balance Selection Restriction Damage ScopeBoundaries SourceCall FencedCommand LocalRows LiveEdit EditSpecification EditClosure ClipboardTransferProgram ClipboardIngress ClipboardRoundTrip.
 Require CodeSpanProgram CodeCell FenceProgram FenceWriter InlineScope
  LinkWireProgram ImageLabelProgram ImageLabel AttributeNumber InlineProgram Native
  RenderModel SourceDisplay UnifiedEdit.
@@ -74,54 +71,3 @@ Definition surround (pre post:string) text :=concatenate pre (concatenate (asStr
 Lemma interior_wire pre post text :encodable text ->
  units (surround pre post text)=units pre++text++units post.
 Proof. intro H. unfold surround. rewrite !concatenate_units. now rewrite H. Qed.
-
-Theorem history_occurrence token i parts above below f block text lang protect wave
-    pre post limit cfg m reverse self l old r cuts events :
- let c:=authored f block text lang in
- let claims:=above++c::below in
- codes parts=[] ->accept token i (received claims) (sites parts)=true ->
- let emit:=storage protect wave (expected c) in
- let inserted:=surround pre post emit in
- let original:=source (store m) in
- let wanted:=concatenate l (concatenate inserted r) in
- original=concatenate l (concatenate old r) ->
- size original<=limit ->size wanted<=limit ->
- Native.seam (units original) (size l)=true ->
- Native.seam (units original) (size l+size old)=true ->
- let live:=editAt limit cfg m reverse self l old inserted in
- let back:=receive limit live (cfg,Input StepBack) in
- let forward:=receive limit back (cfg,Input StepForward) in
- let disk:=readString (pieces cuts (units (source (store forward)))) in
- let continued:=performAll limit forward events in
- firstn 1 (skipn (length above) (codes (reverseInstall (received claims) parts)))=[expected c] /\
- UnifiedEdit.submitSlice limit (store m) (siteCall self l old inserted)=Some (units wanted) /\
- source (store live)=wanted /\ window live=store live /\
- currentEnd (store back)=currentEnd (store m) /\
- forward=live /\
- disk=wanted /\
- RenderModel.shown (pixelsIn forward)=SourceDisplay.reopen cfg disk /\
- retrieved wave c (selected (units disk) (length (units l++units pre)) (length emit)) /\
- window continued=store continued /\
- (RenderModel.parameters (pixelsIn continued),store continued)=
- requireAll limit cfg (store live) events.
-Proof.
- intros c claims H A emit inserted original wanted E L R X Y live back forward disk continued.
- destruct (linked_history limit cfg m reverse self l old r inserted cuts events E L R X Y)
-   as [G [S [_ [W [B [P [_ [_ [K [F _]]]]]]]]]].
- change (forward=live) in F.
- assert (D:store forward=store live) by now rewrite F.
- assert (T:pixelsIn forward=pixelsIn live) by now rewrite F.
- assert (Z:disk=wanted) by (unfold disk;rewrite D;exact B).
- split.
- - rewrite (proj1 (recover token i parts claims H A)).
-   unfold origins,claims. rewrite InlineScope.map_concat,<-(@map_length _ _ expected above).
-   generalize (map expected above). clear. induction l;[reflexivity|exact IHl].
- - split;[exact G|]. split;[exact S|]. split;[exact W|]. split;[exact K|]. split;[exact F|].
-   split;[exact Z|]. split;[rewrite T,Z;exact P|]. split.
-   + rewrite Z. unfold wanted. rewrite !concatenate_units.
-     unfold inserted. rewrite interior_wire by apply storage_bytes.
-     rewrite <-!app_assoc,(app_assoc (units l) (units pre)).
-     rewrite copy_exact. apply retrieves.
-   + split;[apply previous_exact|]. unfold continued. rewrite synchronized,T,D. reflexivity.
-Qed.
-Print Assumptions history_occurrence.

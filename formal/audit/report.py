@@ -13,7 +13,7 @@ import shutil
 import subprocess
 
 HERE = Path(__file__).resolve().parent
-ROOT = "IntentTrace.from_open"
+from .root import ROOT, inventory
 
 
 def extract(out, modules):
@@ -34,18 +34,7 @@ def extract(out, modules):
 
 
 def load_terms(out, modules):
-    proofs = {}
-    for name in modules:
-        raw = (out / (name+".v")).read_bytes()
-        for line in (out / (name+".glob")).read_text().splitlines():
-            if not line.startswith("prf "):
-                continue
-            _, span, namespace, ident = line.split()
-            path = ".".join(x for x in (name, namespace, ident) if x != "<>")
-            start = int(span.split(":")[0])
-            if path in proofs:
-                raise ValueError("duplicate theorem "+path)
-            proofs[path] = {"line": raw.count(b"\n", 0, start)+1, "module":name}
+    proofs = inventory(out,modules)
     constants = {}
     def names(text):
         return text.split(",") if text else []
@@ -177,7 +166,7 @@ def contracts_csv(dest, constants):
 
 
 def connect(proofs, constants):
-    def follow(start):
+    def follow(start, types=False):
         seen, pending = set(), list(start)
         while pending:
             key = pending.pop()
@@ -185,13 +174,13 @@ def connect(proofs, constants):
                 continue
             seen.add(key)
             if key not in proofs:
-                pending.extend(constants[key]["type"])
+                if types: pending.extend(constants[key]["type"])
                 pending.extend(constants[key]["body"])
         return sorted(seen & proofs.keys())
     for key, entry in proofs.items():
         term = constants[key]
-        entry.update(inType=follow(term["type"]), inBody=follow(term["body"]), users=[])
-        entry["needs"] = sorted(set(entry["inBody"] + entry["inType"]))
+        entry.update(inType=follow(term["type"],True), inBody=follow(term["body"]), users=[])
+        entry["needs"] = entry["inBody"]
     for key, entry in proofs.items():
         for other in entry["needs"]:
             proofs[other]["users"].append(key)

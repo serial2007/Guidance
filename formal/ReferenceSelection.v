@@ -5,8 +5,7 @@
 From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations Rank Balance StringEditor Restriction Damage
  SourceLex ReferenceProgram ReferenceSearch.
-Require InlineScope CallbackProgram CallbackRows SourceBlocks ParserBytesProgram
- ParserBytes ParserPositions References ScopeBoundaries DelimiterCuts.
+Require InlineScope CallbackProgram SourceBlocks ParserBytesProgram ParserBytes ParserPositions References ScopeBoundaries DelimiterCuts.
 
 Lemma delimiter_join x y :
  marker (x++LF::y)=orb (marker x) (marker y).
@@ -34,11 +33,7 @@ Qed.
 Lemma markerless ls k n : k<=n -> marker (textOf (firstn n ls))=false ->
  marker (textOf (firstn k ls))=false.
 Proof. intro L. induction L;auto using shrink. Qed.
-Lemma limit_bound ls : limit ls<=length ls.
-Proof.
- induction ls as [|h t IH];[apply le_n|].
- cbn [limit length]. destruct (invisible h);auto using le_n_S,le_0_n.
-Qed.
+
 Lemma starts_invisible h : head h=true -> invisible h=true.
 Proof.
  unfold head,invisible,blank. destruct (ink h);[discriminate|].
@@ -135,14 +130,6 @@ Proof.
    cbn [limit]. rewrite I. apply IH. exact (trans (skip_n (limit t) t) L).
 Qed.
 
-Lemma published_rank read h t k :
- head h=true -> Valid read (h::t) k ->
- (forall n,Valid read (h::t) n -> n<=k) -> select read (h::t)=k.
-Proof.
- intros H V M. destruct (select_exact read h t H) as [N G].
- assert (B:select read (h::t)<>0) by (intro Z;exact (proj1 N Z k V)).
- destruct (G B) as [A P]. apply both_way;[apply M|apply P];assumption.
-Qed.
 Theorem harvest_unique read ls out :
  Collect read ls out -> forall other,Collect read ls other -> out=other.
 Proof.
@@ -172,5 +159,3 @@ Proof.
  pose proof (all_accepted _ _ _ H) as A. split;[exact A|].
  rewrite (proj1 (References.context_exact (fun _=>[]) out)). now rewrite A.
 Qed.
-Print Assumptions longest_exact.
-Print Assumptions declarations_from_source.

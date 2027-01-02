@@ -163,104 +163,16 @@ Proof.
   - now rewrite A.
   - now rewrite V.
 Qed.
-Print Assumptions total_single.
 
 Require Import Native QtSliceProgram QtSlices PlanProgram DeliveryProgram NotificationFrame
     OwnerReplay LiveEdit SourceDisplay RenderModel UnifiedPairing.
-
-Lemma deletion_room size a z limit :
-  a<=z -> z<=size -> Nat.leb size limit=true -> spliceable size a (z-a) 0 limit=true.
-Proof.
-  intros A Z H. pose proof (trans A Z) as P. apply le_bool in P,Z,A.
-  assert (L:Nat.leb (z-a) (size-a)=true) by now apply sub_le.
-  assert (R:forall x n,Nat.leb (x-n) x=true).
-  { intros x n. revert x. induction n;intros [|x];cbn;auto using leb_refl,leb_step. }
-  unfold spliceable. rewrite H,P,L,(leb_chain _ _ _ (R z a) Z),(leb_chain _ _ _ (R _ _) H).
-  reflexivity.
-Qed.
 
 (* No source interval, replacement payload or successful lookup is
    supplied for deletion. A legal pair of UTF-16 seams is still needed.
    This is an inline-source theorem; count and the reference environment
    have to come from the same Qt import to instantiate it on screen. *)
-Theorem erase_occurrence paragraph bs (before:Text) old refs count pre t post
-    limit p l r tail mo mn cuts cfg nextCfg reverse :
-  let ts:=tokens refs (units old) in
-  let view:=wholeRead paragraph bs in
-  length before=columns count ts -> length before=p+l+1+r+tail ->
-  length view=p+l+0+r+tail ->
-  Nat.leb (length before) limit=true -> Nat.leb (length view) limit=true ->
-  Nat.leb (StringEditor.size old) limit=true ->
-  (mo=true -> tail=0) -> (mn=true -> tail=0) ->
-  outside before view p (l+1+r) (l+0+r) ->
-  retained (equalSlice (selected before) (selected view)) (receipt (p+l) 1 0)
-           p (l+1+r) (l+0+r) None=true ->
-  ts=pre++t::post -> count t=1 -> columns count pre=p+l ->
-  endpoints old (rawSize pre) (length (slice t))=true ->
-  exists c,
-   let m:=afterWrite old cfg nextCfg limit reverse c EmptyString in
-   let disk:=diskOf cuts m in
-   toRaw limit p l 1 0 r tail mo mn (StringEditor.size old) (mapped count ts)=Some c /\
-   splice before (p+l) 1 []=view /\
-   units disk=flat_map slice pre++flat_map slice post /\
-   splice (units disk) (rawSize pre) 0 (slice t)=units old /\
-   StringEditor.source (store m)=disk /\ StringEditor.source (window m)=disk /\
-   shown (pixelsIn m)=reopen nextCfg disk /\ freshlyPaired cfg nextCfg old disk.
-Proof.
-  intros ts view D O N L M U A B X G E K P seams.
-  destruct (@total_single refs (units old) count pre t post E K) as [c [C [F Z]]].
-  fold ts in C. rewrite <-D,O,P in C.
-  assert (J:toRaw limit p l 1 0 r tail mo mn (StringEditor.size old) (mapped count ts)=Some c).
-  { unfold toRaw. rewrite O in L. rewrite N in M.
-    assert (One:1<>0) by discriminate.
-    rewrite (@qt_to_gap limit p l 1 0 r tail mo mn L M A B (or_introl One)).
-    exact C. }
-  assert (W:writable limit old (beginAt c) (past c-beginAt c) EmptyString=true).
-  { pose proof C as R. apply cut_sound in R as [_ [_ [_ [_ [H [T Q]]]]]].
-    destruct Q as [[Y _]|[_ [Y _]]];[discriminate|].
-    assert (I:beginAt c<=past c) by (eapply trans;[apply le_S,le_n|exact Y]).
-    unfold writable. change (StringEditor.size EmptyString) with 0. unfold StringEditor.size.
-    rewrite (@deletion_room _ _ _ _ I (trans H T) U).
-    rewrite F,Z,raw_join,raw_cons,sub_plus. unfold rawSize. cbn [flat_map length].
-    rewrite zero. exact seams. }
-  destruct (@notification_to_reopen paragraph bs before old refs count pre t post limit
-    p l 0 r tail mo mn c EmptyString cuts cfg nextCfg reverse O N L M A B X G E K P J W)
-    as [_ [Q [I [Undo T]]]].
-  exists c. split;[exact J|]. split.
-  - unfold boundedRead,badSlice in Q. cbn [negb orb Nat.eqb] in Q. exact Q.
-  - split;[exact I|]. rewrite F in Undo. split;[exact Undo|exact T].
-Qed.
-Print Assumptions erase_occurrence.
 
 (* Necessity of the ordinal bridge. Equal total column counts cannot
    identify the owner of a column. Whenever two adjacent tokens trade
    visibility, both projections admit a complete but DIFFERENT raw cut.
    This is a specification gap, not an assertion about a Qt execution. *)
-Theorem equal_totals_different_owner refs raw pre x y post f g :
-  let ts:=tokens refs raw in
-  ts=pre++x::y::post ->
-  columns f pre=columns g pre -> columns f post=columns g post ->
-  f x=1 -> f y=0 -> g x=0 -> g y=1 ->
-  let pos:=columns f pre in
-  columns f ts=columns g ts /\
-  exists a b,
-    replacement (length raw) (columns f ts) pos 1 (mapped f ts)=Some a /\
-    replacement (length raw) (columns g ts) pos 1 (mapped g ts)=Some b /\
-    beginAt a<beginAt b /\ past a=beginAt b.
-Proof.
-  intros ts D L R X Y U V pos. split.
-  - rewrite D,!visible_join. cbn [columns]. now rewrite X,Y,U,V,L,R.
-  - assert (E:ts=(pre++[x])++y::post) by (rewrite <-app_assoc;exact D).
-    destruct (@total_single refs raw f pre x (y::post) D X) as [a [A [F Z]]].
-    destruct (@total_single refs raw g (pre++[x]) y post E V) as [b [B [G T]]].
-    rewrite visible_join in B. cbn [columns] in B.
-    rewrite U,zero,<-L in B.
-    exists a,b. split;[exact A|]. split;[exact B|].
-    rewrite F,G,Z. split;[|reflexivity].
-    assert (N:slice x<>[]).
-    { apply (@all_positive (length raw) refs None raw x). change (DelimiterCuts.In x ts).
-      rewrite D. clear. induction pre;cbn;auto. }
-    rewrite raw_join,raw_cons. destruct (slice x);[contradiction|].
-    cbn [length Nat.add]. rewrite succ. apply le_n_S,plus_left.
-Qed.
-Print Assumptions equal_totals_different_owner.

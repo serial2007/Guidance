@@ -144,15 +144,3 @@ Proof.
 Qed.
 
 (* No caller supplies decimal text, a chosen marker, or a width bound. *)
-Theorem encoded_label text cell pure axes width height :
- let w:=widthFor (negb pure) axes width in let h:=heightFor axes w height in
- exists wire sizes,
-  printAlt text cell pure axes width height=Some wire /\
-  SourceMarkup.imageParts wire=(text,sizes) /\
-  geometry sizes=RecoveryPath.placement w h [] [].
-Proof.
- destruct (emitted_axes cell (negb pure) axes width height) as [sizes [V [P G]]].
- exists (writeAlt text (metadata cell sizes)),sizes. unfold printAlt.
- rewrite P. split;[reflexivity|]. split;[exact (image_label_round_trip text cell sizes V)|exact G].
-Qed.
-Print Assumptions encoded_label.

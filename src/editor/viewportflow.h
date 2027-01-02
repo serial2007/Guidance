@@ -221,7 +221,7 @@ class FlowLeaf final {
   int start = 0, limit = 0, prefix = 0;
   bool cutTop = false, cutBottom = false;
   qreal origin = 0, advance = 0;
-  bool composing = false, readings = false, hasFormula = false;
+  bool composing = false, readings = false, hasFormula = false, objects = false;
   bool frames = false, canRewrap = false, tabs = false, hasCode = false;
   QVector<TablePlacement> placements;
   bool matchesTables(const QTextDocument *source) const {
@@ -299,7 +299,6 @@ class FlowLeaf final {
     paint.rootFrame()->setFrameFormat(doc->rootFrame()->frameFormat());
     QTextCursor out(&paint);
     QHash<const QTextList *, QTextList *> groups;
-    bool objects = false;
     const auto last = doc->findBlockByNumber(blocks.end-1);
     // A table is copied atomically with its frame markers. Otherwise
     // resolve each format once, as the projected text is constructed.
@@ -495,7 +494,7 @@ class FlowLeaf final {
     }
     if (dirty)
       paint.markContentsDirty(0, limit + 1);
-    if (readings)
+    if (readings || objects)
       Ruby::arrange(&paint, localBlock(range.first), paint.findBlockByNumber(count));
     layout->documentSize();
     for (auto projected = paint.begin(); projected.isValid() && projected.blockNumber() < count;
@@ -547,7 +546,7 @@ public:
   }
   QFont readingFont(int position) const { return Ruby::readingFont(formatAt(position), &paint); }
   QList<Ruby::Row> readingRows(int n) const {
-    return readings && range.contains(n) ? Ruby::rows(localBlock(n).blockFormat()) : QList<Ruby::Row>{};
+    return (readings || objects) && range.contains(n) ? Ruby::rows(localBlock(n).blockFormat()) : QList<Ruby::Row>{};
   }
   QRectF readingBounds(const QTextCursor &c, QPointF point) const {
     if (!readings || c.selectionStart() < position() || c.selectionEnd() > start+limit)

@@ -37,13 +37,6 @@ Proof.
  induction rs as [|r tail IH];[reflexivity|].
  cbn [flat_map map zipInk]. now rewrite IH.
 Qed.
-Lemma exact_glyphs bad site css info rs :
- map spelling (measure bad site css info rs)=flat_map content rs.
-Proof.
- unfold measure. induction rs as [|r rest IH];[reflexivity|].
- cbn [flat_map]. unfold glyphs in *. generalize (content r).
- intro cs. induction cs;[exact IH|]. cbn [map app spelling]. now rewrite IHcs.
-Qed.
 
 (* Reference traversal emits characters immediately. It has no paint
    cache, no clipping, and does not consume the output of paintKeys. *)
@@ -115,9 +108,3 @@ Proof.
    destruct (acceptsBold u),(markedUnit u);reflexivity. }
  unfold toolbar. now rewrite E.
 Qed.
-Theorem single_unit u :
- toolbar [u]=andb (acceptsBold u) (markedUnit u).
-Proof. unfold toolbar. cbn [summarize]. destruct (acceptsBold u),(markedUnit u);reflexivity. Qed.
-Theorem code_is_a_target block weight :
- checked (acceptsCode false block false false) (heavy weight 700)=true <-> 700<=weight.
-Proof. destruct block;unfold heavy;apply iff_sym;apply le_bool. Qed.

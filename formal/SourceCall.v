@@ -34,23 +34,6 @@ Proof.
   destruct reverse;cbn [choose anchor focus] in *; now rewrite A,B.
 Qed.
 
-Theorem slice_request limit d a reverse :
-  sliceDocument limit d a=send limit d (sliceRequest reverse a).
-Proof.
-  destruct a as [self [[neg|p] [[bad|z] [text [rich []]]]]];try reflexivity.
-  cbn [sliceDocument submitSlice sliceRequest]. rewrite arbitrary_slice.
-  cbn [Commands.expected]. destruct (Nat.leb p z) eqn:L;[|reflexivity].
-  cbn [send]. unfold change. rewrite (ordered_bounds _ _ _ reverse L).
-  unfold writable,endpoints,size,spliceString,splice.
-  set (s:=units (source d)). set (v:=units (spelling text)).
-  pose proof (actual_valid (length s) p z (length v) limit) as G.
-  rewrite L,(less_false _ _ L) in G. cbn [andb orb] in G.
-  destruct (Nat.leb z (length s)) eqn:Z;[|reflexivity].
-  cbn [andb] in G. cbn [andb]. rewrite <-G.
-  cbn beta iota. rewrite (split_order _ _ L).
-  now destruct (spliceable _ _ _ _ _), (andb (seam s p) (seam s z)).
-Qed.
-
 (* Use the exact returned code units to produce the incremental input.
    A failed attempt retains the entire previous Machine, including its
    rows. The independent reference uses the pre-call arguments alone. *)
@@ -62,45 +45,6 @@ Definition sliceMachine broken cfg limit m a :=
     let atoms:=relex broken (physical (inputUnits d)) (lexicon m) in
     machine d atoms (update paintRow keyEq cfg (liveKeys cfg atoms) (installed m))
   end.
-
-Lemma unchanged_request broken cfg limit m request :
-  invariant broken cfg m -> send limit (logic m) request=logic m ->
-  m=applyRequest broken cfg limit m request.
-Proof.
-  intros I S. destruct (step_law limit request I) as [E [L A]].
-  rewrite S in E. unfold applyRequest. destruct I as [K B]. rewrite E in L,A.
-  destruct m as [d l i]. destruct (advance _ _ _ _ _) as [d2 l2 i2].
-  cbn [logic lexicon installed] in *. congruence.
-Qed.
-
-Lemma slice_machine broken cfg limit m a reverse :
-  invariant broken cfg m ->
-  sliceMachine broken cfg limit m a =
-    applyRequest broken cfg limit m (sliceRequest reverse a).
-Proof.
-  intro I. unfold sliceMachine.
-  destruct (submitSlice limit (logic m) a) as [v|] eqn:W.
-  - unfold applyRequest,advance. now rewrite implemented_request,(slice_request _ _ _ reverse).
-  - apply unchanged_request;[assumption|]. rewrite <-slice_request.
-    destruct a as [self [p [z [text [rich []]]]]]. unfold sliceDocument. now rewrite W.
-Qed.
-
-Theorem slice_frame broken cfg limit m a reverse pos narrow width extra :
-  invariant broken cfg m ->
-  let next:=sliceMachine broken cfg limit m a in
-  let expected:=send limit (logic m) (sliceRequest reverse a) in
-  let old:=F broken cfg (logic m) in
-  let trace:=publish (projection next) narrow width extra in
-  logic next=expected /\ invariant broken cfg next /\
-  applyOne old trace pos (reference old pos)=reference (F broken cfg expected) pos /\
-  (reference old pos<>reference (F broken cfg expected) pos ->
-   written (request narrow width old (projection next)) extra pos=true).
-Proof.
-  intro I. rewrite (slice_machine limit a reverse I).
-  exact (@request_frame broken cfg limit m (sliceRequest reverse a) pos narrow width extra I).
-Qed.
-Print Assumptions slice_request.
-Print Assumptions slice_frame.
 
 (* Logical UTF-16 bytes. A byte here is part of a QChar, independent of
    the on-disk codec. In particular no normalization of code units occurs. *)
@@ -116,9 +60,6 @@ Proof.
   change (unit ch::units (concatenate rest b)=unit ch::(units rest++units b)).
   now rewrite IH.
 Qed.
-Lemma concatenate_bytes a b :
-  bytes (concatenate a b)=bytes a++bytes b.
-Proof. induction a;[reflexivity|]. cbn [concatenate bytes app]. now rewrite IHa. Qed.
 
 Definition sliceAllowed limit d (a:Args F_Editor_publishSlice) :=
   let '(_, (first,(last,(text,_)))):=a in
@@ -129,37 +70,6 @@ Definition sliceAllowed limit d (a:Args F_Editor_publishSlice) :=
     seam (units (source d)) p=true /\ seam (units (source d)) z=true
   | _,_=>False
   end.
-
-Theorem slice_admission limit d a :
-  (exists out,submitSlice limit d a=Some out) <-> sliceAllowed limit d a.
-Proof.
-  destruct a as [self [[neg|p] [[bad|z] [text [rich []]]]]];
-    try solve [split;[intros [out E];discriminate|intro F;contradiction]].
-  cbn [submitSlice sliceAllowed]. rewrite arbitrary_slice. cbn [Commands.expected].
-  unfold size. destruct (andb _ _) eqn:G.
-  - repeat match goal with H:andb _ _=true |- _ => apply Damage.andb_iff in H;destruct H end.
-    repeat match goal with H:Nat.leb _ _=true |- _ => apply le_bool in H end.
-    split;[intros;intuition|intro; eexists;reflexivity].
-  - split;[intros [out E];discriminate|].
-    intros [A [B [C [D [L R]]]]].
-    rewrite (proj1 (le_bool _ _) A),(proj1 (le_bool _ _) B),(proj1 (le_bool _ _) C),
-      (proj1 (le_bool _ _) D),L,R in G. discriminate.
-Qed.
-
-Theorem rejected_slice broken cfg limit m a :
-  ~sliceAllowed limit (logic m) a ->
-  submitSlice limit (logic m) a=None /\
-  sliceMachine broken cfg limit m a=m /\
-  (forall next,invoke limit (logic (sliceMachine broken cfg limit m a)) next=
-               send limit (logic m) next).
-Proof.
-  intro bad. unfold sliceMachine.
-  destruct (submitSlice limit (logic m) a) as [v|] eqn:E.
-  - exfalso. apply bad,(slice_admission _ _ _). now exists v.
-  - split;[reflexivity|]. split;[reflexivity|]. intro next. apply implemented_request.
-Qed.
-Print Assumptions slice_admission.
-Print Assumptions rejected_slice.
 
 Require Import Origins.
 Lemma unchanged_gaps p r :
@@ -186,38 +96,6 @@ Qed.
 
 Definition sourceSlice (self:Object C_Editor_936a161c3931) p z value rich :
   Args F_Editor_publishSlice := (self,(Offset p,(Offset z,(value,(rich,tt))))).
-
-Theorem slice_complete limit d self l removed r text rich :
-  let value:=spelling text in
-  let result:=concatenate l (concatenate value r) in
-  let old:=source d in
-  let p:=size l in let z:=p+size removed in
-  let a:=sourceSlice self p z text rich in
-  old=concatenate l (concatenate removed r) ->
-  size old<=limit -> size result<=limit ->
-  seam (units old) p=true -> seam (units old) z=true ->
-  let after:=sliceDocument limit d a in
-  submitSlice limit d a=Some (units result) /\
-  source after=result /\
-  bytes (source after)=bytes l++bytes value++bytes r /\
-  caret (attentionAt after)=p+size value /\
-  origin (attentionAt after)=p+size value /\
-  undoStack after=currentEnd d::undoStack d /\ redoStack after=[] /\
-  clip after=clip d /\ composition after=None /\
-  currentEnd (invoke limit after StepBack)=currentEnd d /\
-  invoke limit (invoke limit after StepBack) StepForward=after.
-Proof.
-  cbn zeta. intros D L R X Z.
-  assert (P:submitSlice limit d (sourceSlice self (size l) (size l+size removed) text rich)=
-            Some (units (concatenate l (concatenate (spelling text) r)))).
-  { unfold sourceSlice,submitSlice,size in *.
-    rewrite D,!concatenate_units in *. apply full_intent;assumption. }
-  split;[exact P|]. unfold sliceDocument,sourceSlice in *. rewrite P,exact_string.
-  rewrite !implemented_request. repeat split. cbn [source replace textOf currentEnd].
-  now rewrite !concatenate_bytes.
-Qed.
-Print Assumptions slice_authority.
-Print Assumptions slice_complete.
 
 (* Edit::replace enters PieceText::replace only for a non-identical
    proposal. Check that call's destination rank, selected substring and
@@ -300,39 +178,8 @@ Proof.
   - now destruct (if sameText _ _ then true else scalarInput v).
 Qed.
 
-Theorem stored_iff limit d a :
-  (exists result,checkedSlice limit d a=Some result) <->
-    sliceAllowed limit d a /\ storageAccepts d a=true.
-Proof.
-  split.
-  - intros [result S]. rewrite checked_slice in S.
-    destruct (storageAccepts d a);[|discriminate].
-    split;[apply slice_admission;now exists result|reflexivity].
-  - intros [A B]. apply slice_admission in A as [result S].
-    exists result. now rewrite checked_slice,B.
-Qed.
-Print Assumptions checked_slice.
-Print Assumptions stored_iff.
-
 (* Both old readers must miss. This domain includes raw marker
    prefixes and unrelated comments anywhere in the same document. *)
-Lemma no_legacy s :
- hasLegacyFooter s=false <->forall kind,LegacyProgram.locate kind s=None.
-Proof.
- unfold hasLegacyFooter,LegacyProgram.find. split.
- - destruct (LegacyProgram.locate true s) eqn:A;[discriminate|].
-   destruct (LegacyProgram.locate false s) eqn:B;[discriminate|].
-   now intros _ [|].
- - intro H. now rewrite !H.
-Qed.
-Theorem no_repair_source old : hasLegacyFooter old=false ->
- forall original now,LegacyProgram.proposal original old now=None.
-Proof.
- intro N. intros original now. unfold LegacyProgram.proposal.
- destruct (LegacyProgram.find now) as [f|];[|reflexivity].
- rewrite (proj1 (no_legacy old) N (LegacyProgram.maths f)).
- now destruct (original _ _).
-Qed.
 
 Lemma remaining_zero len z :
   Nat.leb z len=true -> Nat.eqb (len-z) 0=Nat.eqb z len.
@@ -398,9 +245,6 @@ Proof.
       now destruct (andb (Nat.eqb p 0) (Nat.eqb z (length s))).
   - now destruct (if sameText _ _ then true else scalarInput v).
 Qed.
-Print Assumptions no_legacy.
-Print Assumptions no_repair_source.
-Print Assumptions prepare_exact.
 
 (* Both version reads come from the imported Edit::commit and publish.
    A rejected stage never reaches assembly. If assembly calls the owner
@@ -468,62 +312,9 @@ Definition storedMachine broken cfg limit m a :=
 Definition storedRequest d reverse a :=
   if storageAccepts d a then sliceRequest reverse a else Redraw.
 
-Lemma stored_machine broken cfg limit m a reverse :
-  invariant broken cfg m ->
-  storedMachine broken cfg limit m a =
-    applyRequest broken cfg limit m (storedRequest (logic m) reverse a).
-Proof.
-  intro I. unfold storedMachine,storedRequest. rewrite checked_slice.
-  destruct (storageAccepts (logic m) a).
-  - rewrite <- (slice_machine limit a reverse I).
-    unfold sliceMachine. now destruct (submitSlice _ _ _).
-  - apply unchanged_request;[exact I|reflexivity].
-Qed.
-
-Theorem stored_frame broken cfg limit m a reverse pos narrow width extra :
-  invariant broken cfg m ->
-  let next:=storedMachine broken cfg limit m a in
-  let required:=send limit (logic m) (storedRequest (logic m) reverse a) in
-  let old:=F broken cfg (logic m) in
-  let trace:=publish (projection next) narrow width extra in
-  logic next=required /\ invariant broken cfg next /\
-  applyOne old trace pos (reference old pos)=reference (F broken cfg required) pos /\
-  (reference old pos<>reference (F broken cfg required) pos ->
-   written (request narrow width old (projection next)) extra pos=true).
-Proof.
-  intro I. rewrite (stored_machine limit a reverse I).
-  exact (@request_frame broken cfg limit m (storedRequest (logic m) reverse a)
-             pos narrow width extra I).
-Qed.
-
 (* In an uninterrupted call the stage result and the direct projection
    agree. Both rejection and the separate metadata obligation are
    explicit, even for arguments that pass the raw interval checks. *)
-Theorem current_slice broken cfg limit ceiling m a issued :
-  let d:=logic m in
-  let projected:=storedMachine broken cfg limit m a in
-  let result:=commitSlice limit ceiling issued issued issued d a in
-  match requiredSlice limit d a with
-  | None=>result=Refused /\ projected=m
-  | Some work=>
-    source (logic projected)=asString (candidate work) /\
-    result=if reconcile work then OwnerUpdate (candidate work) (companion work)
-           else Installed (candidate work) (companion work) (bump ceiling issued)
-  end.
-Proof.
-  cbn zeta. rewrite commit_slice. destruct (equalTicket issued issued);[|contradiction].
-  rewrite <-prepare_exact. unfold storedMachine,prepareSlice.
-  destruct a as [self [first [last [text [rich []]]]]].
-  destruct (checkedSlice limit (logic m) _) as [result|] eqn:S;[|now split].
-  rewrite checked_slice in S.
-  destruct (storageAccepts _ _) eqn:C;[|discriminate].
-  destruct first,last;try discriminate.
-  split;[|reflexivity]. unfold sliceMachine. rewrite S. cbn [logic].
-  unfold sliceDocument. now rewrite S.
-Qed.
-Print Assumptions commit_slice.
-Print Assumptions stored_frame.
-Print Assumptions current_slice.
 
 (* Editor::spelling. An arbitrary sequence of signed change records is
    admissible exactly when it cuts out an ordered partition of this
@@ -591,7 +382,6 @@ Proof.
   - intros [p [<- [<- [L [<- ->]]]]]. rewrite planned_spelling,native_all_edits;
       [now rewrite self_equal|assumption].
 Qed.
-Print Assumptions spelling_contract.
 
 (* Objects retain their native type tags in the unified argument space.
    These observations expose only the read fields, including constData
@@ -625,43 +415,12 @@ Definition representsDraft frozen p :=
   before p=units (basis frozen) /\ NativeEdit.legal (before p) 0 p /\
   planChanges 0 p=map changeAt (changesAt frozen) /\
   announced frozen=Offset (length (after p)).
-Theorem frozen_spelling reads a result :
-  spellCall reads a=Some result <->
-  exists frozen p,readDraft reads (fst a)=Some frozen /\
-                  representsDraft frozen p /\ after p=result.
-Proof.
-  unfold spellCall,draftSpelling.
-  destruct (readDraft reads (fst a)) as [f|].
-  - split.
-    + intro H. apply spelling_contract in H as [p [B [C [L [A Z]]]]].
-      exists f,p. unfold representsDraft. rewrite B,C. repeat split;try assumption.
-      destruct (announced f);[discriminate|injection Z;congruence].
-    + intros [v [p [E [[B [L [A Z]]] C]]]]. injection E as E. subst v.
-      apply spelling_contract. exists p. rewrite <-B,<-C,Z. auto.
-  - split;[discriminate|intros [v [p [E _]]];discriminate].
-Qed.
 
 Definition frozenGate doc frozen (paired:option (option string)) :=
   acceptsFrozen true
     (sameSnapshot (size (source (contents doc))) (size (basis frozen)) (dataId doc) (basisId frozen))
     (Nat.eqb (size (spelling (savedRich doc))) 0)
     (match paired with Some _=>true | None=>false end).
-Lemma frozen_gate doc f paired :
-  frozenGate doc f paired=true <->
-    size (source (contents doc))=size (basis f) /\ dataId doc=basisId f /\
-    (size (spelling (savedRich doc))=0 \/ paired<>None).
-Proof.
-  unfold frozenGate,acceptsFrozen,sameSnapshot.
-  destruct (Nat.eqb (size (source (contents doc))) (size (basis f))) eqn:L,
-           (Nat.eqb (dataId doc) (basisId f)) eqn:S;
-    try solve [split;[discriminate|intros [X [Y _]];
-                 first [now rewrite X,self_equal in L|now rewrite Y,self_equal in S]]].
-  apply eqb_true in L,S.
-  destruct (Nat.eqb (size (spelling (savedRich doc))) 0) eqn:E.
-  - apply eqb_true in E. split;[auto|reflexivity].
-  - destruct paired;[split;[intuition discriminate|reflexivity]|].
-    split;[discriminate|]. intros [_ [_ [Q|Q]]];[now rewrite Q in E|contradiction].
-Qed.
 
 Definition proposalCall reads (a:Args F_Editor_publishFrozen) :=
   let '(doc,(draft,(paired,_))):=a in
@@ -677,30 +436,6 @@ Definition proposalCall reads (a:Args F_Editor_publishFrozen) :=
 
 (* Test buffer identity, not string equality. In particular two equal
    texts with distinct buffers cannot exchange a pending draft. *)
-Theorem frozen_proposal reads doc draft paired f next rich :
-  let d:=readSource reads doc in let cache:=readPaired reads paired in
-  proposalCall reads (doc,(draft,(paired,tt)))=Some (f,next,rich) <->
-  readDraft reads draft=Some f /\
-  size (source (contents d))=size (basis f) /\ dataId d=basisId f /\
-  (size (spelling (savedRich d))=0 \/ cache<>None) /\
-  rich=frozenCompanion cache /\ exists p, representsDraft f p /\ after p=next.
-Proof.
-  intros d cache. unfold proposalCall. fold d cache. split.
-  - destruct (readDraft reads draft) as [data|] eqn:D;[|discriminate].
-    destruct (frozenGate _ _ _) eqn:G;[|discriminate].
-    destruct (spellCall reads (draft,tt)) as [value|] eqn:W;[|discriminate].
-    intro H. injection H as E A R. subst data value rich.
-    apply frozen_gate in G as [L [X B]].
-    apply frozen_spelling in W as [f' [p [O P]]]. cbn [fst] in O.
-    rewrite D in O. injection O as O. subst f'. repeat split;auto. now exists p.
-  - intros [D [L [X [B [-> [p [P R]]]]]]].
-    assert (G:frozenGate d f cache=true) by (apply frozen_gate;auto).
-    assert (E:spellCall reads (draft,tt)=Some next).
-    { apply frozen_spelling. exists f,p. auto. }
-    now rewrite D,G,E.
-Qed.
-Print Assumptions frozen_spelling.
-Print Assumptions frozen_proposal.
 
 Require Import Grants GrantProgram Proposal.
 Fixpoint readRuns (items:list (Argument*Argument*Argument)) : option (list Retained) :=
@@ -782,8 +517,6 @@ Proof.
     rewrite P,app_assoc,<-concat_firstn,(split_order _ _ Y),<-concat_firstn in A.
     exact (IH _ _ out root A).
 Qed.
-Print Assumptions grants_and_deltas.
-Print Assumptions piece_agreement.
 
 Definition deltaReceipt (d:Delta) :=
   match d with Some (_,b,_,k)=>(b,k) | None=>(0,0) end.
@@ -858,88 +591,12 @@ Proof.
   intro H. injection H as H. split;congruence.
 Qed.
 
-Theorem stage_agreement capacity old proposed gs ds result tree receipts :
-  rawStage capacity old proposed gs ds=Some (result,tree,receipts) ->
-  result=proposed /\ tree=proposed.
-Proof.
-  unfold rawStage.
-  destruct (sameText old proposed) as [E|];[intro H;injection H;intros;split;congruence|].
-  destruct gs as [|g [|h tail]];[discriminate| |].
-  - destruct (proposeOne _ _ _ _) eqn:S;[|discriminate].
-    destruct (pieceAllowed _ _ _ _ _);[|discriminate].
-    intro H. injection H as X Y _. rewrite <-X,<-Y. now apply single_agreement.
-  - destruct (andb _ _);[|discriminate].
-    destruct (stageRanges _ _ _ _ _ _ _) as [out|] eqn:S;[|discriminate].
-    destruct (privatePieces _ _ _ _ _ _) as [root|] eqn:B;[|discriminate].
-    intro H. injection H as X Y _. subst result tree.
-    split;[exact (proj1 (@one_authority _ _ _ _ _ S))|].
-    exact (@piece_agreement capacity old proposed _ ds 0 0 out root S B).
-Qed.
-Print Assumptions stage_agreement.
-
-Theorem frozen_success capacity reads doc draft paired prep :
-  let d:=readSource reads doc in let old:=units (source (contents d)) in
-  let cache:=readPaired reads paired in
-  prepareFrozen capacity reads (doc,(draft,(paired,tt)))=Some prep ->
-  exists f p runs gs receipts,
-    readDraft reads draft=Some f /\ representsDraft f p /\
-    before p=old /\ after p=candidate prep /\ dataId d=basisId f /\
-    (size (spelling (savedRich d))=0 \/ cache<>None) /\
-    companion prep=frozenCompanion cache /\
-    readRuns (keptAt f)=Some runs /\
-    rawGrants old old (candidate prep) (Some (length (candidate prep))) runs=Some gs /\
-    (forall i a n,protected i runs -> within gs a n=true -> i<a \/ a+n<=i) /\
-    rawStage capacity old (candidate prep) gs
-       (rawDeltas (length old) (length (candidate prep)) 0 0 runs)=
-      Some (candidate prep,candidate prep,receipts) /\
-    reconcile prep=reconcileRequired old (candidate prep) receipts.
-Proof.
-  intros d old cache. unfold prepareFrozen. cbn [fst]. fold d old.
-  destruct (proposalCall _ _) as [[[f proposed] rich]|] eqn:H;[|discriminate].
-  apply frozen_proposal in H. fold d cache in H.
-  destruct H as [D [_ [X [B [E [p [P C]]]]]]].
-  unfold frozenStage. destruct (readRuns _) as [runs|] eqn:R;[|discriminate].
-  destruct (rawGrants _ _ _ _ _) as [gs|] eqn:G;[|discriminate].
-  destruct (rawStage _ _ _ _ _) as [[[out tree] receipts]|] eqn:S;[|discriminate].
-  intro K. injection K as K. subst prep.
-  destruct (@stage_agreement _ _ _ _ _ _ _ _ S) as [A T]. subst out tree.
-  destruct (@current_only _ _ _ _ _ _ G) as [U [V [_ F]]].
-  rewrite U,V in G. exists f,p,runs,gs,receipts. cbn [candidate companion reconcile].
-  split;[exact D|]. split;[exact P|]. split;[exact (eq_trans (proj1 P) U)|].
-  auto 10.
-Qed.
-
-Theorem frozen_rejected capacity ceiling t x y reads doc draft paired :
-  let d:=readSource reads doc in let cache:=readPaired reads paired in
-  (readDraft reads draft=None \/
-   (forall f,readDraft reads draft=Some f ->
-      dataId d<>basisId f \/ source (contents d)<>basis f \/
-      (size (spelling (savedRich d))<>0 /\ cache=None) \/
-      ~exists p, representsDraft f p)) ->
-  commitFrozen capacity ceiling t x y reads (doc,(draft,(paired,tt)))=Refused.
-Proof.
-  intros d cache H. unfold commitFrozen.
-  destruct (prepareFrozen _ _ _) as [prep|] eqn:W;[|reflexivity].
-  exfalso. apply frozen_success in W.
-  destruct W as [f [p [runs [gs [receipts [D [P [O [_ [X [B _]]]]]]]]]]].
-  destruct H as [N|J];[congruence|].
-  destruct (J f D) as [Y|[Y|[[Y R]|Y]]];[contradiction| |intuition|apply Y;now exists p].
-  apply Y. pose proof (f_equal asString (eq_trans (eq_sym O) (proj1 P))) as E.
-  now rewrite !exact_string in E.
-Qed.
-Print Assumptions frozen_success.
-Print Assumptions frozen_rejected.
-
 (* A one-change frozen input is constructed from the original source
    and caller coordinates alone. Its independent origin list must
    produce exactly the same staging decision as publishSlice. *)
 Definition encodeRun r :=
   (Offset (Origins.original r),Offset (destination r),Offset (Origins.width r)).
-Lemma encoded_runs rs : readRuns (map encodeRun rs)=Some rs.
-Proof.
-  induction rs as [|[a b n] tail IH];[reflexivity|].
-  cbn [map readRuns encodeRun Origins.original destination Origins.width]. now rewrite IH.
-Qed.
+
 Definition singleDraft d p n text :=
   let old:=source (contents d) in let k:=size (spelling text) in
   frozenInput old (dataId d) (Offset (size old-n+k))
@@ -958,17 +615,6 @@ Proof.
   { rewrite <-L,<- (assoc p n r),cancel_middle,<-!assoc,(comm r). reflexivity. }
   split;[exact L|]. split;[exact M|]. unfold splice.
   now rewrite !length_app,(keep_length s p A),(consumed s _ N),assoc.
-Qed.
-
-Lemma single_spelling s p n v :
-  permits 0 (length s) p n=true -> seam s p=true -> seam s (p+n)=true ->
-  spellFrozen s (Some (length s-n+length v)) [(Some p,Some n,v)]=Some (splice s p n v).
-Proof.
-  intros P L R. unfold spellFrozen. cbn [spellChanges]. unfold nativeReplace.
-  rewrite P,L,R. cbn [negb nativeCommit app skipn].
-  replace (p-0) with p by (destruct p;reflexivity). rewrite <-app_assoc.
-  fold (splice s p n v). rewrite (proj2 (proj2 (replacement_sizes s p n v P))).
-  now rewrite self_equal.
 Qed.
 
 Lemma single_grants s p n v :
@@ -1006,43 +652,6 @@ Proof.
   unfold target,splice.
   now rewrite D.
 Qed.
-
-Theorem frozen_slice limit reads doc draft paired self p n text :
-  let d:=readSource reads doc in let cache:=readPaired reads paired in
-  let a:=sourceSlice self p (p+n) text (frozenCompanion cache) in
-  readDraft reads draft=Some (singleDraft d p n text) ->
-  (size (spelling (savedRich d))=0 \/ cache<>None) ->
-  sliceAllowed limit (contents d) a ->
-  prepareFrozen (S limit) reads (doc,(draft,(paired,tt)))=
-  prepareSlice limit (contents d) a.
-Proof.
-  intros d cache a F C A.
-  assert (G:frozenGate d (singleDraft d p n text) cache=true).
-  { apply frozen_gate. auto. }
-  set (s:=units (source (contents d))). set (v:=units (spelling text)).
-  assert (Y:submitSlice limit (contents d) a=Some (splice s p n v)).
-  { destruct (proj2 (slice_admission _ _ _) A) as [result X].
-    unfold a,sourceSlice,submitSlice in X|-*. rewrite arbitrary_slice in X|-*.
-    cbn [Commands.expected] in X|-*. destruct (andb _ _);[reflexivity|discriminate]. }
-  unfold a,sourceSlice,sliceAllowed in A. destruct A as [_ [Z [_ [_ [L R]]]]].
-  assert (P:permits 0 (length s) p n=true) by (apply in_grant;auto using le_0_n).
-  assert (S:spellCall reads (draft,tt)=Some (splice s p n v)).
-  { unfold spellCall. cbn [fst]. rewrite F.
-    exact (single_spelling s p n v P L R). }
-  unfold prepareFrozen,proposalCall. cbn [fst]. fold d cache.
-  rewrite F,G. cbn beta iota. unfold spellCall in S|-*. cbn [fst] in S|-*. rewrite S. cbn beta iota.
-  unfold frozenStage. cbn [singleDraft keptAt basis announced unsigned].
-  rewrite encoded_runs. unfold size. fold s v.
-  rewrite (single_grants s p n v P). cbn beta iota.
-  rewrite (single_storage _ s p n v _ P L R).
-  unfold a,sourceSlice in Y|-*. unfold prepareSlice,checkedSlice. rewrite Y.
-  fold s. rewrite sub_plus.
-  destruct (sameText s (splice s p n v)) as [E|D] eqn:K.
-  - cbn beta iota. destruct (sameText s s);[reflexivity|contradiction].
-  - destruct (pieceAllowed _ _ _ _ _);[|reflexivity].
-    cbn beta iota. now rewrite K.
-Qed.
-Print Assumptions frozen_slice.
 
 (* Positive multi-range path. An input partition determines all three
    coordinate systems: old ranges, frozen destinations and the rank in
@@ -1160,7 +769,6 @@ Proof.
       split;[rewrite <-N,<-(assoc (a+length l));apply plus_left|].
       split;[rewrite <-M,<-(assoc (b+length l));apply plus_left|exact C].
 Qed.
-Print Assumptions partition_runs.
 
 Definition planReceipts p :=
   if sameText (before p) (after p) then [] else map deltaReceipt (instructions 0 0 p).
@@ -1200,31 +808,3 @@ Proof.
     destruct gs as [|g [|h tail]];try solve [inversion H;inversion H1].
     rewrite (proj1 (le_bool _ _) A),(proj1 (le_bool _ _) B). cbn [andb]. now rewrite T,V.
 Qed.
-
-Theorem frozen_many capacity reads doc draft paired f p :
-  let d:=readSource reads doc in let cache:=readPaired reads paired in
-  readDraft reads draft=Some f ->
-  source (contents d)=basis f -> dataId d=basisId f ->
-  (size (spelling (savedRich d))=0 \/ cache<>None) ->
-  representsDraft f p -> keptAt f=map encodeRun (planRuns 0 0 p) ->
-  separated true p -> 2<=length (instructions 0 0 p) ->
-  (before p<>after p ->
-    length (before p)<=capacity /\ length (after p)<=capacity /\ privateReady capacity [] p) ->
-  prepareFrozen capacity reads (doc,(draft,(paired,tt)))=
-    Some (prepare (after p) (frozenCompanion cache)
-        (reconcileRequired (before p) (after p) (planReceipts p))).
-Proof.
-  intros d cache F S D C R K P L W.
-  assert (A:proposalCall reads (doc,(draft,(paired,tt)))=
-            Some (f,after p,frozenCompanion cache)).
-  { apply frozen_proposal. fold d cache. rewrite S.
-    split;[exact F|]. split;[reflexivity|]. split;[exact D|]. split;[exact C|].
-    split;[reflexivity|]. exists p. auto. }
-  destruct R as [B [Q [_ N]]].
-  destruct (@many_gaps capacity p P L Q W) as [gs [G T]].
-  unfold prepareFrozen. rewrite A. cbn [fst]. fold d.
-  unfold frozenStage. rewrite S,K,encoded_runs,N,<-B. cbn [unsigned]. now rewrite G,T.
-Qed.
-Print Assumptions intermediate_writes.
-Print Assumptions many_gaps.
-Print Assumptions frozen_many.

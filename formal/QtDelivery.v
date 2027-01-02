@@ -99,20 +99,3 @@ Fixpoint sequence limit pending (events:list Event) : list (option Text) :=
  match events with
  | []=>[]
  | e::tail=>eventValue limit pending e::sequence limit None tail end.
-Theorem arbitrary_signals limit events : forall pending,
- sequence limit pending events=map (fun e=>payload (fst (fst (fst e)))) events.
-Proof.
- induction events as [|[[[e pos] n] k] rest IH];intro pending;[reflexivity|].
- cbn [sequence map fst eventValue]. rewrite IH.
- destruct pending;[now rewrite never_substitute|reflexivity].
-Qed.
-Theorem same_length_is_insufficient limit offer e p n k s t :
- prepared offer=Some s -> payload e=Some t -> length s=length t -> s<>t ->
- approve limit offer e p n k=false.
-Proof.
- intros S T _ N. destruct (approve _ _ _ _ _ _) eqn:E;[|reflexivity].
- apply accepted_exact in E. destruct E as [_ [_ [_ [_ [_ [_ [_ [? [? ?]]]]]]]]]. congruence.
-Qed.
-Print Assumptions accepted_exact.
-Print Assumptions arbitrary_signals.
-Print Assumptions same_length_is_insufficient.

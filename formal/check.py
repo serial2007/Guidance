@@ -3,7 +3,7 @@
 Run from any directory. Requires Python, clang++ and Rocq Corelib 9.x.
 The supported subset is deliberately total and small: pure return
 expressions over bool and nonnegative sizes, with short-circuit control.
-Reject casts except lvalue reads and paired boolean promotions in equality.
+Allow lvalue reads, paired bool promotions and lossless unsigned widening.
 Reject every unchecked subtraction.
 """
 import hashlib
@@ -22,6 +22,7 @@ if __package__:
     from .pieces import extract_pieces, extract_reload
     from .notification import extract_restriction
     from .ime import extract_ime
+    from .padding import extract_padding
     from .draft import extract_draft
     from .delimiter import extract_delimiter
     from .entries import extract_entries, prepare_build
@@ -39,7 +40,6 @@ if __package__:
     from .ownerpath import extract_owner_path
     from .recoverypath import extract_recovery_path
     from .structural import extract_structural
-    from .texface import extract as extract_tex_face
     from .paintpass import extract_paint
     from .highlight import extract_highlight, extract_preedit_position, extract_grid_repair, extract_leading
     from .decoration import extract_decoration
@@ -120,6 +120,8 @@ if __package__:
     from .dropinput import extract_drop
     from .webmarkup import extract_web
     from .columns import extract_columns
+    from .separators import extract_separators
+    from .rowlayout import extract_row_layout
     from .switchmapping import extract_switch_mapping
     from .originpage import extract_pages
     from .noteorder import extract_notes
@@ -144,6 +146,7 @@ else:
     from pieces import extract_pieces, extract_reload
     from notification import extract_restriction
     from ime import extract_ime
+    from padding import extract_padding
     from draft import extract_draft
     from delimiter import extract_delimiter
     from entries import extract_entries, prepare_build
@@ -161,7 +164,6 @@ else:
     from ownerpath import extract_owner_path
     from recoverypath import extract_recovery_path
     from structural import extract_structural
-    from texface import extract as extract_tex_face
     from paintpass import extract_paint
     from highlight import extract_highlight, extract_preedit_position, extract_grid_repair, extract_leading
     from decoration import extract_decoration
@@ -242,6 +244,8 @@ else:
     from dropinput import extract_drop
     from webmarkup import extract_web
     from columns import extract_columns
+    from separators import extract_separators
+    from rowlayout import extract_row_layout
     from switchmapping import extract_switch_mapping
     from originpage import extract_pages
     from noteorder import extract_notes
@@ -276,6 +280,35 @@ def conjuncts(node, variables, guards):
     return (translate(node, variables, guards),)
 
 
+def type_name(n):
+    ty = n["type"]
+    return ty.get("desugaredQualType", ty["qualType"])
+
+
+def unsigned_sum_bound(n):
+    """Conservative upper bound from Clang's unsigned promotions.
+
+    A widened result does not rescue a sum that wrapped before promotion.
+    Check each addition at its own width. Reject unknown leaves.
+    """
+    ty = type_name(n)
+    width = {"unsigned int":32, "unsigned long long":64}.get(ty)
+    require(width is not None, ("non-unsigned sum", ty))
+    k = n["kind"]
+    if k == "IntegerLiteral":
+        v = int(n["value"])
+    elif k == "DeclRefExpr" and n["referencedDecl"]["kind"] == "ParmVarDecl":
+        v = (1 << width) - 1
+    elif k in ("ImplicitCastExpr", "ParenExpr"):
+        v = unsigned_sum_bound(n["inner"][0])
+    elif k == "BinaryOperator" and n["opcode"] == "+":
+        v = sum(unsigned_sum_bound(a) for a in n["inner"])
+    else:
+        raise ValueError(f"unbounded unsigned operand {k}")
+    require(0 <= v < (1 << width), f"unsigned addition may wrap in {ty}")
+    return v
+
+
 def translate(node, variables, guards=()):
     kind = node["kind"]
     children = node.get("inner", [])
@@ -288,7 +321,8 @@ def translate(node, variables, guards=()):
     if kind == "ConditionalOperator":
         test, yes, no = children
         cond = translate(test, variables, guards)
-        lhs = translate(yes, variables, guards + (cond,))
+        lhs = translate(yes, variables, guards + ((cond,) + conjuncts(test, variables, guards)
+                        if test.get("opcode") == "&&" else (cond,)))
         rhs = translate(no, variables, guards + ("not " + cond,))
         return f"(if {cond} then {lhs} else {rhs})"
     if kind == "ParenExpr":
@@ -308,6 +342,9 @@ def translate(node, variables, guards=()):
         return "("+decl["name"]+" "+" ".join(translate(a,variables,guards) for a in args)+")"
     if kind == "ImplicitCastExpr" and node["castKind"] == "LValueToRValue":
         return translate(children[0], variables, guards)
+    if kind == "ImplicitCastExpr" and node["castKind"] == "IntegralCast" and (
+            type_name(children[0]), type_name(node)) == ("unsigned int", "unsigned long long"):
+        return translate(children[0], variables, guards)
     if kind == "UnaryOperator" and node["opcode"] == "!":
         return "(negb " + translate(children[0], variables, guards) + ")"
     require(kind == "BinaryOperator", node)
@@ -322,12 +359,12 @@ def translate(node, variables, guards=()):
     left = translate(children[0], variables, guards)
     right = translate(children[1], variables, guards + (conjuncts(children[0], variables, guards) if op == "&&" else ()))
     if op == "-":
-        require(f"(Nat.leb {right} {left})" in guards or
+        require(f"(Nat.leb {right} {left})" in guards or f"(Nat.ltb {right} {left})" in guards or
                 (right == "1" and f"not (Nat.eqb {left} 0)" in guards),
                 "unsigned subtraction may wrap")
     if op == "+":
-        require(right == "1" and any(g.startswith(f"(Nat.ltb {left} ") for g in guards),
-                "unsigned addition may wrap")
+        if not (right == "1" and any(g.startswith(f"(Nat.ltb {left} ") for g in guards)):
+            unsigned_sum_bound(node)
     if op in (">", ">="):
         op = "<" if op == ">" else "<="
         left, right = right, left
@@ -341,6 +378,10 @@ def translate_header(path, namespace):
         *CLANG, "-x", "c++", "-Wno-pragma-once-outside-header",
         "-fsyntax-only", "-Xclang", "-ast-dump=json", str(path)]))
     ns, = [n for n in ast["inner"] if n.get("name") == namespace]
+    if any(a.get("type", {}).get("qualType") == "unsigned int"
+           for f in ns["inner"] for a in f.get("inner", ()) if a.get("kind") == "ParmVarDecl"):
+        subprocess.run([*CLANG, "-x", "c++", "-fsyntax-only", "-"], check=True, text=True,
+                       input="static_assert(~0U == 4294967295ULL && ~0ULL == 18446744073709551615ULL);")
     declarations = []
     translated = set()
     result_types = {"bool":"bool", "Size":"nat"}
@@ -370,7 +411,7 @@ def translate_header(path, namespace):
         provenance.observe(path, f, namespace+"::"+f["name"], "expression")
         translated.add(f["id"])
         params = " ".join("({} : {})".format(
-            a["name"], {"Size": "nat", "bool": "bool"}[a["type"]["qualType"]]) for a in args)
+            a["name"], {"Size": "nat", "unsigned int":"nat", "bool": "bool"}[a["type"]["qualType"]]) for a in args)
         result = result_types[result_name]
         declarations.append(f'Definition {f["name"]} {params} : {result} := {body}.')
     return "\n".join(declarations) + "\n"
@@ -450,9 +491,20 @@ def check_kernel(out, files):
 def proof_inputs():
     """Identify the native inventory, all extraction scripts and proof sources."""
     formal = ROOT / "formal"
+    extras = {p for d in (formal,ROOT/"verification") for p in d.rglob("*.v") if p.parent!=d}
+    require(extras == {formal/"compare"/n for n in ("Export.v","Independence.v")},
+            ("unaccounted proof sources",extras))
+    for source in extras:
+        # Extraction drivers contain no theorem declarations.
+        stripped = re.sub(r"\(\*.*?\*\)", "", source.read_text(), flags=re.S)
+        for line in re.split(r"\.\s*(?:\n|$)",stripped):
+            require(not line.strip() or line.strip().startswith(
+                ("From Corelib Require ", "Require Import ", "Extraction ", "Extract ")),
+                ("non-extraction command",source,line))
     files = [p for p in formal.glob("*.v")]
     files += [p for p in formal.rglob("*.py") if "__pycache__" not in p.parts]
-    files += [formal/"compare/Independence.v", formal/"audit/proofgraph.ml", formal/"audit/report.html"]
+    files += sorted((ROOT/"verification").glob("*.v"))
+    files += [*extras, formal/"audit/proofgraph.ml", formal/"audit/report.html"]
     return {"native":source_stamp(), "inputs":{
         p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)
     }}
@@ -491,7 +543,17 @@ def main():
                         help="after checking, compare the extracted parser with GuidanceReader")
     parser.add_argument("--audit",type=Path,metavar="DIRECTORY",
                         help="export proof terms and dependency index after Rocq verification")
+    parser.add_argument("--image", type=Path,default=ROOT/"build/verification",
+                        help="path to a current verification/run.py output")
+    parser.add_argument("--jobs",type=int,default=3,help="parallel Clang processes")
     options=parser.parse_args()
+    if options.jobs < 1:
+        parser.error("--jobs must be positive")
+    import resource
+    soft,hard=resource.getrlimit(resource.RLIMIT_STACK)
+    if soft!=resource.RLIM_INFINITY:
+        wanted=max(soft,128*1024*1024)
+        resource.setrlimit(resource.RLIMIT_STACK,(wanted if hard==resource.RLIM_INFINITY else min(wanted,hard),hard))
     prepare_build()
     snapshot = proof_inputs()
     with tempfile.TemporaryDirectory(prefix="guidance-rocq-") as folder:
@@ -530,6 +592,8 @@ def main():
             "WebKernel": lambda: translate_header(KERNEL.with_name("webkernel.h"),"WebKernel"),
             "ColumnKernel": lambda: translate_header(KERNEL.with_name("columnkernel.h"),"ColumnKernel"),
             "ColumnProgram": extract_columns,
+            "SeparatorProgram": extract_separators,
+            "RowLayout": extract_row_layout,
             "SwitchMappingProgram": lambda: extract_switch_mapping(translate_header,KERNEL.with_name("switchkernel.h")),
             "PageProgram": extract_pages,
             "NoteProgram": extract_notes,
@@ -600,7 +664,6 @@ def main():
             "OwnerPath": extract_owner_path,
             "RecoveryPath": extract_recovery_path,
             "StructuralProgram": extract_structural,
-            "TexFaceProgram": lambda: extract_tex_face(translate_header,KERNEL.with_name("texfacekernel.h")),
             "PaintPassProgram": extract_paint,
             "HighlightProgram": extract_highlight,
             "LeadingProgram": extract_leading,
@@ -644,6 +707,7 @@ def main():
             "ReplayProgram": extract_replay,
             "Notice": extract_restriction,
             "IMEProgram": extract_ime,
+            "PaddingProgram": extract_padding,
             "Anchor": extract_anchors,
             "ProjectionGuard": extract_projection_guard,
             "RankProgram": extract_rank,
@@ -669,7 +733,7 @@ def main():
             "ByteProgram": extract_signature,
             "Pieces": lambda: extract_pieces(edit) + extract_reload(edit),
         }
-        with ThreadPoolExecutor(max_workers=3) as jobs:
+        with ThreadPoolExecutor(max_workers=options.jobs) as jobs:
             bindings = {}
             results = {name: jobs.submit(provenance.capture,make) for name, make in generators.items()}
             # Both views use the same stamped Clang inventory. Do not race
@@ -679,6 +743,7 @@ def main():
                 return extract_wiring()
             results["WriteNative"] = jobs.submit(provenance.capture,wires)
             pending = {result:name for name,result in results.items()}
+            errors = []
             try:
                 for result in as_completed(pending):
                     name = pending[result]
@@ -686,10 +751,14 @@ def main():
                         term, bindings[name] = result.result()
                     except Exception as error:
                         error.add_note(f"Clang translation failed for {name}")
-                        raise
+                        errors.append(error)
+                        print(f"Translation failed for {name}: {str(error)[:250]}", flush=True)
+                        continue
                     (out / (name + ".v")).write_text(term)
                     if len(bindings)%10==0 or len(bindings)==len(results):
                         print(f"Translated {len(bindings)}/{len(results)}",flush=True)
+                if errors:
+                    raise ExceptionGroup("C++ translation failed",errors)
             except BaseException:
                 for future in pending:
                     future.cancel()
@@ -712,15 +781,21 @@ def main():
         check_isolation(out)
         check_kernel(out, files)
         require_same_inputs(snapshot)
-        print(f"Verified {len(files)} Rocq modules including {len(results)} generated from C++.",flush=True)
+        if __package__:
+            from .audit.root import review
+        else:
+            from audit.root import review
+        library=review(ROOT,out,files,options.image,options.audit or options.image/"review")
+        require_same_inputs(snapshot)
+        print(f"Root coverage verified for {len(library)} modules. Product obligations remain open.",flush=True)
         if options.audit:
             if __package__:
-                from .audit.report import generate
+                from .audit.report import publish
             else:
-                from audit.report import generate
-            generate(out,files,options.audit)
+                from audit.report import publish
+            publish(out,library,options.audit)
             (options.audit/"bindings.json").write_text(json.dumps(bindings,sort_keys=True,indent=1))
-            write_manifest(out, files, results, snapshot, options.audit)
+            write_manifest(out, library, list(results)+library[len(files):], snapshot, options.audit)
         if options.compare:
             if __package__:
                 from .compare_readers import verify

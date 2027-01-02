@@ -504,6 +504,10 @@ class Reader final {
       html += value;
     } else if (type == MD_TEXT_HTML) {
       inlineHtml(value);
+    } else if (type == MD_TEXT_BR && cursor.blockFormat().headingLevel()) {
+      // One heading can span several source lines. Keep its line breaks
+      // inside the heading so every run inherits the same size and grid.
+      cursor.insertText(QString(QChar::LineSeparator), face);
     } else if (type == MD_TEXT_BR) {
       const auto active = face;
       paragraph();

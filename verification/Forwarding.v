@@ -71,7 +71,7 @@ Lemma responded s i d xs r result v:
  exists t,result=Next t /\ pc t=y i /\ firstSlot t v.
 Proof.
  intros F N <- K.
- unfold respond in *. destruct (argumentsValid s xs);[|contradiction]. destruct (effects_dec s d (memory r));[|contradiction].
+ unfold respond in *. destruct (StorageABI.permitted _ _ _ _ _ _ _);[|contradiction]. destruct (argumentsValid s xs);[|contradiction]. destruct (effects_dec s d (memory r));[|contradiction].
  destruct (exceptional r) eqn:E.
  - destruct (flag (hi d) 1),(defined (payload r)),(fits 128 (raw (payload r)));try contradiction;now left.
  - destruct (flag (hi d) 2),(fits_dec i (payload r)),(compatible (memory r) d (payload r)),(args_dec s (memory r) (payload r) xs);
@@ -90,6 +90,7 @@ Proof.
    unfold perform in E; rewrite T in E;
    destruct (ordinaryLinear p s i loc v r F N L ltac:(congruence) E K) as [t [A B]];
    exists t;split;[assumption|now right]].
+ 2:{ unfold nextLinear in L. rewrite T in L. discriminate. }
  unfold perform in E. rewrite T in E.
  destruct (args i) as [|d xs] eqn:A;[congruence|].
  destruct (answer (emit a)) as [ans|] eqn:B;[|congruence].
@@ -207,7 +208,16 @@ Record Wrapper:=wrapper { startPC:Id; span:nat; routeOf:Passage }.
    observer never supplies the value to the machine. A direct call with
    no operands at a registered entry is ruled out by the channel shape. *)
 Definition nonemptyChannel p pos :=
- match coordinatesAt (channels p) pos with []=>false|_=>true end.
+ match coordinatesAt (channels p) pos,resultOperand p pos with
+ | _::_,None=>true|_,_=>false end.
+Lemma formalWords {D} p t (a:Step D):
+ agrees p t a->nonemptyChannel p (pc t)=true->
+ vectorAt (regs (active t)) 1 (coordinatesAt (channels p) (pc t))=Some (bindings a).
+Proof.
+ intros [_ [_ H]]. unfold nonemptyChannel,observedArguments in *.
+ destruct (coordinatesAt _ _) as [|w rest];[discriminate|].
+ destruct (resultOperand _ _);[discriminate|]. exact (fun _=>H).
+Qed.
 Lemma fromCaller p s t i:
  fetch p (pc s)=Some i->directCall i=true->transition p s (Next t)->
  call s i=Next t.
@@ -221,8 +231,8 @@ Lemma actualSlot {D} p s t i (a:Step D):
  exists arg rest v,args i=arg::rest /\
  operand (symbols s) (regs (active s)) arg=Some v /\ firstSlot t v.
 Proof.
- intros H [_ [_ A]] Q. unfold call in H.
- unfold observedArguments in A. unfold nonemptyChannel in Q.
+ intros H S Q. unfold call in H.
+ pose proof (formalWords _ _ _ S Q) as A. unfold nonemptyChannel in Q.
  destruct (coordinatesAt _ _) as [|widths tail];[discriminate|].
  destruct (args i) as [|arg rest].
  - cbn [arguments] in H. inversion H;subst. discriminate.
@@ -247,9 +257,38 @@ Definition continues {D} p r v s (a:Step D) t :=
  (forall result,transition p next result <-> returnTo next (number Z0)=result) /\
  (forall ex,propagate ex (symbols t) h (stack t)=
             propagate ex (symbols s) (unframe s h) (stack s))).
+(* Relate every call-site operand to the actual wrapper frame, including
+   the instruction's two distinct continuations. A call without a local
+   landing pad unwinds through its caller. An invoke enters its own pad. *)
+Definition callerFrame {D} p s i t (xs:list (Step D)):=
+ arguments (symbols s) (regs (active s)) (args i) 1=Some (regs (active t)) /\
+ pc t=x i /\ ram t=ram s /\ symbols t=symbols s /\
+ (exists a tail,xs=a::tail /\
+    vectorAt (regs (active t)) 1 (coordinatesAt (channels p) (x i))=Some (bindings a)) /\
+ forall where_ f memory_ ret ex,
+ let stop:=state where_ f (stack t) memory_ (symbols t) in
+ let destination:=assign (active s) (dst i) ret in
+ let resume:=if I.eqb (z i) 0 then destination else enter destination (block i) (y i) None in
+ let released:=unframe s memory_ in
+ returnTo stop ret=Next (state (y i) resume (stack s) released (symbols s)) /\
+ propagate ex (symbols t) memory_ (stack t)=
+   if I.eqb (z i) 0 then propagate ex (symbols s) released (stack s)
+   else let loc:=I.sub (z i) 1 in
+        Next (state loc (enter (active s) (block i) loc (Some ex)) (stack s) released (symbols s)).
+Lemma caller_frame {D} p s i t (a:Step D) tail:
+ call s i=Next t->agrees p t a->nonemptyChannel p (pc t)=true->callerFrame p s i t (a::tail).
+Proof.
+ unfold call. destruct (arguments _ _ _ _) as [actual|] eqn:E;[|discriminate].
+ intros H S Q. pose proof (formalWords _ _ _ S Q) as Bind.
+ injection H as <-. unfold callerFrame.
+ rewrite E. split;[reflexivity|]. split;[reflexivity|]. split;[reflexivity|].
+ split;[reflexivity|]. split;[exists a,tail;auto|].
+ intros;split;reflexivity.
+Qed.
 Definition atCall {D} p ws s t (xs:list (Step D)) :=
  forall i w,fetch p (pc s)=Some i->directCall i=true->
  member w ws->pc t=startPC w->
+ callerFrame p s i t xs /\
  exists arg rest v,args i=arg::rest /\
  operand (symbols s) (regs (active s)) arg=Some v /\
  occurs p (continues p (routeOf w) v) t xs.
@@ -278,6 +317,7 @@ Proof.
  destruct (cert w M) as [_ [_ [_ [_ Y]]]]. rewrite <-E in Y.
  pose proof (executes _ _ cert t xs b S_ w M E) as K.
  destruct S_ as [t x b A|t x t' xs b A].
+ all:split;[now apply caller_frame|].
  all:destruct (actualSlot p s t i x J A Y) as [a [tail [v [L [P V]]]]];
    exists a,tail,v;split;[exact L|];split;[exact P|exact (K _ V)].
 Qed.
@@ -287,6 +327,9 @@ Inductive allVisits {D} p ws:State->list (Step D)->bool->Prop:=
     enact p s (emit z)=Finish b->allVisits p ws s (z::[]) b
  | stepVisit s z t xs b:handles p ws s (z::xs)->agrees p s z->transition p s (Next t)->
     enact p s (emit z)=Next t->atCall p ws s t xs->allVisits p ws t xs b->allVisits p ws s (z::xs) b.
+Lemma actualTrace {D} p ws s (xs:list (Step D)) b:
+ allVisits p ws s xs b->synchronized p s xs b.
+Proof. intro H;induction H;[eapply syncDone|eapply syncNext];eauto. Qed.
 Lemma everyVisit {D} p ws (cert:family p ws) s (xs:list (Step D)) b:
  synchronized p s xs b->allVisits p ws s xs b.
 Proof.

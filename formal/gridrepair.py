@@ -11,9 +11,9 @@ else:
 
 
 def held_binding(steps):
-    guard,work=steps[20]["inner"]
+    guard,work=steps[21]["inner"]
     expect(guard,("==",("this.index.tables.size",),("tables.size",)))
-    loop=work["inner"][1]["inner"]
+    loop=work["inner"][2]["inner"]
     expect(init(loop[0],"i"),"0")
     expect(loop[-3],("<","i",("tables.size",)))
     expect(loop[-2],("++","i"))
@@ -39,7 +39,7 @@ def held_binding(steps):
     expect(finish["inner"][1],("=","grid.rows",("t.rows",)))
     expect(binding["inner"][0],("&&",("==",("t.rows",),"grid.rows"),("==",("t.columns",),"grid.columns")))
     expect(binding["inner"][1]["inner"][1],("this.frames.insert",("-",("t.firstPosition",),"1"),"i"))
-    second=steps[21]["inner"][1]["inner"][1]["inner"][-1]["inner"]
+    second=steps[22]["inner"][1]["inner"][1]["inner"][-1]["inner"]
     expect(second[-2],("=","x",("this.index.starts.at",("+",("+","grid.first","grid.rows"),"1"))))
 
 
@@ -95,6 +95,8 @@ def frame_grant(m):
     gate,limit=m["documentCursorMap"][-2]["inner"]
     expect(gate,("&&",("this.bodyBasis.operator bool",),
                 ("sameSnapshot",(arrow("this.bodyBasis","text"),),"this.markdown")))
+    structural,limit=limit["inner"]
+    expect(structural,("this.bodyOwners.constrainSeparators","this.markdown","this.bodyBaseline.visible.runs","out"))
     expect(limit,("this.bodyOwners.constrainFrameStarts","this.markdown","this.bodyBaseline.visible.runs","out"))
     returned(m["documentCursorMap"][-1],"out")
     skip,stops,loop=m["constrainFrameStarts"]

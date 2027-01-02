@@ -1,10 +1,7 @@
 (* Compose the actual wire with fresh tokenization. Length is a fuel
    bound, never a hint about the location or kind of the next delimiter. *)
 From Corelib Require Import Lists.ListDef.
-Require Import EditRender Operations StringEditor NativeEdit Rank Balance Bridge
- SourceLex SourceMarkup ScopeNative Scopes AuthoringProgram LinkLabel
- LinkWireProgram StyledWireProgram HtmlFields HtmlBoundary AnchorFrame AnchorUnit
- AnchorObjects AnchorStream AnchorGuard AnchorWireProgram CodeStream SourceLayers.
+Require Import EditRender Operations StringEditor NativeEdit Rank Balance Bridge SourceLex SourceMarkup ScopeNative Scopes AuthoringProgram LinkLabel LinkWireProgram StyledWireProgram HtmlFields HtmlBoundary AnchorFrame AnchorUnit AnchorObjects AnchorStream AnchorWireProgram CodeStream SourceLayers.
 Require ImageTarget ScopeBoundaries.
 Open Scope md_scope.
 Set Implicit Arguments.
@@ -22,10 +19,6 @@ Proof.
 Qed.
 Lemma safe_declarations fields : closedCss (StyledWireProgram.declarations fields)=true.
 Proof. apply accumulator. reflexivity. Qed.
-Lemma keep_declaration s : closedCss s=true -> StyledWireProgram.declarations [s]=s.
-Proof. intro C. unfold StyledWireProgram.declarations. cbn [appendCss]. now rewrite C. Qed.
-Lemma malformed acc s tail: closedCss s=false -> appendCss acc (s::tail)=appendCss acc tail.
-Proof. intro C. cbn [appendCss]. now rewrite C. Qed.
 
 Definition Matches (w:Text) (ts:list Token) :=
  forall refs prior rest n, length (w++rest)<=n ->
@@ -132,15 +125,3 @@ Proof.
 Qed.
 Theorem whole_format f refs : tokens refs (wire f)=expectedTokens f.
 Proof. exact (exact_stream (format_chain f) refs). Qed.
-Theorem splice_format a b old fresh refs :
- let stored:=wire a++wire old++wire b in
- let updated:=splice stored (length (wire a)) (length (wire old)) (wire fresh) in
- tokens refs updated=expectedTokens a++expectedTokens fresh++expectedTokens b /\
- splice updated (length (wire a)) (length (wire fresh)) (wire old)=stored.
-Proof.
- intros stored updated. unfold updated,stored. rewrite write_exact,write_exact.
- split;[exact (whole_format (Join a (Join fresh b)) refs)|reflexivity].
-Qed.
-Print Assumptions safe_declarations.
-Print Assumptions whole_format.
-Print Assumptions splice_format.

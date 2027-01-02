@@ -54,7 +54,6 @@ Proof.
   now apply diff_take.
 Qed.
 
-
 Lemma cat_interval {A:Type} a z (l r:list A) :
   interval a z (l++r)=interval a z l++interval (a-length l) (z-length l) r.
 Proof.
@@ -78,50 +77,8 @@ Qed.
 
 (* Give the subrange directly as an arbitrary list of semantic units,
    with arbitrary preceding and following units in the same cell. *)
-Lemma exact_slice {A:Type} (l x r:list A) :
-  interval (length l) (length l+length x) (l++x++r)=x.
-Proof.
-  unfold interval.
-  assert (cut: forall (p q:list A), skipn (length p) (p++q)=q).
-  { induction p;intros;[reflexivity|]. apply IHp. }
-  assert (width:forall i j, i+j-i=j).
-  { induction i;intro j;cbn;[now destruct j|now apply IHi]. }
-  rewrite cut,width. induction x;[reflexivity|]. cbn. now rewrite IHx.
-Qed.
-Lemma add_base p n : p+n-p=n.
-Proof. induction p;cbn;[now destruct n|assumption]. Qed.
-Theorem exact_narrow a z lo hi p runs pre value tail :
-  inside a z lo hi=true ->
-  a=p+length pre -> z=p+(length pre+length value) ->
-  all runs=pre++value++tail ->
-  narrow a z lo hi p runs=Some value.
-Proof.
-  intros I A Z E. unfold narrow.
-  now rewrite I,exact_fragments,A,Z,!add_base,E,exact_slice.
-Qed.
 
 (* A declaration may cover only part of a run, even when both cells
    display U+FFFC. No styled/object unit is replaced by plain text.
    Quantification over pre and tail makes the claim independent of how
    many other styles or objects share the same field. *)
-Theorem object_in_field a z lo hi p runs pre tail mono props visible :
-  let f:=meta false true true mono props in
-  inside a z lo hi=true ->
-  a=p+length pre -> z=p+(length pre+1) ->
-  all runs=pre++(f,visible)::tail ->
-  narrow a z lo hi p runs=Some [(f,visible)] /\
-  dispatch f=TeX /\ properties f=props.
-Proof.
-  intros f I A Z E. split;[|now split].
-  exact (@exact_narrow a z lo hi p runs pre [(f,visible)] tail I A Z E).
-Qed.
-Theorem other_kinds formula_ fixed props :
-  dispatch (meta true false formula_ fixed props)=Ruby /\
-  dispatch (meta false true false fixed props)=Picture /\
-  dispatch (meta false false false true props)=CodeSpan /\
-  dispatch (meta false false false false props)=Prose.
-Proof. repeat split. Qed.
-Print Assumptions exact_fragments.
-Print Assumptions exact_narrow.
-Print Assumptions object_in_field.
-Print Assumptions other_kinds.

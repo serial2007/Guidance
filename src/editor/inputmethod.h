@@ -2,6 +2,7 @@
 #include "document/inputmethod.h"
 #include "document/typingkernel.h"
 #include <QInputMethodEvent>
+#include <QScopedValueRollback>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextBlock>
@@ -14,16 +15,22 @@ namespace EditorInput {
 // caret moves. See InputStream.preedit_invariant.
 class Composition final {
   QTextCursor held;
+  bool previewDelivery=false;
   QObject observer;
   QMetaObject::Connection mutation;
   void capture(const QTextCursor &cursor) {
     held=cursor;
     mutation=QObject::connect(held.document(),&QTextDocument::contentsChange,&observer,
         [this](int,int removed,int added) {
-          if (TypingKernel::expireComposition(removed,added)) clear();
+          // Qt can dirty an entire layout row with an equal-sized
+          // contentsChange while it is only showing preedit text.
+          if (TypingKernel::expireComposition(removed,added,previewDelivery)) clear();
         });
   }
 public:
+  [[nodiscard]] QScopedValueRollback<bool> preview(bool active) {
+    return QScopedValueRollback<bool>(previewDelivery,active);
+  }
   enum class Step { Pass, Start, Commit, Cancel };
   bool active(const QTextCursor &cursor) const {
     return !held.isNull() && !cursor.isNull() &&

@@ -88,6 +88,10 @@ class Proposal:
         if count>(len(self.data)-self.pos)//80:
             raise ValueError("truncated comparison channels")
         comparisons=[f"({self.field()},{self.field()})" for _ in range(count)]
+        count=self.word()
+        if count*40>len(self.data)-self.pos:
+            raise ValueError("truncated document observations")
+        snapshots=sequence([self.field() for _ in range(count)])
         samples=[]
         count=self.word()
         if count*32>len(self.data)-self.pos:
@@ -105,38 +109,23 @@ class Proposal:
             samples.append(f"(Capture.sample {site} {width} {integer(word)} {values})")
         if self.pos!=len(self.data):
             raise ValueError("trailing bytes in capture")
-        return f"packet {lost} {sequence(frames)} {sequence(comparisons)} {sequence(samples)}"
+        return f"packet {lost} {sequence(frames)} {sequence(comparisons)} {snapshots} {sequence(samples)}"
 
 
 def evidence(raw,image):
-    if raw[:68]!=b"GDC3"+image.encode("ascii"):
+    if raw[:68]!=b"GDC8"+image.encode("ascii"):
         raise ValueError("wrong trace version or linked module")
     data=raw[68:]
     term=Proposal(data).read()
     return f"""Require Import PacketVerdict Generated.
-Definition recorded:Packet:={term}.
-Theorem exact_packet:payloadBytes recorded={blob(data)}.
-Proof. vm_compute. reflexivity. Qed.
-Definition selected:=pair recorded abi measuredSites.
-Definition captured_failure:=capture_difference.
-Definition packet_proof:=capture_registered.
-Definition packet_invalid:=capture_missing.
-Definition packet_independence:=capture_independent.
-Definition packet_goal:=packetCondition recorded.
-Definition packet_locator:=packetViolation recorded.
-Definition certified_writers:=writer_evidence recorded.
-Definition certified_rejection:=invalid_writer recorded.
-Definition certified_operands:=changed_operands recorded.
-Definition certified_verdict:=checkObserved_exact recorded.
-Definition certified_violation:=diagnoseObserved recorded.
+Definition input:Recording:=recordingOf {blob(data)} ({term}).
+Definition recorded:=received input.
+Eval vm_compute in intact input.
 Eval vm_compute in
  match receipts writerEntries (calls recorded) with
  | nil=>None | _=>Some (andb (negb (lost recorded)) (inspectWriters recorded))
  end.
 Eval vm_compute in checkObserved recorded.
-Print Assumptions certified_violation.
-Print Assumptions packet_locator.
-Print Assumptions exact_packet.
 """
 
 
@@ -184,9 +173,12 @@ def main():
     verdict=(out/"compile.log").read_text().rsplit(": option bool",2)
     if len(verdict)!=3:
         raise RuntimeError("No recorded verdict from Rocq")
-    surface=verdict[0].rsplit("=",1)[1].strip()
+    payload,sep,report_=verdict[0].rpartition(": bool")
+    if not sep or payload.rsplit("=",1)[-1].strip()!="true":
+        raise ValueError("Proposed capture did not re-encode to the original payload")
+    surface=report_.rsplit("=",1)[1].strip()
     status=verdict[1].rsplit("=",1)[1].strip()
-    observed={"Some true":"writer return addresses and bytes agree",
+    observed={"Some true":"writer operands, return addresses and bytes agree",
               "Some false":"writer observations incomplete or inconsistent",
               "None":"no measured writer invocation"}
     labels={"Some true":"observed bytes agree","Some false":"observed document, comparison operands or wire differ",

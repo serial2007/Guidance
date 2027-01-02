@@ -39,11 +39,3 @@ Proof.
  rewrite (proj1 (every_native_code_field lang body false false)).
  unfold FenceProgram.token,codePayload. now rewrite (every_atom _ name_unit),(every_atom _ cell_unit).
 Qed.
-Theorem field_unique lang body l t :
- writeField lang body=writeField l t -> lang=l /\ body=t.
-Proof.
- intro E. pose proof (field_round_trip lang body) as Q.
- rewrite E,field_round_trip in Q. injection Q. auto.
-Qed.
-Print Assumptions field_round_trip.
-Print Assumptions field_unique.

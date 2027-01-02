@@ -27,8 +27,16 @@ constexpr bool restoreSelection(bool current, bool writing, bool preview) {
 constexpr bool activeSelection(bool holding, bool attached, bool empty, bool same) {
   return holding && attached && empty && same;
 }
-constexpr bool expireComposition(Size removed, Size added) {
-  return 0ULL<removed || 0ULL<added;
+// Only an active preview dispatch can report layout-only replacement.
+// Equal length by itself never identifies a provisional change.
+constexpr bool expireComposition(Size removed, Size added, bool preview) {
+  return (0ULL<removed || 0ULL<added) && !(preview && removed==added);
+}
+constexpr bool settle(bool nested, bool pending) {
+  return !nested && pending;
+}
+constexpr bool resetOwner(bool pending, bool sameOwner) {
+  return pending && sameOwner;
 }
 // The native terminal paragraph is not a surviving character. A repair
 // row also has no formatting owner once its entire spelling is erased.

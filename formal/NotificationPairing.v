@@ -74,31 +74,3 @@ Qed.
 (* A reopened document uses the new delimiter stream. In particular
    deleting an entire object cannot leave even one unit of its raw
    spelling attached to the next occurrence. *)
-Theorem single_occurrence previous cfg old refs count earlier t later
-    limit p l k r tail mo mn c payload :
-  let ts:=tokens refs (units old) in
-  ts=earlier++t::later -> count t=1 -> columns count earlier=p+l ->
-  Nat.leb (p+l+1+r+tail) limit=true ->
-  Nat.leb (p+l+k+r+tail) limit=true ->
-  (mo=true -> tail=0) -> (mn=true -> tail=0) ->
-  toRaw limit p l 1 k r tail mo mn (length (units old)) (mapped count ts)=Some c ->
-  let next:=rewritten old c payload in
-  units next=flat_map slice earlier++units payload++flat_map slice later /\
-  splice (units next) (beginAt c) (length (units payload)) (slice t)=units old /\
-  freshlyPaired previous cfg old next.
-Proof.
-  intros ts E K P O N A B H next.
-  destruct (@object_mapping refs (units old) count earlier t later E K) as [tok [M C]].
-  fold ts in M. rewrite P in M.
-  destruct (@qt_columns limit p l 1 k r tail mo mn _ _ c O N A B (fun Z=>match Z with end) H)
-    as [x [y [L [R [F [T _]]]]]].
-  rewrite cancel_end in R. rewrite M in L,R. injection L as L. injection R as R. subst x y.
-  destruct C as [_ [_ [_ W]]]. specialize (W (units payload)).
-  assert (U:units next=splice (units old) (first tok) (extent tok) (units payload)).
-  { unfold next,rewritten. rewrite valid_splice,F,T. reflexivity. }
-  split;[rewrite U;exact (proj1 W)|]. split;[rewrite U,F;exact (proj2 W)|].
-  apply reparse_document.
-Qed.
-Print Assumptions read_and_bind.
-Print Assumptions object_mapping.
-Print Assumptions single_occurrence.

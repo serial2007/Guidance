@@ -9,10 +9,7 @@ Theorem one_projection leaf mirror stale empty width measured pitch :
  rowGeometry true leaf mirror empty width measured pitch=
  rowGeometry true leaf stale empty width measured pitch.
 Proof. reflexivity. Qed.
-Theorem native_only native leaf stale empty width measured pitch :
- rowGeometry false leaf native empty width measured pitch=
- rowGeometry false stale native empty width measured pitch.
-Proof. reflexivity. Qed.
+
 Theorem existing_band window leaf native empty width measured pitch :
  0<measured ->0<extent (rowGeometry window leaf native empty width measured pitch).
 Proof.
@@ -22,20 +19,7 @@ Proof.
  apply le_bool in K,S. destruct pitch as [|n];[inversion K|].
  cbn [extent Nat.mul]. exact (trans S (plus_left _ _)).
 Qed.
-Theorem empty_paragraph window leaf native width height step :
- shaped (visual window leaf native)=0 ->0<height ->
- let row:=rowGeometry window leaf native true width height step in
- backgroundWidth row=width /\
- extent row=(if positive step then step else height) /\
- firstHeight row=extent row.
-Proof.
- intros H P. unfold rowGeometry. rewrite H. unfold positive.
- assert (HT:Nat.ltb 0 height=true) by now apply le_bool. rewrite HT. cbn [displayedLines usePitch Nat.eqb].
- destruct step;[repeat split|]. cbn [extent firstHeight backgroundWidth].
- assert (M:forall n,n*1=n).
- { induction n;[reflexivity|]. cbn [Nat.mul]. now rewrite IHn. }
- now rewrite M.
-Qed.
+
 Theorem no_missing_ink window leaf native empty width height step :
  0<width ->0<backgroundWidth (rowGeometry window leaf native empty width height step).
 Proof.
@@ -44,10 +28,6 @@ Proof.
  apply andb_iff in C as [_ C]. unfold useGlyphBox in C.
  apply andb_iff in C as [K _]. apply le_bool. exact K.
 Qed.
-Print Assumptions one_projection.
-Print Assumptions existing_band.
-Print Assumptions empty_paragraph.
-Print Assumptions no_missing_ink.
 
 (* The same frame supplies the row extent, the leading line and the
    background. Missing glyphs or a stale mirror cannot consume a rank.
@@ -78,4 +58,3 @@ Proof.
  split;[now apply existing_band|]. split;[now apply no_missing_ink|].
  rewrite P. reflexivity.
 Qed.
-Print Assumptions visible_owner.

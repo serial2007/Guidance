@@ -4,6 +4,7 @@
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Demangle/Demangle.h>
 #include <llvm/IR/CFG.h>
+#include <llvm/IR/EHPersonalities.h>
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
@@ -19,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include "standard.h"
 using namespace llvm;
 using Object = json::Object;
 using Array = json::Array;
@@ -43,20 +45,72 @@ struct ModuleImage {
   unsigned counter=0;
   std::map<std::string,std::string> exports;
   std::map<const Function *,std::string> qt;
+  std::map<const Function *,std::string> library;
+  std::map<const Function *,std::string> tex;
+  bool imported(const Function *fn) const {return qt.count(fn) || library.count(fn) || tex.count(fn);}
   void classify(const Module &module,const std::string &symbols,const std::string &root) {
     std::ifstream input(symbols);
-    std::string name,origin;
-    while (input>>name>>origin) exports.emplace(name,origin);
+    std::string type,name,origin;
+    std::set<std::string> linkedQt;
+    std::vector<std::string> roots;
+    while (input>>type>>name>>origin) {
+      if (type=="header") {roots.push_back(name+"/");continue;}
+      if (type=="tex") {
+        const auto *f=module.getFunction(name);
+        if (!f || f->isDeclaration() || !f->getSubprogram() || f->isVarArg())
+          report_fatal_error("Missing compiled TeX interface");
+        const auto *di=f->getSubprogram();
+        auto path=(std::filesystem::path(di->getDirectory().str())/di->getFilename().str())
+                    .lexically_normal();
+        if (path!=std::filesystem::path(origin).lexically_normal())
+          report_fatal_error("TeX interface defined outside its implementation unit");
+        tex[f]=origin;
+        continue;
+      }
+      exports.emplace(name,origin);
+      if (type=="qt") linkedQt.insert(name);
+    }
     for (auto &f:module) {
       if (f.isDeclaration()) {
         auto it=exports.find(f.getName().str());
-        if (it!=exports.end()) qt[&f]=it->second;
+        if (it!=exports.end())
+          (linkedQt.count(it->first)?qt:library)[&f]=it->second;
       } else if (auto *di=f.getSubprogram()) {
         auto path=(std::filesystem::path(di->getDirectory().str())/di->getFilename().str())
                     .lexically_normal().string();
         if (StringRef(path).starts_with(root+"/")) qt[&f]=path;
+        else if (!f.isVarArg() && !f.hasAddressTaken()) for (const auto &base:roots)
+          if (StringRef(path).starts_with(base)) {library[&f]=path;break;}
       }
     }
+    // Retain a definition whenever a caller uses a different ABI.
+    // A known library header alone cannot establish that call's contract.
+    for (auto &fn:module) for (auto &b:fn) for (auto &i:b)
+      if (auto *c=dyn_cast<CallBase>(&i)) {
+        auto *f=callee(*c);
+        if (f && tex.count(f) && (c->getFunctionType()!=f->getFunctionType() ||
+            f->getCallingConv()!=c->getCallingConv() || c->hasOperandBundles() || c->isMustTailCall()))
+          report_fatal_error("Unsupported renderer calling convention");
+        if (f && library.count(f) && (c->getFunctionType()!=f->getFunctionType() ||
+            f->getCallingConv()!=c->getCallingConv() || c->isMustTailCall() || c->hasOperandBundles()))
+          library.erase(f);
+      }
+    // A template with calls into user code is a mixed implementation.
+    // Retain its body and propagate this requirement to all of its callers.
+    bool changed;
+    do {
+      changed=false;
+      for (auto it=library.begin();it!=library.end();) {
+        const auto &fn=*it->first;
+        bool mixed=false;
+        if (!fn.isDeclaration()) for (auto &b:fn) for (auto &i:b)
+          if (auto *c=dyn_cast<CallBase>(&i)) {
+            auto *f=callee(*c);
+            if (!f || (!f->isIntrinsic() && !imported(f))) mixed=true;
+          }
+        if (mixed) {it=library.erase(it);changed=true;} else ++it;
+      }
+    } while (changed);
   }
   Object contract(const CallBase &c,const Function *f) {
     auto attr=[&](unsigned k, Attribute::AttrKind key) {
@@ -77,7 +131,8 @@ struct ModuleImage {
         {"align",std::max(c.getParamAlign(k).valueOrOne().value(),
                           f->getParamAlign(k).valueOrOne().value())}});
     }
-    return Object{{"origin",qt.at(f)},{"symbol",symbol(f)},{"params",std::move(params)},
+    return Object{{"origin",qt.count(f)?qt.at(f):(tex.count(f)?tex.at(f):library.at(f))},{"symbol",symbol(f)},{"params",std::move(params)},
+           {"storage",library.count(f)?storageABI(*f):0},
            {"nounwind",c.doesNotThrow()},{"noreturn",c.doesNotReturn()},
            {"readonly",c.onlyReadsMemory() || c.doesNotAccessMemory()},
            {"result",Object{{"nonnull",c.hasRetAttr(Attribute::NonNull)},
@@ -99,7 +154,7 @@ struct ModuleImage {
     auto *t=c->getType();
     if (t->isPointerTy()) {
       auto *f=dyn_cast<Function>(c->stripPointerCastsAndAliases());
-      if (f && !qt.count(f) && !f->isDeclaration() && !f->isVarArg()) {
+      if (f && !imported(f) && !f->isDeclaration() && !f->isVarArg()) {
         add(f);
         slots.push_back(Object{{"table",symbol(g)},{"offset",start},{"address",symbol(f)},
                                {"signature",signature(f->getFunctionType(),f->getCallingConv())},
@@ -115,6 +170,7 @@ struct ModuleImage {
           table(g,item,start+i*dl.getTypeAllocSize(arr->getElementType()));
     }
   }
+  std::set<const Function *> scanned;
   void dependency(const Value *v) {
     if (auto *e=dyn_cast<ConstantExpr>(v))
       for (const auto &a:e->operands()) dependency(a.get());
@@ -133,9 +189,23 @@ struct ModuleImage {
     return registers.emplace(v,registers.size()+1).first->second;
   }
   void add(const Function *f) {
-    if (!f || f->isDeclaration() || qt.count(f) || ids.count(f)) return;
+    if (!f || f->isDeclaration() || imported(f) || ids.count(f)) return;
     functions.push_back(f);
     ids.emplace(f,functions.size());
+  }
+  // Even a trusted header can construct an application vtable or pass
+  // an application callback. Preserve its possible dynamic targets when
+  // the library call itself is reduced to the external contract.
+  void escapingTargets(const Function *f) {
+    if (!f || !library.count(f) || f->isDeclaration() || !scanned.insert(f).second) return;
+    for (const auto &b:*f) for (const auto &i:b) {
+      if (const auto *c=dyn_cast<CallBase>(&i)) escapingTargets(callee(*c));
+      for (const auto &op:i.operands()) {
+        dependency(op.get());
+        if (auto *v=dyn_cast<Function>(op.get()->stripPointerCastsAndAliases());v && v->hasAddressTaken())
+          add(v);
+      }
+    }
   }
   void expand(size_t start) {
     for (size_t k=start;k<functions.size();++k) {
@@ -143,7 +213,10 @@ struct ModuleImage {
         addresses[&block]=counter;
         counter+=block.size();
         for (auto &i:block) {
-          if (auto *c=dyn_cast<CallBase>(&i)) add(callee(*c));
+          if (auto *c=dyn_cast<CallBase>(&i)) {
+            add(callee(*c));
+            escapingTargets(callee(*c));
+          }
           for (const auto &op:i.operands()) dependency(op.get());
         }
       }
@@ -156,7 +229,7 @@ struct ModuleImage {
     if (!target || !ids.count(target) || target->hasAddressTaken()) return false;
     const auto start=functions.size();
     for (const Function &fn:*target->getParent()) {
-      if (fn.isDeclaration() || qt.count(&fn)) continue;
+      if (fn.isDeclaration() || imported(&fn)) continue;
       for (const auto &block:fn) for (const auto &inst:block)
         if (const auto *call=dyn_cast<CallBase>(&inst);call && callee(*call)==target)
           add(&fn);
@@ -206,6 +279,40 @@ struct ModuleImage {
     return Object{{"reg",fresh(v)},{"bits",w}};
   }
 
+  // Recover the layout of a constant aggregate from LLVM types. Reject
+  // padding, vectors and non-integral relocations rather than filling gaps.
+  bool collect(const Constant *c,uint64_t pos,Array &fields,uint64_t &end) {
+    auto *type=c->getType();
+    auto width_=width(type);
+    if (auto *s=dyn_cast<StructType>(type)) {
+      const auto *layout=dl.getStructLayout(s);
+      for (unsigned j=0;j<s->getNumElements();++j) {
+        const auto *v=c->getAggregateElement(j);
+        if (!v || !collect(v,pos+layout->getElementOffsetInBits(j),fields,end)) return false;
+      }
+      return end==pos+width_;
+    }
+    if (auto *a=dyn_cast<ArrayType>(type)) {
+      auto stride=dl.getTypeAllocSizeInBits(a->getElementType());
+      if (stride.isScalable() || a->getNumElements()>UINT32_MAX) return false;
+      for (unsigned j=0;j<a->getNumElements();++j) {
+        const auto *v=c->getAggregateElement(j);
+        if (!v || !collect(v,pos+j*stride.getFixedValue(),fields,end)) return false;
+      }
+      return end==pos+width_;
+    }
+    if (pos!=end || !width_ || width_>64 || width_%8 || type->isVectorTy()) return false;
+    if (const auto *e=dyn_cast<ConstantExpr>(c);e && e->getOpcode()==Instruction::PtrToInt) {
+      auto *ptr=e->getOperand(0);
+      if (dl.isNonIntegralPointerType(ptr->getType()) || width(ptr->getType())!=width_) return false;
+      c=ptr;
+    }
+    auto data=operand(c);
+    if (data.get("constant") || data.get("reg")) return false;
+    fields.push_back(Object{{"offset",pos},{"value",std::move(data)}});
+    end+=width_;
+    return true;
+  }
   Object lower(const Instruction &i) {
     Array args,targets;
     Object r{{"op",i.getOpcodeName()},{"dst",fresh(&i)},{"bits",width(i.getType())},
@@ -233,17 +340,39 @@ struct ModuleImage {
       r["callee"]=f ? f->getName().str() : "";
       r["mode"]=!f ? (call->isInlineAsm() ? "asm" : "indirect") :
           f->isIntrinsic() ? "intrinsic" : f->isDeclaration() ? "external" : "direct";
-      if (f && qt.count(f) && f->getFunctionType()==call->getFunctionType() &&
+      if (f && f->getIntrinsicID()==Intrinsic::invariant_start && isa<CallInst>(call) &&
+          call->arg_size()==2 && call->use_empty()) {
+        auto *length=dyn_cast<ConstantInt>(call->getArgOperand(0));
+        auto *global=dyn_cast<GlobalVariable>(call->getArgOperand(1));
+        if (length && global && !global->isThreadLocal() && global->getAddressSpace()==0 &&
+            !length->isZero() && length->getValue().isIntN(32) &&
+            dl.getTypeAllocSize(global->getValueType())==length->getZExtValue())
+          r["invariantSize"]=length->getZExtValue();
+      }
+      if (f && f->getIntrinsicID()==Intrinsic::threadlocal_address && isa<CallInst>(call) &&
+          call->arg_size()==1 && call->getType()==PointerType::getUnqual(i.getContext())) {
+        if (auto *g=dyn_cast<GlobalVariable>(call->getArgOperand(0));g && g->isThreadLocal())
+          r["threadSymbol"]=g->getName();
+      }
+      if (f && imported(f) && f->getFunctionType()==call->getFunctionType() &&
           !f->isVarArg() && f->getCallingConv()==call->getCallingConv()) {
-        r["mode"]="qt";
+        r["mode"]=qt.count(f)?"qt":(tex.count(f)?"tex":"library");
         r["contract"]=contract(*call,f);
       }
-      if (f && f->isDeclaration() && f->getName()=="free" && !call->isNoBuiltin() &&
-          f->getReturnType()->isVoidTy() && !f->isVarArg() && f->arg_size()==1 &&
-          f->getArg(0)->getType()->isPointerTy() && call->doesNotThrow() &&
-          call->getCallingConv()==CallingConv::C && call->getFunctionType()==f->getFunctionType())
-        r["standardFree"]=true;
-      if (f && ids.count(f)) r["target"]=ids.at(f);
+      if (f && ids.count(f)) {
+        r["target"]=ids.at(f);
+        if (f->isVarArg())
+          r["fixedOnly"]=call->arg_size()==f->arg_size() &&
+              call->getFunctionType()==f->getFunctionType() &&
+              call->getCallingConv()==f->getCallingConv() &&
+              llvm::all_of(call->args(),[](const Use &a) {
+                auto *v=a.get();
+                return isa<Argument,Instruction>(v) &&
+                    (v->getType()->isPointerTy() || v->getType()->isIntegerTy());
+              });
+      }
+      if (f && !ids.count(f) && !f->isDeclaration() &&
+          r.getString("mode")=="direct") r["mode"]="unbound";
       if (!f) {
         r["address"]=operand(call->getCalledOperand());
         r["signature"]=signature(call->getFunctionType(),call->getCallingConv());
@@ -258,6 +387,37 @@ struct ModuleImage {
       Array preds;
       for (auto *b:phi->blocks()) preds.push_back(addresses.at(b));
       r["incoming"]=std::move(preds);
+    }
+    if (isa<FPToSIInst,FPTruncInst>(i) || (isa<CallInst>(i) &&
+        (cast<CallInst>(i).getIntrinsicID()==Intrinsic::is_fpclass ||
+         cast<CallInst>(i).getIntrinsicID()==Intrinsic::ceil ||
+         cast<CallInst>(i).getIntrinsicID()==Intrinsic::floor ||
+         cast<CallInst>(i).getIntrinsicID()==Intrinsic::round ||
+         cast<CallInst>(i).getIntrinsicID()==Intrinsic::fmuladd))) {
+      const auto &fn=*i.getFunction();
+      auto denormal=fn.getFnAttribute("denormal-fp-math");
+      const auto single=fn.getFnAttribute("denormal-fp-math-f32");
+      const bool narrowing=isa<FPTruncInst>(i);
+      r["binary64"]=i.getOperand(0)->getType()->isDoubleTy() &&
+          (!narrowing || (i.getType()->isFloatTy() &&
+           (!single.isValid() || single.getValueAsString()=="ieee,ieee"))) &&
+          !i.getFastMathFlagsOrNone().any() && !i.hasPoisonGeneratingFlags() &&
+          !fn.hasFnAttribute(Attribute::StrictFP) &&
+          (!denormal.isValid() || denormal.getValueAsString()=="ieee,ieee");
+    }
+    if (isa<FCmpInst,SIToFPInst,UIToFPInst,UnaryOperator,BinaryOperator>(i) &&
+        isa<FPMathOperator>(i)) {
+      const auto &fn=*i.getFunction();
+      const auto denormal=fn.getFnAttribute("denormal-fp-math");
+      const auto *cmp=dyn_cast<FCmpInst>(&i);
+      if (cmp) {
+        r["predicate"]=cmp->getPredicateName(cmp->getPredicate());
+        r["fpMask"]=int64_t(cmp->getPredicate());
+      }
+      r["binary64"]=(cmp?i.getOperand(0)->getType():i.getType())->isDoubleTy() &&
+          !i.getFastMathFlags().any() && !i.hasPoisonGeneratingFlags() &&
+          !fn.hasFnAttribute(Attribute::StrictFP) &&
+          (!denormal.isValid() || denormal.getValueAsString()=="ieee,ieee");
     }
     if (auto *cmp=dyn_cast<ICmpInst>(&i))
       r["predicate"]=cmp->getPredicateName(cmp->getPredicate());
@@ -292,6 +452,13 @@ struct ModuleImage {
     }
     if (auto *s=dyn_cast<StoreInst>(&i)) {
       r["align"]=s->getAlign().value(); r["ordered"]=!s->isSimple();
+      if (auto *c=dyn_cast<Constant>(s->getValueOperand());c && s->isSimple() &&
+          c->getType()->isAggregateType() && !isa<ConstantAggregateZero>(c)) {
+        Array fields;
+        uint64_t end=0;
+        if (collect(c,0,fields,end) && end && end==width(c->getType()))
+          r["record"]=std::move(fields);
+      }
       r["system"]=s->getSyncScopeID()==SyncScope::System;
       r["ordering"]=static_cast<unsigned>(s->getOrdering());
       r["volatile"]=s->isVolatile();
@@ -303,6 +470,19 @@ struct ModuleImage {
     if (auto *pad=dyn_cast<LandingPadInst>(&i)) {
       r["cleanup"]=pad->isCleanup();
       r["clauses"]=pad->getNumClauses();
+      auto *type=dyn_cast<StructType>(pad->getType());
+      const auto *fn=pad->getFunction();
+      if (!pad->isCleanup() && pad->getNumClauses()==1 && pad->isCatch(0) &&
+          isa<ConstantPointerNull>(pad->getClause(0)) && type && type->getNumElements()==2 &&
+          type->getElementType(0)->isPointerTy() && type->getElementType(1)->isIntegerTy(32) &&
+          dl.getStructLayout(type)->getElementOffsetInBits(1)==64 && width(type)==128 &&
+          fn->hasPersonalityFn() && classifyEHPersonality(fn->getPersonalityFn())==EHPersonality::GNU_CXX) {
+        r["pointerOnly"]=llvm::all_of(pad->users(),[](const User *user) {
+          auto *read=dyn_cast<ExtractValueInst>(user);
+          return read && read->getNumIndices()==1 &&
+              (read->getIndices()[0]==0 || read->use_empty());
+        });
+      }
     }
     if (isa<ExtractValueInst>(i) || isa<InsertValueInst>(i)) {
       auto *agg=i.getOperand(0)->getType();
@@ -350,7 +530,7 @@ struct ModuleImage {
   }
 };
 int main(int argc,char **argv) {
-  if (argc!=5 && argc!=6) return 2;
+  if (argc<5) return 2;
   LLVMContext ctx;
   ExitOnError exit;
   auto buffer=exit(errorOrToExpected(MemoryBuffer::getFile(argv[1])));
@@ -370,7 +550,7 @@ int main(int argc,char **argv) {
   if (image.exports.empty()) return 7;
   image.add(root);
   image.expand(0);
-  if (argc==6 && !image.callers(module->getFunction(argv[5]))) return 8;
+  for (int j=5;j<argc;++j) if (!image.callers(module->getFunction(argv[j]))) return 8;
   image.emit(outs());
   return 0;
 }

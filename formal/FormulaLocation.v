@@ -61,13 +61,6 @@ Proof.
        intro H. injection H as H E. subst. split;[auto|exact C].
 Qed.
 
-Lemma pad_not_blank s : blank s=false -> blank (pad s)=false.
-Proof.
-  unfold pad. change (blank s=false -> blank (s++[32])=false).
-  unfold blank,leftTrim. induction s as [|x xs IH];[discriminate|].
-  cbn [app dropWhile]. destruct (white x);auto.
-Qed.
-
 Lemma opener_ok d m s tail :
   blank s=false -> usable d m s=true ->
   (d=true -> m=false -> peek (s++endToken d m++tail)<>36) /\
@@ -88,10 +81,6 @@ Proof.
   unfold candidate,mathWidthAt. rewrite <- !app_assoc,A,D,K,L,drop_prefix,H,keep_prefix,B.
   rewrite !length_app,<-L,<-R. now destruct d,m.
 Qed.
-
-Print Assumptions exact_end.
-Print Assumptions native_choice.
-Print Assumptions reparse.
 
 (* Recover both delimiters directly from the input at a candidate
    position. Neither mode nor opening width is supplied by the caller. *)
@@ -152,5 +141,3 @@ Proof.
     apply (proj2 (exact_end d m p r)) in F. rewrite F.
     destruct d,m;try reflexivity. now rewrite (lit_false (N eq_refl eq_refl)).
 Qed.
-
-Print Assumptions source_exact.

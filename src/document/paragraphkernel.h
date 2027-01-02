@@ -19,6 +19,14 @@ constexpr bool protectEdge(bool cell,Size c) {
 constexpr bool structural(bool hard,bool body,bool nextBody,bool previousItem,bool item,bool sameQuote) {
   return (hard && body && nextBody) || (previousItem && item && sameQuote);
 }
+// A blank contributing to the separator count has no inline delimiter
+// of its own. The next emitted block decides the actual separator.
+constexpr bool countedBlank(bool body,bool explicitParagraph,bool emptyPayload,bool emptyRow) {
+  return body && !explicitParagraph && emptyPayload && emptyRow;
+}
+constexpr bool ownedBreak(bool counted,bool marked) {
+  return !counted && marked;
+}
 constexpr bool syntheticBreak(bool table,bool oddEscape) {
   return !table && !oddEscape;
 }

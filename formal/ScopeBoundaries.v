@@ -110,13 +110,6 @@ Proof.
   - unfold moveRows at 1 2. rewrite <-distribute.
     exact (IH (S d) _ _ _ (p++[u]) (next_equiv (reach_equiv (last u) E))).
 Qed.
-Corollary translated_run old new xs :
-  run new (moveRows old new xs)=moveOutput old new (run old xs).
-Proof.
-  pose proof (@relocated_sweep old new xs 0 0 0 false [] (zero_equiv _ _ _)) as R.
-  rewrite <-!plus_n_O in R. exact R.
-Qed.
-Print Assumptions relocated_sweep.
 
 (* A cut is legal on either side of a cell or opaque unit. Proof uses
    the real running bound, even when the pending group is already
@@ -172,23 +165,6 @@ Proof.
   reflexivity.
 Qed.
 Definition outer i xs := protectAll (run i xs).
-Theorem arbitrary_window prefix old new suffix :
-  sealed prefix=true -> edge suffix=true ->
-  let a:=length prefix+length old in
-  let b:=length prefix+length new in
-  let left:=parseUnits prefix in
-  let right:=run a suffix in
-  parseUnits (prefix++old++suffix)=left++run (length prefix) old++right /\
-  parseUnits (prefix++new++moveRows a b suffix)=
-     left++run (length prefix) new++moveOutput a b right /\
-  masks (moveOutput a b right)=masks right /\
-  protectAll (moveOutput a b right)=protectAll right.
-Proof.
-  intros L R a b left right.
-  rewrite !independent_window by (auto;now rewrite moves_edge).
-  fold a b. rewrite translated_run,move_masks,move_pieces. repeat split.
-Qed.
-Print Assumptions arbitrary_window.
 
 (* No premises on either edited span. Find the last untouched barrier
    before the splice and the first one after it. When a deletion removes
@@ -276,28 +252,10 @@ Proof.
     unfold moveRows at 2. rewrite map_length. fold dest.
     now rewrite translated_after.
 Qed.
-Print Assumptions arbitrary_splice.
 
-Lemma mapped_spelling old new rows :
-  flat_map raw (moveRows old new rows)=flat_map raw rows.
-Proof. unfold moveRows. induction rows;cbn;congruence. Qed.
 Lemma flat_join {A B} (f:A->list B) xs ys :
   flat_map f (xs++ys)=flat_map f xs++flat_map f ys.
 Proof. induction xs;[reflexivity|]. cbn [app flat_map]. now rewrite IHxs,app_assoc. Qed.
-Theorem exact_write prefix removed inserted suffix :
-  let from:=length prefix+length removed in
-  let dest:=length prefix+length inserted in
-  let rawBefore:=flat_map raw (prefix++removed++suffix) in
-  let next:=parseUnits (prefix++inserted++moveRows from dest suffix) in
-  let start:=length (flat_map raw prefix) in
-  let count:=length (flat_map raw removed) in
-  let input:=flat_map raw inserted in
-  flat_map spelling (protectAll next)=splice rawBefore start count input /\
-  splice (flat_map spelling (protectAll next)) start (length input) (flat_map raw removed)=rawBefore.
-Proof.
-  cbn zeta. rewrite every_overlay,!flat_join,mapped_spelling,!write_exact. now split.
-Qed.
-Print Assumptions exact_write.
 
 (* Extract barrier occurrences from a whole frame, preserving duplicates.
    There is no predicate on how many cells or opaque units are present. *)
@@ -311,54 +269,10 @@ Fixpoint published (frame:list (Unit*bool)) :=
   | []=>[]
   | (u,d)::rest=>if isolated u then (u,d)::published rest else published rest
   end.
-Lemma ordinary_join l r :
-  ordinary l -> ordinary r -> ordinary (l++r).
-Proof.
-  induction l;intros P Q;[exact Q|]. cbn [app ordinary].
-  destruct P. split;[assumption|now apply IHl].
-Qed.
-Lemma drop_plain xs d tail : ordinary xs ->
-  published (map (fun u=>(u,output d u)) xs++tail)=published tail.
-Proof.
-  induction xs as [|x xs IH];intro H;[reflexivity|]. destruct H as [A B].
-  cbn [map app published]. rewrite A. now apply IH.
-Qed.
-Lemma isolated_occurrences xs : forall i bound f p,
-  ordinary p ->
-  (edge xs=true -> p=[] /\ f=false /\ bound=0) ->
-  published (sweep i bound f p xs)=map solo (barriers xs).
-Proof.
-  induction xs as [|x xs IH];intros i b f p P H;[reflexivity|].
-  cbn [barriers]. destruct (isolated x) eqn:E.
-  - destruct (H E) as [-> [-> ->]]. rewrite only_one by assumption.
-    cbn [map published solo]. rewrite E. f_equal. apply IH;auto;exact I.
-  - assert (K:ordinary (p++[x])) by (apply ordinary_join;[assumption|now split]).
-    cbn [sweep]. destruct (stopAt _ _ _ _) eqn:T.
-    + rewrite drop_plain by exact K. apply IH;auto;exact I.
-    + apply IH;[exact K|]. intro Z. unfold stopAt,cut in T. rewrite Z in T. discriminate.
-Qed.
+
 Definition localVote u :=
   andb (andb (negb (code u)) (orb (structuralFault u) (inlineFault u)))
        (negb (Nat.eqb (length (raw u)) 0)).
-Lemma solo_value u : solo u=(u,localVote u).
-Proof.
-  unfold solo,output,damaged,report,literal,localVote.
-  destruct (code u),(structuralFault u),(inlineFault u);reflexivity.
-Qed.
-Theorem all_barriers xs :
-  published (parseUnits xs)=map (fun u=>(u,localVote u)) (barriers xs).
-Proof.
-  unfold parseUnits. rewrite isolated_occurrences by (auto;exact I).
-  induction (barriers xs);[reflexivity|]. cbn [map]. now rewrite solo_value,IHl.
-Qed.
-Theorem table_vote s structural inline through :
-  localVote (unitOf s false true structural inline through)=true <->
-   s<>[] /\ (structural=true \/ inline=true).
-Proof. destruct s,structural,inline;cbn;intuition discriminate. Qed.
-Theorem code_vote s cell structural inline through :
-  localVote (unitOf s true cell structural inline through)=false.
-Proof. reflexivity. Qed.
-Print Assumptions all_barriers.
 
 (* Any nonempty sequence of barriers can change its size, raw spelling,
    and each independent error bit. The neighbouring ordinary components
@@ -367,42 +281,6 @@ Print Assumptions all_barriers.
 Inductive barriersOnly : list Unit -> Prop :=
   | Zero : barriersOnly []
   | More u rest : isolated u=true -> barriersOnly rest -> barriersOnly (u::rest).
-Lemma just_barriers i xs : barriersOnly xs -> run i xs=map solo xs.
-Proof.
-  intro H. unfold run. revert i. induction H;intro i;[reflexivity|].
-  rewrite only_one by assumption. now rewrite IHbarriersOnly.
-Qed.
-Lemma sealed_group xs : barriersOnly xs -> edge xs=true /\ sealed xs=true.
-Proof.
-  intro H. induction H;[now split|].
-  split;[exact H|]. destruct rest;[exact H|exact (proj2 IHbarriersOnly)].
-Qed.
-Theorem protected_strip prefix fields suffix :
-  barriersOnly fields -> fields<>[] ->
-  parseUnits (prefix++fields++suffix) =
-  parseUnits prefix++map solo fields++run (length prefix+length fields) suffix.
-Proof.
-  intros F N. destruct (sealed_group F) as [E S].
-  assert (K:edge (fields++suffix)=true) by (now destruct fields).
-  unfold parseUnits. fold (run 0). rewrite (split_run 0 prefix _ (or_intror K)).
-  rewrite (split_run _ fields _ (or_introl S)),(@just_barriers _ fields F). reflexivity.
-Qed.
-Theorem replace_strip prefix old new suffix :
-  barriersOnly old -> old<>[] -> barriersOnly new -> new<>[] ->
-  let a:=length prefix+length old in let b:=length prefix+length new in
-  let left:=masks (parseUnits prefix) in let right:=masks (run a suffix) in
-  masks (parseUnits (prefix++old++suffix))=left++map localVote old++right /\
-  masks (parseUnits (prefix++new++moveRows a b suffix))=left++map localVote new++right.
-Proof.
-  intros A B C D a b l r.
-  assert (M:forall us, masks (map solo us)=map localVote us).
-  { intro us. unfold masks. induction us as [|u us IH];[reflexivity|].
-    cbn [map]. now rewrite solo_value,IH. }
-  rewrite !protected_strip by assumption. fold a b. rewrite translated_run.
-  assert (J:forall x y, masks (x++y)=masks x++masks y) by (intros;apply distribute).
-  now rewrite !J,!M,move_masks.
-Qed.
-Print Assumptions replace_strip.
 
 (* Pointwise superposition at fixed dependencies. A detector can change
    structural and inline damage independently. The through coordinates
@@ -426,80 +304,14 @@ Inductive combined : list bool -> list bool -> list bool -> Prop :=
   | noEntries : combined [] [] []
   | nextEntry a b xs ys zs :
       combined xs ys zs -> combined (a::xs) (b::ys) (orb a b::zs).
-Lemma combined_append l r u a b c :
-  combined l r u -> combined a b c -> combined (l++a) (r++b) (u++c).
-Proof. intro H. induction H;[auto|intro;constructor;auto]. Qed.
-Lemma same_cut layer i bound e es :
-  stopAt i bound (observe layer e) (map (observe layer) es)=
-  stopAt i bound (basis e) (map basis es).
-Proof. now destruct es,layer. Qed.
-Lemma cumulative e f g :
-  orb (orb f g) (damaged (observe Combined e))=
-  orb (orb f (damaged (observe Remaining e))) (orb g (damaged (observe Additional e))).
-Proof.
-  destruct e as [[s c t a b j] x y].
-  now destruct c,a,b,x,y,f,g.
-Qed.
-Lemma paint_vote e f g :
-  output (orb f g) (observe Combined e)=
-  orb (output f (observe Remaining e)) (output g (observe Additional e)).
-Proof.
-  destruct e as [[s c t a b j] x y].
-  now destruct c,f,g,s.
-Qed.
+
 Definition groupMasks layer f xs :=
   masks (map (fun u=>(u,output f u)) (map (observe layer) xs)).
-Lemma paint_combined f g xs :
-  combined (groupMasks Remaining f xs) (groupMasks Additional g xs)
-           (groupMasks Combined (orb f g) xs).
-Proof.
-  unfold groupMasks,masks. induction xs as [|e es IH];[constructor|].
-  cbn [map snd]. rewrite paint_vote. now constructor.
-Qed.
+
 Definition runMasks layer i b f p xs :=
   masks (sweep i b f (map (observe layer) p) (map (observe layer) xs)).
-Lemma masks_join x y : masks (x++y)=masks x++masks y.
-Proof. apply distribute. Qed.
-Theorem combining xs : forall i b f g p,
-  combined (runMasks Remaining i b f p xs)
-           (runMasks Additional i b g p xs)
-           (runMasks Combined i b (orb f g) p xs).
-Proof.
-  induction xs as [|u us IH];intros i b f g p;[constructor|].
-  unfold runMasks. cbn [map sweep]. rewrite !same_cut,cumulative.
-  assert (Z:forall layer,
-     map (observe layer) p++[observe layer u]=map (observe layer) (p++[u])).
-  { intro layer. now rewrite distribute. }
-  rewrite !Z.
-  destruct (stopAt _ _ _ _).
-  - rewrite !masks_join. apply combined_append;[apply paint_combined|].
-    exact (IH (S i) 0 false false []).
-  - exact (IH (S i) (reach b (last (basis u)))
-        (orb f (damaged (observe Remaining u)))
-        (orb g (damaged (observe Additional u))) (p++[u])).
-Qed.
+
 Definition evidenceMasks side xs := masks (parseUnits (map (observe side) xs)).
-Theorem repair_overlay xs :
-  combined (evidenceMasks Remaining xs) (evidenceMasks Additional xs)
-           (evidenceMasks Combined xs).
-Proof. exact (combining xs 0 0 false false []). Qed.
+
 Fixpoint shown i mask :=
   match i,mask with _,[]=>false | 0,b::_=>b | S k,_::rest=>shown k rest end.
-Lemma combined_point l r c :
-  combined l r c -> forall i, shown i c=orb (shown i l) (shown i r).
-Proof.
-  intro H. induction H;intros [|k];try reflexivity. apply IHcombined.
-Qed.
-Theorem restored_iff xs i :
-  let was:=shown i (evidenceMasks Combined xs) in
-  let now:=shown i (evidenceMasks Remaining xs) in
-  let cleared:=shown i (evidenceMasks Additional xs) in
-  (was=true /\ now=false <-> cleared=true /\ now=false) /\
-  (now=true -> was=true).
-Proof.
-  cbn zeta. rewrite (combined_point (repair_overlay xs) i).
-  destruct (shown i (evidenceMasks Remaining xs)),(shown i (evidenceMasks Additional xs));
-    cbn;intuition discriminate.
-Qed.
-Print Assumptions repair_overlay.
-Print Assumptions restored_iff.

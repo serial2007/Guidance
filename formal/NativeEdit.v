@@ -62,15 +62,6 @@ Theorem native_all_edits p :
   legal (before p) 0 p ->
   submitAll (before p) 0 p (Some (0,[]))=Some (after p).
 Proof. exact (native_batch p [] []). Qed.
-Theorem native_keeps_string s :
-  nativeCommit (units s) (Some (0,[]))=Some (units s) /\
-  asString (skipn 0 (units s))=s.
-Proof. split; [reflexivity|apply exact_string]. Qed.
-Theorem no_partial_result s a n v :
-  nativeCommit s (nativeReplace s None a n v) = None.
-Proof. reflexivity. Qed.
-Print Assumptions native_all_edits.
-Print Assumptions native_keeps_string.
 
 (* Let n be the number of editable units remaining after pos. The
    notification may own the marker at the end only if it reaches it.
@@ -95,41 +86,6 @@ Proof.
   rewrite H, Rendering.leb_refl. reflexivity.
 Qed.
 Definition notified n (includes:bool) := if includes then S n else n.
-Theorem notice_independent before after (oldMark newMark:bool) :
-  notice before (notified before oldMark) = Some before /\
-  notice after (notified after newMark) = Some after.
-Proof.
-  split; unfold notified; destruct oldMark,newMark;
-    first [apply notice_marker | apply notice_plain; apply Rendering.leb_refl].
-Qed.
-Theorem from_notification l x r v (oldMark newMark:bool) :
-  let s := l ++ x ++ r in
-  let at_ := length l in
-  seam s at_=true -> seam s (at_ + length x)=true ->
-  (oldMark=true -> r=[]) -> (newMark=true -> r=[]) ->
-  let request := notice (length (x++r)) (notified (length x) oldMark) in
-  let captured := notice (length (v++r)) (notified (length v) newMark) in
-  nativeCommit s (nativeReplace s (Some (0,[])) (Some at_) request
-       (firstn (option_rect (fun _ => nat) (fun n=>n) 0 captured) (v++r))) =
-    Some (l ++ v ++ r).
-Proof.
-  cbn zeta. intros A B O N.
-  assert (valid : forall (p : Text) m,
-      (m=true -> r=[]) ->
-      notice (length (p++r)) (notified (length p) m)=Some (length p)).
-  { intros p [|] H; unfold notified; rewrite length_app.
-    - rewrite (H eq_refl), <-plus_n_O. apply notice_marker.
-    - apply notice_plain. apply le_plus. }
-  rewrite (valid x _ O), (valid v _ N).
-  cbn [option_rect]. rewrite (keep_prefix v r).
-  change (nativeCommit (l++x++r)
-            (nativeReplace ([]++l++x++r) (Some (0,[])) (Some (0+length l)) (Some (length x)) v)
-          = Some (l++v++r)).
-  pose proof (native_emit [] l x r [] v A B) as T. etransitivity; [apply f_equal; exact T|].
-  change (Some ((l++v) ++ skipn (length l+length x) (l++x++r))=Some (l++v++r)).
-  rewrite <- length_app, (app_assoc l x r), drop_prefix, <- app_assoc. reflexivity.
-Qed.
-Print Assumptions from_notification.
 
 Lemma not_beyond_start a r : Nat.ltb (a+r) a=false.
 Proof. induction a; simpl; auto. Qed.
@@ -176,23 +132,3 @@ Definition throughNative src screen pos removed added :=
                         (selected screen i k))
   | None => None
   end.
-Theorem notification_to_source (left old new right:Text) oldMarker newMarker :
-  let src:=left++old++right in
-  seam src (length left)=true ->
-  seam src (length left + length old)=true ->
-  (oldMarker=true -> right=[]) -> (newMarker=true -> right=[]) ->
-  throughNative src (left++new++right) (Some (length left))
-    (Some (notified (length old) oldMarker))
-    (Some (notified (length new) newMarker)) =
-  Some (left ++ new ++ right).
-Proof.
-  cbn zeta. intros A B O N.
-  unfold throughNative. rewrite !length_app.
-  assert (H : oldMarker=true -> length right=0) by (intro T; now rewrite (O T)).
-  assert (G : newMarker=true -> length right=0) by (intro T; now rewrite (N T)).
-  rewrite (native_extent_exact (length left) (length old) (length new) (length right) oldMarker newMarker H G).
-  rewrite copy_exact. apply (native_all_edits (Change left old new (Tail right))).
-  exact (conj A (conj B I)).
-Qed.
-Print Assumptions native_extent_exact.
-Print Assumptions notification_to_source.

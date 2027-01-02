@@ -24,12 +24,12 @@ ol{padding-left:32px}li{padding:4px 6px;border-bottom:1px solid #edf1ef}li::mark
 <h1>定理的前提、结论与依赖</h1>
 <div id="stats"></div>
 <nav id="roots"></nav>
-<small>选择一条定理，追溯它用到的证明，或查看哪些定理引用它。范围按核验过的证明项计算，包含起点自身。未进入所选链的定理可能服务于其他目标。</small>
+<small>选择一条定理，追溯它用到的证明，或查看哪些定理引用它。范围按核验过的证明项计算，包含起点自身。与主命题断开的证明会使审查失败。</small>
 </header>
 <main>
 <aside>
 <input id="search" type="search" aria-label="搜索定理" placeholder="搜索名称、前提或结论">
-<select id="scope" aria-label="范围"><option value="all">所有命名证明</option><option value="root">操作序列的依赖链</option><option value="other">未进入该链</option><option value="closure">当前定理的全部依赖</option><option value="ends">未被其他命名证明引用</option></select>
+<select id="scope" aria-label="范围"><option value="all">所有命名证明</option><option value="root">主命题的依赖链</option><option value="other">未进入该链</option><option value="closure">当前定理的全部依赖</option><option value="ends">未被其他命名证明引用</option></select>
 <select id="modules" aria-label="模块"><option value="">所有模块</option></select>
 <div class="dim" id="hits"></div><div id="list"></div>
 </aside>
@@ -57,145 +57,8 @@ ol{padding-left:32px}li{padding:4px 6px;border-bottom:1px solid #edf1ef}li::mark
 const data=/*PROOF_DATA*/;
 const byId=id=>document.getElementById(id), proofs=data.proofs, keys=Object.keys(proofs);
 const roots=[
- ['统一入口',data.root,'同一条历史上检查版本、显示和预先声明的语义操作。失败分支定位首个不符。原生调用归入操作域和意图来源仍需证据。'],
- ['编号角色','NumberedSurface.at_position','按操作前的段落头位置约束编号。普通十进制项另从编码结果推导解码角色。'],
- ['输入范围','InputIntent.unchanged_frames','输入、删除、编号和改样式动作均不能替换表框向量。结构化粘贴有独立的输入类型。'],
- ['粘贴结构','PasteIntent.has_grid','从输入中的矩阵出发，推出表框存在并保留对齐和单元格归属。'],
- ['接缝构造','PasteIntent.constructive','规范片段与旧版本两侧满足边界条件时，推导发布结果及其重读。'],
- ['跨格写入','RecoveryWindow.crosses_cell','操作越过首格时，两个单元格快捷分支都不能接收整次输入。'],
- ['整表恢复','RecoveryWindow.selected_grid','核对匹配候选，或在恢复片段中找到完整矩阵的编码。'],
- ['异常行','ReopenIntent.no_new_E','旧版本无异常时，接纳的正文写入在冷启动解释下不会新增异常行。'],
- ['矩阵无异常','GridReopen.no_diagnostic','对规范域内的独立矩形表，从编码器构造推出作用域扫描没有异常，不需要预设审计通过。'],
- ['字号来源','Typography.same_inputs','同一逻辑字符上的文字字号与代码角色共同决定显示请求。'],
- ['字体解析','Typography.measure_code','代码字体已解析时，保留的普通文字字体队列不能接管度量。'],
- ['混排行高','Typography.tallest','给出文字测量值后，行高基数取各片段的最小公共上界。'],
- ['删除换行','IntentTrace.no_reclassification','仅选择段落分隔符时，任何幸存位置从代码变成正文或反向迁移都使语义检查不成立。'],
- ['操作前提','IntentTrace.first','回溯第一次表面不一致或操作效果不符，并保留已经通过的前缀。'],
- ['粘贴授权','IntentTransfer.native','从有方向的原文选区、输入内容和接缝，推导发布后的两侧、内容及重新解码。'],
- ['重读完整性','OwnerRead.materialized','通过核对的版本有明确解码结果。挂起或错误结果不能成为已接纳的空白页。'],
- ['空段落','OwnerSpacing.round_trip','顶层段落之间的空行与必需分隔各自计数，围栏内部另由代码块负责。'],
- ['标题和横线','OwnerText.heading_read','先识别段落类型，再对标题内容应用行内读回规则。'],
- ['表格重读','TableDocument.standalone','从带填充的原始行推导矩形表格、对齐、每个单元格和代码内容。'],
- ['表格定位','OwnerCells.same_cells','用观察到的行归属取得混合文档中的单元格，包含空位置和代码续行。'],
- ['格式候选','OwnerOffer.through_version','比较 HTML 与 Markdown 的相同位置，结合实际发布范围，排除相同文字在另一处冒领格式。'],
- ['网页空行','WebMaterial.intact','归一化只在列表单元格加上标记，不借助纯文本副本删除首行。'],
- ['换行定位','SelectionTrack.settled_line','先保持轨道，再以最终行框决定可否显示光标。'],
- ['相邻行','SelectionTrack.adjacent_bottom','按新行实测高度对齐窗口底边，保留设备舍入条件。'],
- ['版本与内容','OwnerView.from_open','从已写回的原文解码，逐步核对同一版本的正文、历史和公开载荷。仅覆盖规范编码域，保留首个分歧分支。'],
- ['现场行序列','OwnerRows.same_selection','从已核对的观察中按起始序号提取整组。由续行标志推导组尾，核对空行、行号、显示行框、制表位和复制载荷。'],
- ['相邻块','OwnerRows.exactly_one','独立代码块即使语言相同也不并组。只读取实际行的前向归属。'],
- ['插入后整篇','OwnerView.insertion','由实际提交结果和未改两侧的分隔条件推出整篇新原文、重读和正文内容。'],
- ['块序列','InlineOwners.any_sequence','连续代码块及独立行内代码可含任意载荷。混合行和富文本需满足顶层段落条件。'],
- ['混合行','StyledPayload.mixed_row','受保护文字、公式、图片、行内代码在同一行重分词。'],
- ['空白保真','ClipboardWhitespace.exact_packet','从同一代码选区推导纯文本、HTML 载荷及 Markdown，保留空行和空格。'],
- ['结尾空段','ClipboardIngress.no_trailing_loss','不写末尾分隔的片段路径只允许由表格本身提供的空白末段，且不能与后文共用。'],
- ['共用行框','VisualRows.one_projection','窗口模式下按发布的行布局测量。编辑镜像变化不影响行框。'],
- ['首行可见','VisualRows.visible_owner','按同一行框推导首行高度、底色和行号。假设已进入可见区域，有效行框和正行距。'],
- ['等宽制表位','TabGrid.four_spaces','同一字号的连续四个空格决定制表位间距。实际设备的舍入另有条件。'],
- ['通用轨迹','TransferClosure.from_open','按同一版本序列检查正文、重读、历史和选区。遇到观察不符时给出首次分歧。要求原生步骤已属于定义的操作域。'],
- ['显示与源码','EditClosure.local_equals_reopened','每个已构造的编辑器都携带显示帧与原文的对应证明。仅调整视图时原文不变。'],
- ['实际回读','AuthorityTrace.from_open','重新读取已发布原文。比较实时和重读的两套属性，不能用独立的正确画面代替任一侧。'],
- ['粘贴方向','ClipboardPolicy.same_mode','用有序的选区端点判定目标语法。反向选择不会单独改变粘贴模式。'],
- ['格式选择','ClipboardPolicy.complete_offer','候选格式需要保留行序列、单元格地址、文字和每次出现的图片或公式数据。'],
- ['外部代码','ClipboardTrace.inserted_occurrence','由实际 Qt 安装的代码位置和内容推导写入后的切片、前后缀、重读及后续版本。'],
- ['粘贴回执','ClipboardReceipt.delivered_values','先按序核对标记，再检查替换后的实际代码文字、所属表格单元和逐字符属性。'],
- ['双向传递','ClipboardDelivery.history_occurrence','从同一处代码经过 HTML、原文授权、存储、撤销、重做，到任意后续操作。'],
- ['复制选区','ClipboardCopy.exact_multiplicity','从同一份文本区间计算公共文字、富文本和选中对象个数。'],
- ['过期粘贴','ClipboardLease.no_retarget','同一目标、同一选区、未改变的原文票据同时成立才能提交。'],
- ['旧尾注提交','CommitOrigin.gaps_exact','将恢复操作应用过的实际位置和尾注字段修正传递给同一次根替换。'],
- ['写回与历史','SessionHistory.every_action','从打开文档到按块编辑、合并、撤销、重做和裁剪。每个已纳入的写入操作要求块计划可用、候选已核对、版本与容量等入口条件成立。'],
- ['恢复写回','RecoveryInputs.derived_delivery','由幸存原文页构造输入，依次核对位置、隐藏标记、实际写入和新根。'],
- ['片段覆盖','FragmentCoverage.native_iff','比较成功等价于文字和块角色相同、两边均连续覆盖及逐位置样式相等。'],
- ['隐藏标记','NoteOrder.derived_grants','从标记绑定历史导出写入范围的顺序和边界。'],
- ['表格边缘','CellEdges.literal_checkbox','去掉列填充后，普通字段不会被误判为任务项。'],
- ['对象片段','ObjectDelivery.saved_objects','裸公式和图片流有独立的编码、接缝和取回保证。'],
- ['版本提交','OwnerVersions.write_version','块计划输出绑定到实际发布的版本。重新计算保留位置和新串的定界符。'],
- ['对象载荷','CapturedRows.full_payload','按完整序列比较公式、图片和文字，覆盖空块和相同的对象占位符。'],
- ['合并回执','BatchAssembly.recorded_exact','按原始区间消费回执。各块重组值与整份记录的实际拼接值一致。'],
- ['相接区间','PublishedRuns.packed_origins','两个修改紧挨时，原始区间与合并间隙给出相同的位置归属。'],
- ['通知与候选','SemanticProjection.at_every_action','以前序操作的实际观察为基线。文字和格式分开比较，允许没有文字通知的命令。普通通知分支要求范围可信。重用候选要复核重新解析的内容，通用编码器另有保真条件。'],
- ['混合对象','MixedPublication.write_mixed','任意混排对象序列的两翼、分隔和重读载荷。'],
- ['带格式的单元格','TypedCells.full_cell_payload','排除隐藏首段落头后，按矩形切口恢复保留的格式和载荷。'],
- ['多次撤销重做','HistoryWalk.any_boundary','反向栈有足够容量且回放许可时，来回遍历恢复有向选区、版本和完整图像。'],
- ['等宽输入','GridEvidence.certified_grid','排除预输入后逐单位核对当前排版的字体覆盖。'],
- ['行距分配','LeadingAllocation.optimal','只要存在能让每行都获得目标高度的分配，实际两遍扫描也能给出满足条件的分界。'],
- ['版面高亮','HighlightLayout.aligned','按同一连续范围内最高的普通文字行补足高度，不能超过本行可用空间。'],
- ['输入法位置','PreeditObject.independent_of_growth','组合串增长或缩短时，右边的真实对象仍指向原来位置。'],
- ['装饰线','StrokeCoverage.output_iff','按行、类型和位置排序后，线条合并保留每个颜色的横向覆盖。'],
- ['原文存活','SourceSurvival.preserved_and_disjoint','实际写回后保留的单元和位置不落入下一次写入的空隙。'],
- ['旧尾注','FooterTransfer.reconcile_formula','根据新旧正文分别扫描公式，按原锚点继承字段。'],
- ['编号读取','DecimalWrite.issued','有效排名及最多九位的普通十进制编号经过读取、写回和逆操作。'],
- ['嵌套样式','StyledPayload.exact_styles','读取所有被包裹的文字和对象，核对外层样式。'],
- ['代码样式','StyledCodeRun.delivered','粗体、斜体及删除线与受保护的代码载荷同时恢复。'],
- ['普通通知','BodyProjection.index_at_every_callback','把每次回调的实际区间、旧版本和正文索引对应起来。'],
- ['逐片段属性','AuthoredFormat.all_attributes','任意切分的片段按覆盖位置比较。只计当前模式需保存的属性。'],
- ['结构变化','SemanticChange.no_text_shortcut','同一串可见文字可对应不同的列表编号、标题、对象或表格位置。'],
- ['局部授权','StructuralIntent.bound_group','连续授权之间只允许有换行。空段使用独立的零宽授权。'],
- ['新建编号','NumberedParagraph.new_number','从当前列表排名推出十进制数字、写入片段和逆操作，正文可为空。'],
- ['表格分列','GridAlternatives.dispatch','三条分列路径均保留原文，给定列范围和代码结束位置后，单元格载荷唯一。'],
- ['整行公式','FieldSequence.replace_at','在整行中定位一次出现。原文和载荷分开核对，任意替换后重新配对。'],
- ['显示公式留白','PaddingResume.absolute_resume','跳过行内 ASCII 填充后，后续公式的位置和缓存约束保持。'],
- ['公式切口','FormulaFields.search_to_cut','将搜索缓存、遮蔽后的字节事件和原始单元格中的 UTF-16 范围对应起来。'],
- ['字节行号','CallbackLines.original_rows','核对回调的换行数和原始行号。'],
- ['字段边界','BoundaryRanges.one_field','检查强调和删除线插入的辅助字符不越过所属字段。'],
- ['外部刷新','ReloadView.reuse_and_place','树更新已经核对同一组变更时，按保留区间的位置迁移光标。字符相同无需唯一，不能据此识别被删除的原意。'],
- ['多段刷新','ReloadTrace.any_reload','连续局部替换后，选区方向保持，两个端点和阅读位置仍在文档内。'],
- ['分散撤销','DirectedHistory.from_open','从打开文档开始，将分散命令与完整版本栈逐步比较。有效端点、合并条件和允许的操作见事件定义。'],
- ['跨格删除','CellIdentity.selected_identity','给字符和对象任意分配出现标识。物理切口和历史记录必须保留相同的标识序列。'],
- ['复制到外部','PublicTransfer.every_channel','固定公开选区，替换私有数据不会改变公开输出。HTML 结论止于序列化之前。'],
- ['本地拖放','DropFormats.checked_move','在删除原选区前核对插入位置、原选区和副本。格式比较覆盖每个字符与所选段落边界。'],
- ['拖放写回','DropFormats.native_move','从原选区的有界读取推出移动结果或撤回插入内容，限于已经确认的线性插入。'],
- ['外部粘贴','PasteDelivery.delivered_grid','对仍指向同一位置的粘贴请求，逐格安装识别出的对象并保留周围内容。'],
- ['定界符竞争','SeamReparse.reissue','从旧词元恢复准确切口，对替换后的原文和撤销后的原文分别重算配对。MD4C 事件由外部解析器给出。'],
- ['错误行','RepairCoverage.sweep_to_reparse','从分段原文和扫描输出推导错误区间的次序、保存的原文和折行后的重新解析。'],
- ['连续横线','RuleBatch.write_group','正文按出现顺序绑定整组横线，检查写回、逆操作和重开。'],
- ['分片接缝','BandOwnership.clipped_frame','当前帧中已经裁剪的连续分片采用相同的设备像素边界。'],
- ['重复重绘','BandOwnership.overlapping_damage','同一帧的脏区可以交叠。依赖受影响像素按当前内容重画的外部契约。'],
- ['横线写回','RulePublication.one_publication','以组内序号定位横线，把删除、逆操作和拼接后重新解析连接起来。'],
- ['通知序列','SignalHistory.at_every_callback','从每次成功的前缀重建上一版本。顶层要求 Qt 如实报告受影响范围，分支内另有适用条件。该定理不保证每次通知都能产生单对象原文写入。'],
- ['重开与绘制','MarkerPaint.reopened_presentation','任意模型操作序列稳定后，当前帧的原生调用直接使用与重开一致的内容。需要有效帧和统一的原生布局。'],
- ['链接反解','AnchorGuard.round_trip','链接的原始完整写出串决定网址、标题、文字和对象序列。'],
- ['链接唯一性','AnchorStream.unique_link','同一写出串不会产生两组不同的外层属性或内部载荷。'],
- ['嵌套对象','AnchorObjects.linked_objects','外层标签先取得完整范围，再按各自语法读回内部代码、公式和图片。'],
- ['链接替换','AnchorSeries.replace_links','对任意相邻完整链接替换、整串重读并撤销。'],
- ['混排反解','CodeStream.complete_stream','编码器从左追加。解析器从完整字符串独立恢复行内代码、公式和图片的顺序与内容。'],
- ['混排唯一性','CodeStream.unique_order','相同原文只能还原同一逻辑序列。'],
- ['代码接缝','CodeIndex.exposed_deletion','删除两段行内代码之间的区间，重建必要的分隔并验证撤销。'],
- ['行内代码','CodeSpan.code_round_trip','求出行内代码的闭合位置，消除填充后还原原始载荷。后缀条件由混排定理保证。'],
- ['围栏代码','BlockCodec.reopen_after_edit','从编辑和持久化后的完整块恢复语言、围栏种类和每个代码单元。'],
- ['代码单元格','CodeField.field_display','从无额外样式的完整表格代码字段取回语言和代码正文。'],
- ['整串解码','ObjectStream.all_payloads','仅从完整字串按顺序恢复任意相邻的公式和图片，不接收对象边界。'],
- ['顺序唯一','ObjectStream.unambiguous','任意两组公式和图片若写出同一串，规范化载荷序列必相同。'],
- ['恢复与撤销','RecoveryStream.recover_in_stream','从选区裁剪单个公式，替换旧对象区间并重读整个序列，逆操作恢复旧原文。'],
- ['公式反解','FormulaCodec.full_round_trip','所有普通候选都失败时也能解码原 TeX，未假设围栏可用。'],
- ['图片反解','TargetCodec.image_round_trip','从完整图片标记重读路径、标题、说明和尺寸。'],
- ['属性反解','AttributeCodec.attribute_round_trip','先分离目标再解码实体，已还原的数据不参与第二轮解析。'],
- ['正文背景','MarkerPaint.reopened_background','正文视图的底色与原生绘制。此结论不对 Qt 实际像素作断言。'],
- ['高亮写入','InkRange.dispatched_ranges','批量格式调用不会超出获准片段和已投影选区的交集。'],
- ['选区与写回','InkRange.identical_slice','按片段求交后拼接，等于在带对象属性的整段上截取选区。'],
- ['图片定界','ImageSpelling.encoded_occurrence','由说明文字和观测尺寸确定标签结束位置、对象范围、重放与撤销。链接目标需满足目标语法。'],
- ['路径与标题','TargetCodec.decoded_anchor','分别恢复超链接的路径与标题。'],
- ['图片尺寸','ImageNumber.encoded_label','任意输入尺寸经规范化、十进制编码和独立重读，恢复对应的说明与尺寸。'],
- ['正文绘制','MarkerPaint.completed_frame','每次正文绘制只把完整文档布局送画一次。列表标记没有独立的裁剪或平移。'],
- ['分块绘制','MarkerPaint.projected_frame','已发布的布局和流均有效时，恰好按顺序访问每个可见叶一次。'],
- ['原生调用','SignalHistory.typed_history','将调用实参、读取句柄和同一次历史前缀关联。旧镜像与读句柄仍属运行环境契约。'],
- ['通知分流','SignalRecovery.signal_to_reopen','原生归一化与收窄后，额外回执禁止复用预写载荷。仅满足对象和容量条件的单列分支进入下游重开定理。'],
- ['两翼归属','NativeEnvelope.actual_envelope','实际两翼宽度由收窄规则推出。独立变化分别回放，不能并入中央修改。'],
- ['单对象恢复','RecoveryEnd.notification_whole','按原始光标位置查找对象，覆盖已匹配提议与当前片段回退两条路径。仅对满足写入契约的操作推导提交结果。'],
- ['结构性恢复','StructuralRoute.body_replay','结构分支须重新读出与当前文档相同的文字、表格和块属性，否则继续处理当前内容。'],
- ['授权范围','WholeGap.total_delivery','两种候选结果都在同一授权范围内。回退写入时，选中范围外的标记也得到保留。'],
- ['数学字体','TexFace.nested_math','数学字体与文字框的字体状态分别传递。该结论覆盖文字嵌套和显式字体指令，止于字形选择之前。'],
- ['单对象删除','OccurrenceClosure.erase_occurrence','这里从原文推导两端。仍需提供 Qt 的列数映射、同一修订的通知契约和合法 UTF-16 边界。'],
- ['通知与重开','UnifiedClosure.notification_to_reopen','写回字符串是独立参数。这里还要求找到切口并具备原文写入权限。'],
- ['多处写入','FrozenPairing.commit_and_repair','同一有序批次的局部拼接和提交结果相等。实际块归属列表如何生成仍需证明。'],
- ['重开总定理','EditClosure.local_equals_reopened','作用于字符串请求模型，未直接接收原始 Qt 信号。'],
- ['载荷缺口','UnifiedClosure.two_consistent_writes','等长但不同的写回内容可以分别满足重开一致性。必须单独连接输入意图和实际载荷。'],
- ['归属缺口','OccurrenceClosure.equal_totals_different_owner','相邻对象交换可见性后，总列数可以不变，两个合法切口仍会不同。'],
- ['冲突恢复','RecoveryTotal.never_reuse_rejected','判定发生冲突的块必须从当前内容重新导出，旧候选不能参与最终选择。'],
- ['对象归属','ObjectBinding.object_at_iff','核对顺序、对象种类、载荷和显示模式，缺失的对象无法借用相邻锚点。'],
- ['窄选区','RecoveryBridge.projected_recovery','候选全部被排除时，按照原始对象区间拼入选中 Qt 片段的导出内容。'],
- ['提交与重读','RecoveryPublication.recovered_publication','已取得完整计划的恢复提交。只允许覆盖已分配的原文区间。'],
- ['编码器边界','RecoveryPublication.residual','重读一致还需要证明现场导出器能正确表达被修改的内容。']
+ ['主命题',data.root,'同一次写回的原生观测、操作语义和重开显示。可沿证明项追溯到具体调用。接入不保证所有原生执行均已建模。'],
+ ...proofs[data.root].inBody.map(k=>[k,k,'主命题直接使用的证明。'])
 ];
 let current='',reach;
 function closure(k){let s=new Set, todo=[k];while(todo.length){const t=todo.pop();if(!s.has(t)){s.add(t);todo.push(...proofs[t].needs)}}return s}
@@ -219,7 +82,7 @@ function show(){
  const k=decodeURIComponent(location.hash.slice(1));current=Object.hasOwn(proofs,k)?k:data.root;reach=closure(current);
  const r=proofs[current], path=roots.find(t=>t[1]===current);
  byId('name').textContent=current;
- byId('meta').textContent=r.module+'.v · 第 '+r.line+' 行　/　依赖链共 '+r.closure+' 条　/　'+(r.inRoot?'在操作序列链内':'在操作序列链外');
+ byId('meta').textContent=r.module+'.v · 第 '+r.line+' 行　/　依赖链共 '+r.closure+' 条　/　'+(r.inRoot?'在主命题链内':'在主命题链外');
  byId('note').hidden=!path;byId('note').textContent=path?path[2]:'';
  byId('spec').textContent=r.statement;byId('conclusion').textContent=r.conclusion;
  byId('paramTitle').textContent='全称参数与类型 · '+r.parameters.length;
@@ -248,7 +111,7 @@ function show(){
  for(const b of byId('roots').children)b.setAttribute('aria-pressed',String(b.dataset.key===current));
  listed()
 }
-byId('stats').textContent=data.modules.length+' 个模块　·　'+keys.length+' 条命名证明　·　操作序列依赖链共 '+data.reachable+' 条';
+byId('stats').textContent=data.modules.length+' 个模块　·　'+keys.length+' 条命名证明　·　主命题依赖链共 '+data.reachable+' 条';
 for(const [label,key] of roots){const b=document.createElement('button');b.textContent=label;b.dataset.key=key;b.onclick=()=>{location.hash=key};byId('roots').append(b)}
 for(const mod of [...new Set(keys.map(k=>proofs[k].module))])byId('modules').add(new Option(mod,mod));
 for(const id of ['search','scope','modules'])byId(id).addEventListener('input',listed);

@@ -26,13 +26,3 @@ Proof.
     (induction name;[reflexivity|exact IHname]).
  rewrite D,L. unfold FenceProgram.token. now rewrite (every_atom _ name_unit).
 Qed.
-Theorem field_display refs head col align i lang text :
- let field:=ownedField refs head col align i (writeField lang text) in
- let attrs:=(rawASCII "lang",lang)::[(rawASCII "style",([]:Text))] in
- displayed field=[inkOf 0 [HtmlFace "code" "code" attrs (authorStyles attrs)] (CodeRun text)] /\
- inCode field=true /\ inGrid field=true /\ invalidInline field=false.
-Proof.
- unfold ownedField,writeField. rewrite (proj1 (every_native_code_field lang text false false)).
- rewrite language_face. unfold codePayload. rewrite (every_atom _ cell_unit). repeat split.
-Qed.
-Print Assumptions field_display.

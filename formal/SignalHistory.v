@@ -67,36 +67,7 @@ Proof.
    subst current. eapply ordinary_value;[exact R|exact G].
  - intros. apply signal_to_reopen. exact R.
 Qed.
-Print Assumptions at_every_callback.
 
 (* Connect the successful ABI call to the same prefix, rather than
    treating the caller's next mirror as a new arbitrary document.
    The handle reads are the remaining environment obligations. *)
-Theorem typed_history paragraph limit before prefix e rest
-  bindings bases capturing prior self base liveReader oldReader extra current :
-  let events:=prefix++e::rest in
-  let fresh:=wholeRead paragraph (blocks e) in
-  let args:UnifiedEdit.Args NativeEntries.F_SourceEdit_InputRange_recordNotification:=
-    (self,(base,(Offset (length fresh),(Offset (start e),(Offset (removed e),
-      (Offset (added e),(liveReader,(oldReader,(extra,tt))))))))) in
-  truthful paragraph before events ->
-  run paragraph limit before prefix=Some current ->
-  bindings self=Some (extent e) -> bases base=Some current ->
-  capturing liveReader=Some (blocks e) -> prior oldReader=Some current ->
-  (forall result,qtNotice paragraph limit bindings bases capturing prior args=Some result ->
-   result=fresh /\ run paragraph limit before events=run paragraph limit result rest) /\
-  forall old refs prose observed root dest epoch editing offer isolated live groups ws at_ runs reader encode,
-    classified paragraph (blocks e) current old refs prose observed limit
-      (lower (extent e)) (upper (extent e)) (start e) (removed e) (added e)
-      root dest epoch editing offer isolated live groups ws at_ runs reader encode.
-Proof.
-  intros events fresh args T C G O B R.
-  destruct (@at_every_callback paragraph limit before events T) as [_ Steps].
-  destruct (Steps prefix e rest eq_refl) as [Previous Contract].
-  destruct (Previous current C) as [Known Step].
-  split.
-  - intros result H. apply Step.
-    unfold qtNotice,args in H. rewrite G,O,B,R in H. exact H.
-  - rewrite Known. exact Contract.
-Qed.
-Print Assumptions typed_history.

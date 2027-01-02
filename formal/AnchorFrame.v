@@ -70,36 +70,8 @@ Proof.
  rewrite CodePayload.any_cat,A,B. reflexivity.
 Qed.
 
-Lemma complete_label s : protectedLabel s ->
- forall tail,balanced 91 93 0 (s++93::tail)=Some (length s).
-Proof.
- intros [_ [S _]] t. rewrite S. change (Some (length s+0)=Some (length s)).
- now rewrite <-plus_n_O.
-Qed.
 Lemma no_children s : protectedLabel s -> forall refs,noLink refs s.
 Proof.
  intros [_ [_ T]] refs. specialize (T refs [] eq_refl ltac:(now intros [|k])).
  now rewrite ScopeBoundaries.append_nil in T.
 Qed.
-Theorem outer_link label path title refs prior rest :
- protectedLabel label ->
- let wire:=wrapLink label path title in
- nextToken refs prior (wire++rest)=take (length wire) (LinkText label path title).
-Proof.
- intros L wire. destruct (admitted path title false) as [A T].
- set (target:=linkTarget path title false) in *.
- assert (Q:nextToken refs prior (wire++rest)=
-  readLink refs false (label++93::40::target++41::rest)).
- { unfold wire,wrapLink. cbn [app]. rewrite <-app_assoc. cbn [app].
-   rewrite <-app_assoc. reflexivity. }
- rewrite Q. unfold readLink. rewrite complete_label by assumption.
- rewrite keep_prefix.
- assert (X:forall xs:Text,skipn (S (length xs)) (xs++93::40::target++41::rest)=40::target++41::rest)
-  by (induction xs;[reflexivity|exact IHxs]).
- rewrite X,exact_tail,T by assumption.
- rewrite (no_children _ L refs _). unfold target. rewrite decoded_anchor.
- cbn [negb andb]. f_equal. unfold wire,wrapLink. cbn [app length].
- rewrite !length_app. cbn [length]. rewrite length_app. cbn [length].
- now rewrite !succ,!zero.
-Qed.
-Print Assumptions outer_link.

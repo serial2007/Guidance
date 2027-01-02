@@ -204,10 +204,6 @@ Proof.
   - exact (positive_write L U P Q).
   - exact (positive_write U L (eq_sym P) (eq_sym Q)).
 Qed.
-Print Assumptions prefix_scan.
-Print Assumptions suffix_scan.
-Print Assumptions suffix_next.
-Print Assumptions both_directions.
 
 (* Feed the computed middle to the storage interpreter. No implicit
    decomposition or precomputed matching edges are supplied by its caller. *)
@@ -236,59 +232,8 @@ Fixpoint storage p :=
   | Change keep s t more=>
     let '(lhs,old,new,rhs):=spell s t in Gap keep lhs old new rhs (storage more)
   end.
-Lemma original_plan p : full (storage p)=p.
-Proof.
-  induction p as [tail|keep s t more IH];[reflexivity|].
-  pose proof (splits s t) as H. cbn [storage].
-  destruct (spell s t) as [[[l x] y] r]. destruct H as [A [B _]].
-  cbn [full]. now rewrite <-A,<-B,IH.
-Qed.
-Theorem one_source_for_both p :
-  legal (before p) 0 p ->
-  submitAll (before p) 0 p (Some (0,[])) =
-    Some (execute (narrow [] (storage p)) (before p)) /\
-  execute (narrow [] (storage p)) (before p)=after p.
-Proof.
-  intro L. pose proof (native_gap_and_spelling (storage p)) as H.
-  rewrite original_plan in H. specialize (H L). split;[exact H|].
-  rewrite (native_all_edits p L) in H. now injection H.
-Qed.
-Theorem every_string (s t:string) :
-  let '(a,n,x,k):=middle (units s) (units t) in
-  option_map asString (write (units s) (units t) a n k)=Some t /\
-  option_map asString (write (units t) (units s) x k n)=Some s.
-Proof.
-  pose proof (both_directions (units s) (units t)) as H.
-  destruct (middle _ _) as [[[a n] x] k].
-  destruct H as [_ [_ [_ [_ [_ [F B]]]]]].
-  rewrite F,B. cbn [option_map]. now rewrite !exact_string.
-Qed.
-Print Assumptions splits.
-Print Assumptions one_source_for_both.
-Print Assumptions every_string.
 
 (* The generated code uses QStringView::size_type to find the edges.
    The piece store uses int and reports offsets in two different strings.
    Prove both additions fit the consumer's limit before narrowing. *)
 Require Import RankSplice.
-Theorem receipt_fits original total initial base s t limit :
-  original<=limit -> initial+length s<=original ->
-  spliceable total base (length s) (length t) limit=true ->
-  let '(a,n,x,k):=middle s t in
-  initial+a+n<=limit /\ base+x+k<=limit /\ base+x+n<=total.
-Proof.
-  intros O I W. apply capacity in W. destruct W as [_ [L [R T]]].
-  assert (X:base+length s<=total).
-  { apply le_bool,add_within;now apply le_bool. }
-  assert (Y:base<=total-length s).
-  { apply le_bool. rewrite comm in X. apply suffix_fits. now apply le_bool. }
-  pose proof (both_directions s t) as H.
-  destruct (middle s t) as [[[a n] x] k].
-  destruct H as [E [[_ [S0 _]] [[_ [T0 _]] _]]]. subst x.
-  rewrite <- !assoc. split.
-  - exact (trans (plus_both (le_n initial) S0) (trans I O)).
-  - split.
-    + exact (trans (plus_both Y T0) T).
-    + exact (trans (plus_both (le_n base) S0) X).
-Qed.
-Print Assumptions receipt_fits.

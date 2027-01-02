@@ -3,6 +3,7 @@
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/MemoryBuffer.h>
@@ -25,8 +26,10 @@ int main(int argc,char **argv) {
   auto *nil=ConstantPointerNull::get(ptr);
   auto emit=module->getOrInsertFunction("guidance_observe_pc",v,n,n,key);
   auto inspect=module->getOrInsertFunction("guidance_observe_comparison",v,n,ptr,ptr);
-  unsigned comparison,leftSlot,rightSlot;
-  if (!(std::cin>>comparison>>leftSlot>>rightSlot)) return 8;
+  auto document=module->getOrInsertFunction("guidance_observe_document",v,n,ptr);
+  unsigned comparison,leftSlot,rightSlot,frozen,slot,decode,resumed;
+  bool inputSeen=false,outputSeen=false;
+  if (!(std::cin>>comparison>>leftSlot>>rightSlot>>frozen>>slot>>decode>>resumed)) return 8;
   bool inspected=false;
   auto word=module->getOrInsertFunction("guidance_observe_word",v,n,n,key);
   auto begin=module->getOrInsertFunction("guidance_observe_enter",key,n,n,ptr,ptr);
@@ -83,6 +86,23 @@ int main(int argc,char **argv) {
         data=out.CreateZExtOrTrunc(out.CreateFreeze(control),key);
       }
       out.CreateCall(emit,{id(pc),id(width),data})->setDoesNotThrow();
+      if (pc==frozen || pc==resumed) {
+        Value *live=nullptr;
+        if (pc==frozen) {
+          auto *call=dyn_cast<CallBase>(instruction);
+          if (inputSeen || !call || slot>=call->arg_size()) return 15;
+          live=call->getArgOperand(slot);
+          inputSeen=true;
+        } else {
+          if (outputSeen || decode<first || decode>=first+count) return 16;
+          auto *call=dyn_cast<CallBase>(sites.at(decode-first).first);
+          if (!call) return 17;
+          live=call;
+          outputSeen=true;
+        }
+        if (live->getType()!=ptr || point!=instruction) return 18;
+        out.CreateCall(document,{id(pc),live})->setDoesNotThrow();
+      }
       if (pc==comparison) {
         auto *call=dyn_cast<CallBase>(instruction);
         if (!call || inspected || !call->getCalledFunction() ||
@@ -93,10 +113,16 @@ int main(int argc,char **argv) {
         out.CreateCall(inspect,{id(pc),left,right})->setDoesNotThrow();
         inspected=true;
       }
-      if (outWire && (pc==first || isa<ReturnInst>(instruction))) {
+      if ((outWire || outDoc) && (pc==first || isa<ReturnInst>(instruction))) {
         const unsigned slots=pc==first ? fn->arg_size() : 1;
         for (unsigned i=0;i<slots;++i) {
-          Value *copy=out.CreateFreeze(fn->getArg(i));
+          Value *source=fn->getArg(i);
+          if (pc!=first && outDoc) {
+            if (outDoc!=fn->arg_size()+1 || outWire) return 12;
+            source=cast<ReturnInst>(instruction)->getReturnValue();
+            if (!source || source->getType()!=ptr) return 13;
+          }
+          Value *copy=out.CreateFreeze(source);
           Type *ty=copy->getType();
           if (ty==ptr) copy=out.CreatePtrToInt(copy,key);
           else if (ty->isIntegerTy() && ty->getIntegerBitWidth()<=64)
@@ -105,14 +131,26 @@ int main(int argc,char **argv) {
           out.CreateCall(word,{id(pc),id(i),copy})->setDoesNotThrow();
         }
       }
+      // The address belongs to this execution of the intrinsic. Its
+      // argument names a TLS variable and is not a concrete pointer.
+      if (auto *call=dyn_cast<CallInst>(instruction);
+          call && call->getIntrinsicID()==Intrinsic::threadlocal_address) {
+        if (call->getType()!=ptr || !call->getNextNode() ||
+            (pc==first && token)) return 14;
+        IRBuilder<> after(call->getNextNode());
+        auto *actual=after.CreatePtrToInt(after.CreateFreeze(call),key);
+        after.CreateCall(word,{id(pc),id(0),actual})->setDoesNotThrow();
+      }
       if (token && isa<ReturnInst>(instruction)) {
-        out.CreateCall(end,{token,id(first),id(pc),arg(outDoc),arg(outWire)})->setDoesNotThrow();
+        auto *doc=outDoc==fn->arg_size()+1 ? cast<ReturnInst>(instruction)->getReturnValue() : arg(outDoc);
+        if (!doc || doc->getType()!=ptr) return 11;
+        out.CreateCall(end,{token,id(first),id(pc),doc,arg(outWire)})->setDoesNotThrow();
         outs()<<first<<" "<<pc<<" "<<outDoc<<" "<<outWire<<"\n";
       }
       ++pc;
     }
   }
-  if (!inspected || !std::cin.eof() || verifyModule(*module,&errs())) return 4;
+  if (!inputSeen || !outputSeen || !inspected || !std::cin.eof() || verifyModule(*module,&errs())) return 4;
   std::error_code err;
   raw_fd_ostream target(argv[2],err,sys::fs::OF_None);
   if (err) return 5;
