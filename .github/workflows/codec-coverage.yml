@@ -1,0 +1,45 @@
+name: Derive codec obligations
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codec-coverage-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    name: Check residual coverage (not product correctness)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Derive from the production build
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/coverage"
+          git archive HEAD | docker run --rm -i \
+            --volume "$RUNNER_TEMP/coverage:/out" \
+            archlinux:base-devel bash -euc '
+              pacman -Syu --noconfirm --needed cmake ninja clang llvm rocq python qt6-base qt6-svg icu md4c libarchive zlib
+              useradd --create-home builder
+              cd /home/builder
+              runuser -u builder -- tar -xf -
+              chown builder /out
+              runuser -u builder -- python3 -Bu verification/run.py --jobs 2
+              runuser -u builder -- cp -r build/verification/report/. /out/
+            '
+          cat "$RUNNER_TEMP/coverage/REPORT.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: codec-obligations-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/coverage/
+          if-no-files-found: error
+          retention-days: 14

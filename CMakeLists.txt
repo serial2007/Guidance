@@ -175,6 +175,16 @@ if(WIN32)
   endif()
 endif()
 
+# Verification is independent of CTest and never runs in the editor.
+# Use a dedicated Ninja build even when invoked from another generator.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_custom_target(GuidanceVerify
+      COMMAND python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/verification/run.py"
+              --build "${CMAKE_CURRENT_BINARY_DIR}/verification"
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+      USES_TERMINAL VERBATIM)
+endif()
+
 option(GUIDANCE_BUILD_TESTS "Build editor regression tests" OFF)
 if(GUIDANCE_BUILD_TESTS)
   enable_testing()

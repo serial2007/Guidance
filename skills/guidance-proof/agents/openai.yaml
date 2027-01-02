@@ -1,0 +1,6 @@
+interface:
+  display_name: "Guidance 自动证明"
+  short_description: "从实际 C++ 自动推导组合性证明、有限缺口和失败见证"
+  default_prompt: "使用 $guidance-proof 从实际 C++ 自动推导总目标并证明覆盖完备性。"
+policy:
+  allow_implicit_invocation: true
