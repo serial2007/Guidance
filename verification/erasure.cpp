@@ -45,10 +45,11 @@ int main(int argc,char **argv) {
   auto *mark=out->getFunction("guidance_observe_pc");
   auto *inspect=out->getFunction("guidance_observe_comparison");
   auto *document=out->getFunction("guidance_observe_document");
-  unsigned comparison,leftSlot,rightSlot,frozen,slot,decode,resumed;
+  unsigned comparison,leftSlot,rightSlot,frozen,slot,decode,resumed,operandFrame;
   unsigned seenViews=0;
   CallBase *reader=nullptr;
-  require(bool(std::cin>>comparison>>leftSlot>>rightSlot>>frozen>>slot>>decode>>resumed) && inspect && document,"missing comparison channel");
+  Function *actualFrame=nullptr, *sampledFrame=nullptr;
+  require(bool(std::cin>>comparison>>leftSlot>>rightSlot>>frozen>>slot>>decode>>resumed>>operandFrame) && inspect && document,"missing comparison channel");
   bool seenComparison=false;
   auto *word=out->getFunction("guidance_observe_word");
   auto *begin=out->getFunction("guidance_observe_enter");
@@ -57,7 +58,7 @@ int main(int argc,char **argv) {
   std::string name;
   unsigned base,count,d0,d1,w0,w1,total=0,controls=0,native=0,words=0,booleans=0;
   std::set<Function*> covered;
-  json::Array localSymbols;
+  json::Array localSymbols, booleanConversions;
   while (std::cin>>base>>count>>d0>>d1>>w0>>w1>>name) {
     auto *fn=out->getFunction(name);
     require(fn && covered.insert(fn).second,"missing or duplicate observed definition");
@@ -141,6 +142,17 @@ int main(int argc,char **argv) {
         literal(c,0,pc);
         Value *choice=nullptr;
         switch (op->getOpcode()) {
+        case Instruction::ZExt:
+        case Instruction::Trunc: {
+          auto *source=op->getOperand(0);
+          const bool extend=op->getOpcode()==Instruction::ZExt;
+          if (op->getType()->isIntegerTy(extend ? 8 : 1) &&
+              source->getType()->isIntegerTy(extend ? 1 : 8)) {
+            choice=source;
+            booleanConversions.push_back(pc);
+          }
+          break;
+        }
         case Instruction::CondBr:
           if (op->getNumOperands()==3) choice=op->getOperand(0);
           break;
@@ -200,11 +212,16 @@ int main(int argc,char **argv) {
           literal(probePair,0,pc);
           for (unsigned j=1;j<=2;++j)
             require(probePair->getArgOperand(j)==call->getArgOperand(j),"wrong compared object");
+          actualFrame=call->getCalledFunction();
           seenComparison=true;
           probePair=nullptr;
         }
-        if ((w1 || d1) && (pc==base || isa<ReturnInst>(op))) {
-          if (w1) require(!d1 && w1==1 && fn->hasParamAttribute(0,Attribute::StructRet),"unknown output object");
+        if (pc==operandFrame || ((w1 || d1) && (pc==base || isa<ReturnInst>(op)))) {
+          if (pc==operandFrame) {
+            require(!sampledFrame && pc==base && !token && fn->arg_size()==3,
+                    "ambiguous comparison entry");
+            sampledFrame=fn;
+          } else if (w1) require(!d1 && w1==1 && fn->hasParamAttribute(0,Attribute::StructRet),"unknown output object");
           else require(d1==fn->arg_size()+1 && fn->getReturnType()->isPointerTy(),"unknown direct result");
           auto *prior=c;
           const unsigned size=pc==base ? fn->arg_size() : 1;
@@ -279,6 +296,7 @@ int main(int argc,char **argv) {
     hook->eraseFromParent();
   }
   require(!verifyModule(*out,&errs()),"invalid erased module");
+  require(actualFrame && actualFrame==sampledFrame,"argument words belong to another comparator");
   std::string before,after;
   raw_string_ostream os1(before),os2(after);
   input->print(os1,nullptr);
@@ -292,5 +310,6 @@ int main(int argc,char **argv) {
   outs()<<"{\"functions\":"<<covered.size()<<",\"instructions\":"<<total
         <<",\"boolean_returns\":"<<booleans<<",\"comparison\":"<<comparison<<",\"abi_words\":"<<words<<",\"control_operands\":"<<controls<<",\"returns\":"<<native
         <<",\"documents\":["<<frozen<<","<<slot<<","<<decode<<","<<resumed<<"]"
+        <<",\"boolean_conversions\":"<<json::Value(std::move(booleanConversions))
         <<",\"tls\":"<<json::Value(std::move(localSymbols))<<",\"erased_bytes\":"<<before.size()<<"}\n";
 }

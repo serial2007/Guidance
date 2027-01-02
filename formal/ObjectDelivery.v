@@ -4,7 +4,7 @@
 From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations Rendering NativeEdit StringEditor Rank Balance
  Selection Restriction Damage CellSpellingProgram CellSpelling GapRoute ObjectRange.
-Require ObjectStream CellFieldProgram CellEdges CodeStream RecoveryPath RecoveryState
+Require PageSplice ObjectStream CellFieldProgram CellEdges CodeStream RecoveryPath RecoveryState
  RecoveryWindow ReceiptSelection StructuralProgram SourceMarkup ScopeBoundaries
  SeamReparse OwnerVersions GapProgram RecoveryBatch.
 
@@ -174,6 +174,17 @@ Proof.
  destruct (RecoveryState.ordered_at _ _ _ _ Valid l i t U) as [A Z].
  exists l,i,t. split;[exact U|]. split;[exact L|]. cbv zeta. split;[exact E|].
  destruct D as [_ [_ Done]]. clear Decomp. rewrite E.
+ assert (NoSpace:frameCounts (GapProgram.first i) (GapProgram.past i) b=None).
+ { unfold frameCounts. destruct (slot b) as [[a z]|];[|reflexivity].
+   destruct (frameSpaces b);[|reflexivity].
+   pose proof G as [_ [_ [_ [_ [_ [_ [Lo [N [Hi _]]]]]]]]].
+   destruct (andb _ _) eqn:Flag;[|reflexivity].
+   apply andb_iff in Flag as [_ B].
+   destruct (Nat.eqb (atStart b) (atStop b)) eqn:Equal.
+   - apply eqb_true in Equal. rewrite Equal in N. exfalso. exact (PageSplice.separate N (le_n _)).
+   - cbn [orb] in B. apply eqb_true in B. rewrite B,<-plus_n_O in Hi.
+     exfalso. exact (PageSplice.separate N (trans Hi Lo)). }
+ rewrite NoSpace in Done.
  destruct (entire (GapProgram.first i) (GapProgram.past i) b) eqn:Full.
  - exact (proj2 Done).
  - destruct Done as [Chosen [Slice _]].

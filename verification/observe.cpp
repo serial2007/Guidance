@@ -20,6 +20,8 @@ thread_local bool reading=false;
 // document identity from a hash, formatted Markdown or the comparator.
 void document(QDataStream &out,const QTextDocument &doc) {
   out << doc.toRawText() << doc.blockCount();
+  for (const char *key : DocumentViewProperties::keys)
+    out << doc.property(key);
   for (auto b=doc.begin(); b.isValid(); b=b.next()) {
     auto format=b.blockFormat();
     // QList<Ruby::Row> has no QVariant stream operator. Record the actual
@@ -245,7 +247,7 @@ extern "C" bool guidance_capture_packet(const Capture *capture,QByteArray *packe
     QDataStream stream(&data,QIODevice::WriteOnly);
     stream.setVersion(QDataStream::Qt_6_0);
     stream.setByteOrder(QDataStream::LittleEndian);
-    static constexpr char schema[]="GDC8" GUIDANCE_IMAGE_ID;
+    static constexpr char schema[]="GDCA" GUIDANCE_IMAGE_ID;
     static_assert(sizeof(schema)==69);
     if (stream.writeRawData(schema,68)!=68) return false;
     stream << quint64(capture->interrupted) << quint64(capture->calls.size());

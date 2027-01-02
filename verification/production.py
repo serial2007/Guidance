@@ -185,6 +185,12 @@ def bind(build,commands,graph,metadata,tools,folder,report):
               branchPC=branch["pc"],arms=choices)
     data["freezePC"]=metadata["handoff"]["freeze"]
     data["comparePC"]=metadata["handoff"]["comparison"]
+    call=root[data["comparePC"]]
+    frame=fns[call["target"]]
+    if (len(frame["inputs"])!=3 or [a["bits"] for a in call["args"]]!=[64]*3 or
+            [a["bits"] for a in frame["inputs"]]!=[64]*3):
+        raise ValueError("Unresolved comparison formals")
+    data["operandFrame"]=dict(symbol=frame["symbol"],entry=frame["entry"],inputs=frame["inputs"])
     data["captureSlot"]=root[data["freezePC"]]["args"].index(metadata["handoff"]["input"])
     for role,phase in (("publisher","encode"),("display","decode")):
         endpoint=fns[root[metadata["handoff"][phase]]["target"]]

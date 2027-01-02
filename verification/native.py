@@ -18,7 +18,7 @@ def measured(projection):
 
 def channels(projection):
     result={}
-    for fn in [*measured(projection),projection["display"]]:
+    for fn in [*measured(projection),projection["display"],projection["operandFrame"]]:
         def add(pc,widths):
             if pc in result or any(w<1 or w>64 for w in widths):
                 raise ValueError("Unsupported or ambiguous ABI site")
@@ -27,6 +27,9 @@ def channels(projection):
         if widths[0]!=64:
             raise ValueError("Expected a 64-bit receiver or structure result")
         add(fn["entry"],widths)
+        if fn is projection["operandFrame"]:
+            # Measure the callee independently of the comparison probe.
+            continue
         for ret in (fn["exits"] if "exits" in fn else [fn["exit"]]):
             # An indirect result reuses slot 0. A direct return carries
             # the actual ret operand, independently of every entry slot.
@@ -182,7 +185,7 @@ def configure(graph,metadata,application,tools,folder):
             raise ValueError("Unrepresented document observation point")
         views=dict(freeze=frozen["pc"],input_slot=slot,decode=read["pc"],resumed=resumed)
         print(compare["pc"],len(compare["args"])-2,len(compare["args"])-1,
-              frozen["pc"],slot,read["pc"],resumed,file=spec)
+              frozen["pc"],slot,read["pc"],resumed,metadata["source"]["operandFrame"]["entry"],file=spec)
         for i,fn in functions.items():
             name=fn["symbol"]
             if name not in available:

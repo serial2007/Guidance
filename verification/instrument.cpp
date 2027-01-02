@@ -27,9 +27,9 @@ int main(int argc,char **argv) {
   auto emit=module->getOrInsertFunction("guidance_observe_pc",v,n,n,key);
   auto inspect=module->getOrInsertFunction("guidance_observe_comparison",v,n,ptr,ptr);
   auto document=module->getOrInsertFunction("guidance_observe_document",v,n,ptr);
-  unsigned comparison,leftSlot,rightSlot,frozen,slot,decode,resumed;
+  unsigned comparison,leftSlot,rightSlot,frozen,slot,decode,resumed,operandFrame;
   bool inputSeen=false,outputSeen=false;
-  if (!(std::cin>>comparison>>leftSlot>>rightSlot>>frozen>>slot>>decode>>resumed)) return 8;
+  if (!(std::cin>>comparison>>leftSlot>>rightSlot>>frozen>>slot>>decode>>resumed>>operandFrame)) return 8;
   bool inspected=false;
   auto word=module->getOrInsertFunction("guidance_observe_word",v,n,n,key);
   auto begin=module->getOrInsertFunction("guidance_observe_enter",key,n,n,ptr,ptr);
@@ -77,6 +77,15 @@ int main(int argc,char **argv) {
       if (auto *ret=dyn_cast<ReturnInst>(instruction))
         if (auto *result=ret->getReturnValue();result && result->getType()->isIntegerTy(1))
           control=result;
+      // C++ bool values cross the ABI as i1 but are stored as i8.
+      // Record the incoming value before either conversion, independently
+      // of any later branch or of the SSA analysis selecting its path.
+      if (auto *cast=dyn_cast<CastInst>(instruction);
+          cast && ((isa<TruncInst>(cast) && cast->getSrcTy()->isIntegerTy(8) &&
+                    cast->getDestTy()->isIntegerTy(1)) ||
+                   (isa<ZExtInst>(cast) && cast->getSrcTy()->isIntegerTy(1) &&
+                    cast->getDestTy()->isIntegerTy(8))))
+        control=cast->getOperand(0);
       // Observe, never replace, the actual operand. Freeze only the copy.
       Value *data=ConstantInt::get(key,0);
       unsigned width=0;
@@ -113,7 +122,8 @@ int main(int argc,char **argv) {
         out.CreateCall(inspect,{id(pc),left,right})->setDoesNotThrow();
         inspected=true;
       }
-      if ((outWire || outDoc) && (pc==first || isa<ReturnInst>(instruction))) {
+      if ((pc==operandFrame && pc==first) ||
+          ((outWire || outDoc) && (pc==first || isa<ReturnInst>(instruction)))) {
         const unsigned slots=pc==first ? fn->arg_size() : 1;
         for (unsigned i=0;i<slots;++i) {
           Value *source=fn->getArg(i);

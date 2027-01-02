@@ -333,10 +333,10 @@ Definition operandData (s:State) i:option (Z*Z):=
    let read:=scalar (symbols s) (regs (active s)) in
    match read l,read r with Some a,Some b=>Some (a,b)|_,_=>None end
  | _=>None end.
-Definition pairValues (r:Cursor ByteString) p l h :=
- match fetch p (pc (now r)) with
+Definition pairValues (r:Cursor ByteString) p plan l h :=
+ match comparator p plan with
  | None=>false
- | Some i=>match operandData (now r) i,readBinding p r with
+ | Some i=>match operandData (now r) i,readBinding p plan r with
    | Some (a,b),Some (u,v)=>
      same nat_dec (S (Datatypes.length (past r))) (stamp l) &&
      same z_dec a (object l) && same z_dec b (object h) &&
@@ -344,19 +344,19 @@ Definition pairValues (r:Cursor ByteString) p l h :=
    | _,_=>false end end.
 Definition matchesCall vm schedule_ a p :=
  match comparisons p,advance vm (prefix schedule_) (start a) with
- | (l,h)::[],Some r=>pairValues r vm l h
+ | (l,h)::[],Some r=>pairValues r vm schedule_ l h
  | _,_=>false end.
 Lemma call_values vm schedule_ a p:
  matchesCall vm schedule_ a p=true->
  exists l h r,comparisons p=(l,h)::[] /\
  advance vm (prefix schedule_) (start a)=Some r /\
- readBinding vm r=Some (bytes l,bytes h).
+ readBinding vm schedule_ r=Some (bytes l,bytes h).
 Proof.
  unfold matchesCall. destruct (comparisons p) as [|[l h] [|x xs]];try discriminate.
  destruct (advance _ _ _) as [r|] eqn:A;[|discriminate]. unfold pairValues.
- destruct (fetch _ _) as [i|];[|discriminate].
+ destruct (comparator _ _) as [i|];[|discriminate].
  destruct (operandData _ _) as [[a1 b1]|];[|discriminate].
- destruct (readBinding _ _) as [[u v]|] eqn:B;[|discriminate].
+ destruct (readBinding _ _ _) as [[u v]|] eqn:B;[|discriminate].
  intro E. apply andb_proj in E. destruct E as [E V].
  apply andb_proj in E. destruct E as [_ U]. apply same_yes in U,V.
  exists l,h,r;repeat split. now rewrite B,U,V.
@@ -406,7 +406,7 @@ Definition liveSlot pc_ reg (c:Cursor ByteString) (f:Field ByteString):=
  same sameCoordinate (Correspondence.measured reg (Some c)) (Some (sampleCoordinate f)) &&
  same (option_dec wire_dec) (observeAt reg (Some c)) (Some (bytes f)).
 Definition liveCuts vm plan (r:Run ByteString) p :=
- match snapshots p,segment vm (inputPC plan) (start r),segment vm (encodedPC plan) (start r) with
+ match snapshots p,advance vm (sampled plan) (start r),advance vm (issued plan) (start r) with
  | input::output::[],Some i,Some w=>
    match segment vm (decodedPC plan) w with
    | Some z=>liveSlot (inputPC plan) (inputReg plan) i input &&
@@ -429,8 +429,8 @@ Proof.
 Qed.
 Definition independentCuts vm plan (r:Run ByteString) p :=
  exists left right i w z, snapshots p=left::right::[] /\
-   segment vm (inputPC plan) (start r)=Some i /\
-   segment vm (encodedPC plan) (start r)=Some w /\
+   advance vm (sampled plan) (start r)=Some i /\
+   advance vm (issued plan) (start r)=Some w /\
    segment vm (decodedPC plan) w=Some z /\
    readHere r (inputPC plan) (inputReg plan) i left /\
    readHere r (decodedPC plan) (decodedReg plan) z right /\
@@ -441,14 +441,14 @@ Lemma exact_cuts vm plan (r:Run ByteString) p:
 Proof.
  unfold liveCuts,independentCuts.
  destruct (snapshots p) as [|l [|h [|v t]]];try discriminate.
- destruct (segment vm (inputPC plan) _) as [i|] eqn:I;[|discriminate].
- destruct (segment vm (encodedPC plan) _) as [w|] eqn:W;[|discriminate].
+ destruct (advance vm (sampled plan) _) as [i|] eqn:I;[|discriminate].
+ destruct (advance vm (issued plan) _) as [w|] eqn:W;[|discriminate].
  destruct (segment vm (decodedPC plan) _) as [z|] eqn:Z;[|discriminate].
  intro K. destruct (andb_proj _ _ K) as [L H].
  exists l,h,i,w,z. split;[reflexivity|]. split;[reflexivity|]. split;[reflexivity|]. split;[exact Z|].
- split;[exact (here_read _ _ _ _ _ (segmentAligned _ _ _ _ _ (originAligned r) I) L)|].
+ split;[exact (here_read _ _ _ _ _ (alignedAll _ _ _ _ _ (originAligned r) I) L)|].
  split;[exact (here_read _ _ _ _ _ (segmentAligned _ _ _ _ _
-       (segmentAligned _ _ _ _ _ (originAligned r) W) Z) H)|].
+       (alignedAll _ _ _ _ _ (originAligned r) W) Z) H)|].
  unfold source,decode. rewrite I,Z. split.
  - exact (same_yes _ _ _ (proj2 (andb_proj _ _ L))).
  - exact (same_yes _ _ _ (proj2 (andb_proj _ _ H))).
@@ -577,7 +577,7 @@ Proof.
 Qed.
 End Report.
 
-(* Exact binary payload emitted after the GDC8 header and build identity.
+(* Exact binary payload emitted after the GDCA header and build identity.
    Decode outside the kernel only as a proposal. Import accepts a packet
    after the kernel has reconstructed every byte of the input. *)
 Definition digit (x:Z):=Z.land x (unsigned 255%uint63).

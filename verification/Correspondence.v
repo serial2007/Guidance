@@ -21,7 +21,7 @@ Definition measured {D} slot (c:option (Cursor D)):option Coordinate :=
  | None=>None
  | Some u=>match lookup (regs (active (now u))) slot with
    | None=>None
-   | Some v=>if defined v then Some (Datatypes.length (past u),raw v) else None end end.
+   | Some v=>if defined v then Some (Datatypes.length (past u),wrap 64%uint63 (raw v)) else None end end.
 
 Definition alignedLog {D} (r:Run D) (c:Cursor D):=
  forall k addr,sample (logData r) (Datatypes.length (past c)+k) addr=sample (rest c) k addr.
@@ -41,13 +41,21 @@ Proof.
  { induction n;intro m;cbn;[reflexivity|now rewrite IHn]. }
  now rewrite K in A.
 Qed.
+Lemma alignedAll {D} p stops (r:Run D):
+ forall c z,alignedLog r c->advance p stops c=Some z->alignedLog r z.
+Proof.
+ induction stops as [|h t IH];intros c z L;cbn [advance].
+ - now injection 1 as <-.
+ - destruct (segment p h c) as [u|] eqn:H;[|discriminate].
+   apply IH. exact (segmentAligned _ _ _ _ _ L H).
+Qed.
 Lemma observe_measured {D} (a:Run D) slot c:
  alignedLog a c->observe a (measured slot (Some c))=observeAt slot (Some c).
 Proof.
  intro L. unfold measured,observeAt.
  destruct (lookup (regs (active (now c))) slot) as [v|];
    [destruct (defined v) eqn:T|];try (destruct (rest c);reflexivity).
- specialize (L 0 (raw v)). assert (K:forall n,n+0=n) by (induction n;cbn;congruence).
+ specialize (L 0 (wrap 64%uint63 (raw v))). assert (K:forall n,n+0=n) by (induction n;cbn;congruence).
  rewrite K in L. unfold observe. rewrite L. destruct (rest c);reflexivity.
 Qed.
 
@@ -79,10 +87,10 @@ Lemma exit_read d a:output p plan D dec d a=observe a (exitCoordinate d a).
 Proof.
  unfold output,exitCoordinate,encode.
  destruct (matchInput p plan D dec d a);[|reflexivity].
- destruct (segment p (encodedPC plan) (start a)) as [w|] eqn:W;[|reflexivity].
+ destruct (advance p (issued plan) (start a)) as [w|] eqn:W;[|reflexivity].
  cbn [decode]. destruct (segment p (decodedPC plan) w) as [u|] eqn:U;[|reflexivity].
  symmetry. apply observe_measured.
- eapply segmentAligned;[eapply segmentAligned;[apply originAligned|exact W]|exact U].
+ eapply segmentAligned;[eapply alignedAll;[apply originAligned|exact W]|exact U].
 Qed.
 Definition native (a:Run D) events :=
  observe a (recording (decodedPC plan) (decodedReg plan) events).

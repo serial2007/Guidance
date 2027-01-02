@@ -163,11 +163,27 @@ Proof.
    exact (segment_sound p d r v E b (IH _ A F)).
 Qed.
 
+Record Schedule:=schedule {
+ prefix:list Id; suffix:list Id; cone:Expression;
+ inputPC:Id; inputReg:Id; encodedPC:Id; decodedPC:Id; decodedReg:Id
+}.
+(* There is one compiled itinerary. Its measured prefix specifies
+   each visit and ends at the actual comparator call. No second walk
+   may skip a required call or select an earlier occurrence. *)
+Fixpoint comparisonPC xs:Id:=
+ match xs with []=>0 | loc::[]=>loc | _::t=>comparisonPC t end.
+Fixpoint throughSite loc xs :=
+ match xs with []=>[] | h::t=>h::(if I.eqb loc h then [] else throughSite loc t) end.
+Definition issued plan:=throughSite (encodedPC plan) (prefix plan).
+Definition sampled plan:=throughSite (inputPC plan) (prefix plan).
+Definition onSite plan (s:State):=
+ I.eqb (pc s) (comparisonPC (prefix plan)).
+Definition comparator p plan := fetch p (comparisonPC (prefix plan)).
 (* Bind observations to actual pointer operands of the comparison call.
    Caller memory may alias; the same address selects the same sample. *)
-Definition readBinding {D} p (r:Cursor D):option (D*D):=
+Definition readBinding {D} p plan (r:Cursor D):option (D*D):=
  let s:=now r in
- match fetch p (pc s),rest r with
+ if onSite plan s then match comparator p plan,rest r with
  | Some i,ev::_=>
     match args i with
     | _::l::r::[]=>
@@ -177,7 +193,7 @@ Definition readBinding {D} p (r:Cursor D):option (D*D):=
         | Some u,Some v=>Some (u,v)|_,_=>None end
       | _,_=>None end
     | _=>None end
- | _,_=>None end.
+ | _,_=>None end else None.
 
 (* A generic implication cut with an explicit definedness obligation.
    If the guard fails, no child can be blamed for the parent's failure. *)
@@ -210,17 +226,13 @@ Record Run (D:Type):=run {
 Arguments entryData {D}.
 Arguments logData {D}.
 
-Record Schedule:=schedule {
- prefix:list Id; suffix:list Id; cone:Expression;
- inputPC:Id; inputReg:Id; encodedPC:Id; decodedPC:Id; decodedReg:Id
-}.
 Definition start {D} (a:Run D):Cursor D:=cursor (initial (entryData a)) (logData a) [].
 (* Read semantic data only from a measured address at the specified
    program point. A missing observation is not a default document. *)
 Definition observeAt {D} reg (c:option (Cursor D)):option D :=
  match c with
  | Some r=>match rest r,lookup (regs (active (now r))) reg with
-   | ev::_,Some v=>if defined v then atPointer (raw v) (captures ev) else None
+   | ev::_,Some v=>if defined v then atPointer (wrap 64%uint63 (raw v)) (captures ev) else None
    | _,_=>None end
  | None=>None end.
 Definition sameBit (a b:option bool):bool:=
@@ -235,7 +247,7 @@ Variable plan:Schedule.
 Variable D:Type.
 Variable dec:forall x y:D,{x=y}+{x<>y}.
 Definition source (a:Run D):=observeAt (inputReg plan)
-  (segment p (inputPC plan) (start a)).
+  (advance p (sampled plan) (start a)).
 Definition decode (wire:option (Cursor D)):option D :=
  match wire with
  | Some boundary=>observeAt (decodedReg plan) (segment p (decodedPC plan) boundary)
@@ -243,7 +255,7 @@ Definition decode (wire:option (Cursor D)):option D :=
 Definition matchInput (original:D) (a:Run D) :=
  match source a with Some d=>if dec original d then true else false | None=>false end.
 Definition encode (original:D) (a:Run D):=
- if matchInput original a then segment p (encodedPC plan) (start a) else None.
+ if matchInput original a then advance p (issued plan) (start a) else None.
 Definition output (d:D) (a:Run D):=decode (encode d a).
 Definition proofPlan (original:D) (a:Run D) :=
  let e:=cone plan in
@@ -251,7 +263,7 @@ Definition proofPlan (original:D) (a:Run D) :=
  let j:=k+Datatypes.length (prefix plan) in
  let t:=S j+Datatypes.length (suffix plan) in
  @chain D p (prefix plan) (start a) (Some original=output original a) (fun atCall=>
-   let pair:=readBinding p atCall in
+   let pair:=readBinding p plan atCall in
    let data:=otherwise (original,original) pair in
    guard j (present pair)
     (@chain D p (suffix plan) atCall (Some original=output original a) (fun last=>

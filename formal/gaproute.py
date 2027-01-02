@@ -6,11 +6,15 @@ left or right source grant.
 """
 import json
 if __package__:
-    from .frames import checked, expect, expr, early, returned, init, strip, unique, methods
+    from .frames import checked, expect, expr, early, returned, init, strip, unique, methods, arrow
     from .viewport import walk, editor_declaration
 else:
-    from frames import checked, expect, expr, early, returned, init, strip, unique, methods
+    from frames import checked, expect, expr, early, returned, init, strip, unique, methods, arrow
     from viewport import walk, editor_declaration
+
+
+def refs(node):
+    return [n["referencedDecl"]["name"] for n in walk(node) if n.get("kind")=="DeclRefExpr"]
 
 
 def declarations(stmt):
@@ -191,16 +195,59 @@ def lower(m):
         expect(fn,"markup."+method)
         checked(strip(wire)["value"]=='"<!---->"',"same zero-ink separator")
     returned(end,"markup")
-    call=strip(unique(m["publishOwnedBody"])["inner"][0])["inner"]
+    local,spaces,bind,publish=m["publishOwnedBody"]
+    expect(init(local,"map"),"basis")
+    expect(init(spaces,"spaces"),("defaultValue","FrameSpaces"))
+    expect(bind,("this.bindFrameSpaces","text","map","spaces"))
+    call=strip(publish["inner"][0])["inner"]
     checked(list(map(expr,call[:-1]))==["publishGaps",("rect",),"this.committed",
             "this.bodyBaseline.visible",("text.size",),("&","map"),"rich"],"same visible basis")
-    returned(unique(strip(call[-1])["inner"][-1]["inner"]),("this.finishGap","input","map","text","owners"))
+    returned(unique(strip(call[-1])["inner"][-1]["inner"]),("this.finishGap","input","map","text","owners","spaces"))
     at,owner,chosen,fallback,skip,prior,put,result=m["finishGap"]
     expect(init(owner,"owner"),("map.ownerAt","at",("+","at","input.change.removed")))
     record=("operator->","owner")
     expect(chosen["inner"][0],("&&",("&&",("owner.operator bool",),
         ("==",(record,"first"),"input.grant.first")),("==",(record,"second"),"input.grant.last")))
-    limits,blocks_,output=chosen["inner"][1]["inner"]
+    limits,blocks_,occurrence,spacing,output=chosen["inner"][1]["inner"]
+    lookup=init(occurrence,"gap")
+    checked(refs(lookup)==["spaces","at","at","input"],"same frame interval")
+    checked(early(spacing,("this.frameSpacing",("gap.value",),(record,"first"),(record,"second")))==
+        ("&&",("operator!=","gap",("spaces.cend",)),("||",("==","start","stop"),
+            ("==",("first.length",),"1"))),"empty paragraph only")
+    identity,merge,count=m["frameSpacing"]
+    checked(early(identity,("this.markdown.mid","first",("-","last","first")))==
+        ("==","space.prior","space.current"),"untouched separator")
+    expect(merge["inner"][0],("!","space.current"))
+    checked(refs(merge["inner"][1]).count("tableContinuation")==1 and
+            [node["value"] for node in walk(merge) if node.get("kind")=="StringLiteral"]==['u"\\n\\n"'],
+            "join to next paragraph")
+    returned(count,("rect",("if",("==","space.current","1"),"2",
+             ("+",("construct","qsizetype","space.current"),"2")),"10"))
+    snapshot,confirm,offsets,plan,each,final=m["bindFrameSpaces"]
+    expect(init(snapshot,"base"),"this.bodyBaseline.visible")
+    checked(early(confirm,None)==("||",("||",("||",("!",("this.bodyBasis.operator bool",)),
+                 ("!",("sameSnapshot",(arrow("this.bodyBasis","text"),),"this.markdown"))),
+                 ("!=",("base.runs.covered",),("text.size",))),("operator!=","map.plain","base.text")),
+            "one live and original extent")
+    steps=init(plan,"bind")["inner"][-1]["inner"]
+    for loop,start_,stop_,src in [(steps[1],"x","end","base.text"),(steps[2],"y","next","text")]:
+        first_,_,limit,inc,check=loop["inner"]
+        expect(init(first_,"n"),start_)
+        expect(limit,("<","n",stop_))
+        expect(inc,("++","n"))
+        checked(early(check,None)==("operator!=",(src+".at","n"),"10"),"separator-only edit")
+    expect(init(steps[17],"at"),("this.bodyOwners.frameEnd",
+           ("base.original",("-",("frame.firstPosition",),"1")),("*","frame")))
+    expect(init(steps[19],"past"),"at")
+    expect(init(steps[21],"marker"),"tableContinuation")
+    expect(init(steps[22],"feeds"),("-","past","at"))
+    checked(early(steps[25],None)==("||",("==","past",("this.markdown.size",)),
+           ("!=",("-","oldStop","original"),("if","joined","0",("qMax","1",("-","feeds","2"))))),
+           "visible run fits source")
+    expect(steps[26],("map.bindOwner","x","end","at","past",("this.markdown.size",)))
+    checked(refs(steps[27])==["spaces","x","end","oldStop","original","b","start"],"observed extents")
+    expect(final,("operator()","bind",("construct","int",("base.text.size",)),
+                   ("construct","int",("text.size",))))
     checked(declarations(limits)==[("start","input.change.after"),("stop",("+","start","input.change.added"))],
             "full live receipt")
     checked(declarations(blocks_)==[(k,((("this.page.document",),"findBlock"),v))
@@ -250,7 +297,7 @@ def extract_gap_route():
     expect(render["inner"][-2],"pure")
     returned(unique(render["inner"][-1]["inner"]),((("rect","block","pure",True),"render"),"block","column"))
     return lower(methods("editor/editor.h","Editor",dict(bodyGapSpelling=3,liveGapSource=6,ownsGrid=3,
-                         isolateCellMarkup=4,publishOwnedBody=4,finishGap=4,completeRange=4,bindBodyOwners=2)))
+                         isolateCellMarkup=4,publishOwnedBody=4,finishGap=5,frameSpacing=3,bindFrameSpaces=3,completeRange=4,bindBodyOwners=2)))
 
 
 PROGRAM = """From Corelib Require Import Lists.ListDef.
@@ -364,7 +411,7 @@ Record Body:=body {
  atStart:nat; atStop:nat; erased:bool; firstRaw:option nat; lastRaw:option nat;
  startRow:Row; endPos:nat; verbatim:bool; sourceOrBound:bool; visits:list Row;
  firstField:option Cell; spans:RecoveryPath.CodeEdges; owners:list Address; virtualExit:bool; slot:option (nat*nat); currentRows:FragmentState.Blocks;
- endFrame:option Grid; firstBlock:ReceiptProgram.BlockView; lastBlock:ReceiptProgram.BlockView
+ frameSpaces:option (nat*nat); endFrame:option Grid; firstBlock:ReceiptProgram.BlockView; lastBlock:ReceiptProgram.BlockView
 }.
 Definition terminal (old source:Text) rows i:=
  match i with
@@ -460,7 +507,25 @@ Definition bodyGap source start stop w b read candidates :=
            put l r (if verbatim b then value else isolate source l r (spans b) value)
    end else general
  end.
+Definition frameCounts a z b:=
+ match slot b,frameSpaces b with
+ | Some (l,r),Some counts=>
+   if andb (andb (Nat.eqb l a) (Nat.eqb r z))
+           (orb (Nat.eqb (atStart b) (atStop b)) (Nat.eqb (length (units (startRow b))) 0))
+   then Some counts else None
+ | _,_=>None end.
+Definition continuationMarker:Text:=@continuation@.
+Definition continued:Text:=LF::(continuationMarker++LF::LF::[]).
+Definition frameWrite source a z prior count:=
+ if Nat.eqb prior count then selected source a (z-a) else
+ match count with
+ | 0=>continued
+ | 1=>BreakProgram.breaks 2
+ | _=>BreakProgram.breaks (count+2) end.
 Definition publishGap source a z w b read windows :=
- if entire a z b then fullWrite w b
- else finish source a b (bodyGap source a z w b read windows).
+ match frameCounts a z b with
+ | Some (old,current)=>frameWrite source a z old current
+ | None=>if entire a z b then fullWrite w b
+         else finish source a b (bodyGap source a z w b read windows)
+ end.
 """

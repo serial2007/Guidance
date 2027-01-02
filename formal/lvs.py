@@ -56,7 +56,7 @@ GUARD = {
 }
 ARGUMENT = {
     "SourceEdit::Edit::Host{}":"Host",
-    "callback:[&](constauto&input){returnfinishGap(input,map,text,owners);}":"bodyGapSpelling",
+    "callback:[&](constauto&input){returnfinishGap(input,map,text,owners,spaces);}":"bodyGapSpelling",
     ("callback:[&](constauto&input){constauto&change=input.change;"
      "constautovalue=current.mid(change.after,change.added);if(projected){"
      "constautooriginal=basis.mid(input.grant.first,input.grant.last-input.grant.first);"

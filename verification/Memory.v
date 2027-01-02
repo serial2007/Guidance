@@ -34,9 +34,9 @@ Definition putField old field shift width :=
 Definition Registers:=list (Id*Value).
 Fixpoint lookup regs key:option Value:=
  match regs with []=>None|(k,v)::rest=>if I.eqb k key then Some v else lookup rest key end.
-Fixpoint bind regs key v:Registers:=
- match regs with []=>(key,v)::[]
- | (k,x)::rest=>if I.eqb key k then (k,v)::rest else (k,x)::bind rest key v end.
+(* Persistent SSA environment. The most recent dynamic definition
+   shadows older occurrences. Suspended callers share the untouched tail. *)
+Definition bind (regs:Registers) key v:Registers:=(key,v)::regs.
 Definition Addresses:=list (Id*Z).
 Fixpoint addressOf (env:Addresses) k :=
  match env with []=>None|(id,a)::rest=>if I.eqb k id then Some a else addressOf rest k end.

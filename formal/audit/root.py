@@ -149,6 +149,59 @@ def compose(repo, out, files, build):
     return library
 
 
+def scope_report(log, report):
+    """Publish scope changes only from reductions of the assembled root."""
+    import re
+    import hashlib
+
+    expression, = re.findall(r"^\s*= scopes ([\s()\d,:\[\]]+?)\s*: Scopes\s*$", log, re.M)
+    # The printer omits parentheses around an empty list. Require nine
+    # complete streams, including the list of directed predecessor edges.
+    values = []
+    for _ in range(9):
+        item = re.match(r"\s*(\[\s*\]|\((?:[\d,:\s()]*)\[\s*\]\))", expression)
+        if not item:
+            raise ValueError("Incomplete scope projection")
+        values.append(item[1].strip("() \n"))
+        expression = expression[item.end():]
+    if expression.strip():
+        raise ValueError("Extra terms in scope projection")
+    def ids(s):
+        if not re.fullmatch(r"(?:\d+\s*::\s*)*\[\s*\]", s):
+            raise ValueError("Malformed scope list")
+        return list(map(int, re.findall(r"\d+", s)))
+    universal, residual, actual, rest, joined, measured, canonical, typed = (
+        ids(values[i]) for i in (0, 1, 2, 3, 5, 6, 7, 8))
+    links = values[4]
+    pairs = [tuple(map(int, p)) for p in re.findall(r"(\d+),\s*(\d+)", links)]
+    if len(pairs) != links.count("::") or links.count(",") != len(pairs):
+        raise ValueError("Incomplete implication in scope projection")
+    raw = (report/"G.json").read_bytes()
+    graph = json.loads(raw)
+    if (residual != [item["index"] for item in graph["members"]] or
+            universal != [item["index"] for item in graph["established"]]):
+        raise ValueError("Different root and verifier reductions")
+    def partition(done, remaining):
+        if (sorted(remaining+done) != sorted(residual) or
+                remaining != [i for i in residual if i not in done]):
+            raise ValueError("A conditional reduction changed its original scope")
+    partition(actual, rest)
+    partition([a for a, _ in pairs], joined)
+    for a, b in pairs:
+        if b not in joined or residual.index(b) >= residual.index(a):
+            raise ValueError("Dependency did not retain its earlier premise")
+    if canonical != [i for i in joined if i in rest]:
+        raise ValueError("Entry specialization lost a joint obligation")
+    if typed != [i for i in residual if i in typed]:
+        raise ValueError("Typed lookup for absent or repeated formula")
+    if measured != [i for i in residual if i in measured]:
+        raise ValueError("Observation rule did not originate at a residual")
+    return dict(frontier=hashlib.sha256(raw).hexdigest(), global_proved=universal,
+                global_remaining=residual, physical_entry=dict(proved=actual, remaining=rest),
+                joint_reads=dict(implied_by=pairs, remaining=joined),
+                recording_queries=measured, observed_display=canonical, native_queries=typed)
+
+
 def review(repo, out, files, build, destination):
     from . import report
     library=compose(repo,out,files,build)
@@ -158,4 +211,6 @@ def review(repo, out, files, build, destination):
     import shutil
     shutil.copyfile(out/"root-kernel.log",destination/"root-kernel.log")
     enforce(result,destination/"root-coverage.json")
+    scopes = scope_report((out/"combined.log").read_text(), Path(build)/"report")
+    (destination/"proof-scopes.json").write_text(json.dumps(scopes, indent=2)+"\n")
     return library

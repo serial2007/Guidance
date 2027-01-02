@@ -4904,6 +4904,9 @@ private:
       QScopedValueRollback<bool> automatic(page->history.automatic,true);
       const bool modified=doc->isModified();
       after.insertBlock(Markdown::standardParagraphFormat(doc),Formatting::storedProseFont(edge.blockFormat()));
+      // Display-only edits bypass the normal layout timer. Install the
+      // paragraph grid and page column before the first caret lookup.
+      page->stabilizeBodyLines(after.block(),after.block().next());
       doc->setModified(modified);
       mirrorStop(end,true,terminal);
       projectedStop=after;
@@ -10811,9 +10814,16 @@ private:
     return local;
   }
 
-  bool sameOwner(QTextBlock a, const QTextBlock &last, QTextBlock b, const QTextBlock &end) const {
+  bool sameOwner(const QTextBlock &a, const QTextBlock &last,
+                 const QTextBlock &b, const QTextBlock &end) const {
+    return sameRows(page->pureMarkdown,a,last,b,end);
+  }
+  // Bind one mode to the comparison, including each nested table and
+  // row. Later accesses to the editor cannot change it mid-traversal.
+  static bool sameRows(bool pure, QTextBlock a, const QTextBlock &last,
+                       QTextBlock b, const QTextBlock &end) {
     while (a.isValid() && b.isValid()) {
-      if (!Markdown::OwnerComparison::sameRow(a,b,page->pureMarkdown)) return false;
+      if (!Markdown::OwnerComparison::sameRow(a,b,pure)) return false;
       if (a==last || b==end) return a==last && b==end;
       a=a.next();
       b=b.next();
@@ -10823,28 +10833,34 @@ private:
   // Parse the final combined spelling once per affected owner. Never
   // use a reconstructed source offset from the exported document.
   bool replaysOwner(const QTextBlock &first, const QTextBlock &last, const QString &wire) {
+    const bool pure=page->pureMarkdown;
     QTextDocument parsed;
     parsed.setLayoutEnabled(false);
     importBody(&parsed,bodyOwners.contextual(wire),{},Formula::ReadMode::Metadata);
     const auto grids=Markdown::tables(&parsed);
     auto *table=QTextCursor(first).currentTable();
-    if (!table) return grids.isEmpty() && sameOwner(first,last,parsed.begin(),parsed.lastBlock());
+    if (!table) return grids.isEmpty() && sameRows(pure,first,last,parsed.begin(),parsed.lastBlock());
     if (grids.size()!=1) return false;
     auto *other=grids.first();
     if (other->rows()!=table->rows() || other->columns()!=table->columns() ||
         Markdown::columnAlignment(other)!=Markdown::columnAlignment(table) ||
-        (!page->pureMarkdown && !TableCss::sameLayout(other,table))) return false;
+        (!pure && !TableCss::sameLayout(other,table))) return false;
     if (parsed.begin().length()!=1 || parsed.lastBlock().length()!=1 ||
         other->firstPosition()!=1 || other->lastPosition()!=parsed.characterCount()-2) return false;
-    return sameOwner(first,last,other->firstCursorPosition().block(),other->lastCursorPosition().block());
+    return sameRows(pure,first,last,other->firstCursorPosition().block(),other->lastCursorPosition().block());
+  }
+  static bool sameDocumentLayout(const QTextDocument *live, const QTextDocument *parsed, bool pure) {
+    return DocumentViewProperties::same(live,parsed) &&
+           Markdown::OwnerComparison::sameGrids(live,parsed,pure);
   }
   bool sameDocument(const QTextDocument *live, const QTextDocument &parsed) const {
+    const bool pure=page->pureMarkdown;
     if (parsed.toRawText() != live->toRawText())
       return false;
     if (parsed.blockCount()!=live->blockCount()) return false;
-    if (!Markdown::OwnerComparison::sameGrids(live, &parsed, page->pureMarkdown))
+    if (!sameDocumentLayout(live,&parsed,pure))
       return false;
-    return sameOwner(live->begin(),live->lastBlock(),parsed.begin(),parsed.lastBlock());
+    return sameRows(pure,live->begin(),live->lastBlock(),parsed.begin(),parsed.lastBlock());
   }
   // Defined only by the verifier's separate entry unit. The production
   // class definition and all compiled application methods are shared.
@@ -10854,6 +10870,7 @@ private:
   bool rendersAsEdited(const QString &candidate, const QString &) {
     QTextDocument parsed;
     parsed.setLayoutEnabled(false);
+    DocumentViewProperties::copy(page->document(), &parsed);
     // Save verification compares authored formula metadata, never its pixels.
     importBody(&parsed, candidate, {}, Formula::ReadMode::Metadata);
     return sameDocument(page->document(), parsed);
@@ -11413,13 +11430,80 @@ private:
     if (!left && !right) return true;
     return left==right && ColumnKernel::whole(start,stop,left->firstPosition(),left->lastPosition(),false,false);
   }
+  // A paragraph separator outside a frame has no source glyph in any
+  // cell. Bind the complete run between the table and its next owner
+  // once, including the continuation marker when the run was empty.
+  struct FrameSpace { int prior, current; };
+  using FrameSpaces = QHash<SourceFormat::CursorMap::Interval,FrameSpace>;
+  QString frameSpacing(const FrameSpace &space,int first,int last) const {
+    if (space.prior==space.current) return markdown.mid(first,last-first);
+    if (!space.current)
+      return u'\n'+SourceFormat::tableContinuation.toString()+QStringLiteral("\n\n");
+    return QString(space.current==1 ? 2 : qsizetype(space.current)+2,u'\n');
+  }
+  void bindFrameSpaces(const QString &text, MarkdownCursorMap &map, FrameSpaces &spaces) const {
+    const auto &base=bodyBaseline.visible;
+    if (!bodyBasis || !sameSnapshot(bodyBasis->text(),markdown) ||
+        base.runs.covered()!=text.size() || map.plain!=base.text) return;
+    int x=0,y=0;
+    auto bind=[&](int end,int next) {
+      if ((x==end && y==next) || x<0 || y<0 || end<x || next<y ||
+          x>=base.text.size() || y>=text.size() ||
+          end>base.text.size() || next>text.size()) return;
+      for (int n=x;n<end;++n) if (base.text.at(n)!=u'\n') return;
+      for (int n=y;n<next;++n) if (text.at(n)!=u'\n') return;
+      auto b=page->document()->findBlock(y);
+      if (!b.isValid() || b.position()!=y || QTextCursor(b).currentTable()) return;
+      const auto empty=[](const QTextBlock &row) {
+        return row.isValid() && row.length()==1 && Markdown::bodyLine(row) &&
+               !Markdown::sourceLine(row) && !QTextCursor(row).currentTable();
+      };
+      while (empty(b.previous())) b=b.previous();
+      if (!b.previous().isValid()) return;
+      const auto *frame=QTextCursor(b.previous()).currentTable();
+      if (!frame || frame->lastPosition()+1!=b.position()) return;
+      const int start=b.position(), original=x-(y-start);
+      if (original<=0 || base.original(start-1)!=original-1) return;
+      while (empty(b)) b=b.next();
+      if (!b.isValid() || b.position()<next || QTextCursor(b).currentTable()) return;
+      int oldStop=original;
+      while (oldStop<base.text.size() && base.text.at(oldStop)==u'\n') ++oldStop;
+      if (oldStop<end || oldStop==base.text.size() || base.original(b.position())!=oldStop) return;
+      const int at=bodyOwners.frameEnd(base.original(frame->firstPosition()-1),*frame);
+      if (at<0 || at>=markdown.size() || markdown.at(at)!=u'\n') return;
+      int past=at;
+      while (past<markdown.size() && markdown.at(past)==u'\n') ++past;
+      const auto marker=SourceFormat::tableContinuation;
+      const int feeds=past-at;
+      const bool joined=feeds<=2 && QStringView(markdown).sliced(past).startsWith(marker);
+      if (joined) {
+        past+=int(marker.size());
+        if (past>=markdown.size() || markdown.at(past)!=u'\n') return;
+        while (past<markdown.size() && markdown.at(past)==u'\n') ++past;
+      }
+      // The closing Qt paragraph is visible unless a continuation
+      // reuses it. The reader reserves the other two source breaks.
+      if (past==markdown.size() || oldStop-original!=(joined ? 0 : qMax(1,feeds-2))) return;
+      map.bindOwner(x,end,at,past,markdown.size());
+      spaces.insert({x,end},{oldStop-original,b.position()-start});
+    };
+    for (const auto run:base.runs) {
+      bind(run.original,run.start);
+      x=run.original+run.length;
+      y=run.start+run.length;
+    }
+    bind(int(base.text.size()),int(text.size()));
+  }
   QString finishGap(const SourceEdit::Edit::Input &input,const MarkdownCursorMap &map,
-                    const QString &text,const QList<CellOwner> &owners) {
+                    const QString &text,const QList<CellOwner> &owners,const FrameSpaces &spaces) {
     const int at=input.change.before;
     const auto owner=map.ownerAt(at,at+input.change.removed);
     if (owner && owner->first==input.grant.first && owner->second==input.grant.last) {
       const int start=input.change.after, stop=start+input.change.added;
       const auto first=page->document()->findBlock(start), last=page->document()->findBlock(stop);
+      const auto gap=spaces.constFind({at,at+input.change.removed});
+      if (gap!=spaces.cend() && (start==stop || first.length()==1))
+        return frameSpacing(gap.value(),owner->first,owner->second);
       if (completeRange(first,last,start,stop))
         return Markdown::writeOwner(first,last,page->pureMarkdown);
     }
@@ -11434,9 +11518,12 @@ private:
     return value;
   }
   [[nodiscard]] bool publishOwnedBody(const QList<CellOwner> &owners, const QString &text,
-                        const MarkdownCursorMap &map, const QString &rich) {
+                        const MarkdownCursorMap &basis, const QString &rich) {
+    auto map=basis;
+    FrameSpaces spaces;
+    bindFrameSpaces(text,map,spaces);
     return SourceEdit::Edit::publishGaps(SourceEdit::Edit::Host{}, committed, bodyBaseline.visible, text.size(), &map, rich,
-        [&](const auto &input) { return finishGap(input,map,text,owners); });
+        [&](const auto &input) { return finishGap(input,map,text,owners,spaces); });
   }
 
   [[nodiscard]] bool publishSourceGaps(const SourceFormat::Origins &origins, const QString &current, const QString &rich) {

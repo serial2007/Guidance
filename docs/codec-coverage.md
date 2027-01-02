@@ -56,7 +56,10 @@ cmake --build build --target GuidanceVerify
 | report/trust.json | 本次使用的外部公理 |
 | report/Gaps.md 和 report/triage.json | [风险清单](codec-risks.md)及成员摘要、源位置和属性读取差异 |
 | report/worklist.json 和 report/multiplicity.json | 框架遍历和快照循环的推导来源 |
-| report/G.json | 成员编号、Rocq 归约的命题原文、调用位置、控制流及 SSA 依赖 |
+| report/G-original.json | 内核在自由输入上生成的原始公式、路径条件和 SSA 依赖 |
+| report/G.json | 原始编号不变。members 列出全局余项，established 保留已证明的原式 |
+| report/mode-flow.json | 从一次模式读取到各次参数转交、位宽转换和分支的完整路径 |
+| review/proof-scopes.json | 单根核验后生成的作用范围。分别列出全局、真实入口、联合读取和记录查询 |
 | report/Generated.v | 本次构建的证明项和集合定义 |
 | report/NativeCodec.v | 实际指令映像、虚表、Qt 约束字段和独立核对结果 |
 | report/ir.jsonl.gz | 以 pc 为键的指令、操作数、位置和转换结果 |
@@ -93,6 +96,39 @@ cmake --build build --target GuidanceVerify
 [独立读取器](../verification/interface.cpp) 从原位码的指令和操作数重建普通 binary64 比较。NativeCodec.loaded 在加载映像时核对操作码、基本块、目标寄存器、宽度、谓词和左右操作数。[比较语义](../verification/Contracts.v) 区分正负、正负零、无穷大与无序值。predicate_refinement 证明按整数顺序键计算与按符号和幅值比较得到相同的谓词值。compare_semantics 连接重放和单步执行。含快速浮点标志、严格浮点环境、非标准非规格数处理的指令仍会中断翻译。比较语义不包含生成操作数的算术。
 
 [线性记录](../verification/Boundary.v) 从同一条指令序列恢复写入和重开两段。原始输入不提供已经切好的两个调用或两份独立的入口内存。调用位置和入口、返回点来自本次生成的程序。找不到唯一调用、入口不匹配、返回前重入同一入口或者中途退出时不能补造返回。recovered 证明重组后指令与原序列相同，每段入口状态由之前的全部步骤确定。调用的缺失仍可定位到已有义务。该结论针对给定的指令和对象历史，尚未证明对所有真实运行都能取得该历史。
+
+## 证明的适用范围
+
+[Opening.v](../verification/Opening.v) 用证明项区分对所有输入都成立的叶子和由既有叶子推出的后件。[Simplify.v](../verification/Simplify.v) 只处理内核已生成的式子。original_coverage 证明全局余项与原集合在每个输入上的满足条件等价。失败见证仍指向原编号。入口和联合通道的结论只用于相应调用，不能从全局清单中再次扣除。
+
+- **解码返回**。比较器右实参和解码器返回共用同一条正常续点、同一寄存器和同一时刻的读取。解码后到取实参之间没有其他调用。如果提取的程序改变了这一关系，旧证明不能沿用。
+- **输入**。入口实参取得的真实对象存在时，内核将该对象代入原始式，重新归约。入口缺失仍有独立的失败见证。另给的编辑意图、字节记录及排版观测都没有被改成入口对象。
+- **独立出口**。联合读取保留实测副本和该指令之前的 Qt 对象。post_read 利用已有地址、时刻和副本义务恢复解码返回对象。reassign 将后件的反例定位到保留的前项。单通道记录仍允许内容和地址不符。
+- **原生记录**。[Measured.v](../verification/Measured.v) 保留原式的全部蕴含前提，把其中可读出的相等判断归约到本次记录。[Signals.v](../verification/Signals.v) 对任意长度的载荷定位第一个不同字节或提前结束的位置。没有记录时，编号只表示可以查询。比较器明确拒绝时，误接受分支不适用，拒绝本身仍须处理。
+
+[Activation.v](../verification/Activation.v) 在任意长的子调用轨迹上恢复挂起的调用者，分开处理返回和异常展开。只在外层控制流上计算可能写入的寄存器。无法归约的操作、分支和耗尽的结构深度不会生成保留证书。寄存器按最近的动态定义读取，挂起的栈帧保留旧环境。
+
+[Freeze.v](../verification/Freeze.v) 检查快照的局部存储、结构返回实参、访问器读出的指针及最终比较操作数。输入和编码器使用同一个实参值。指针跨调用未被替换，仍不能据此推断指针指向的文档内容未变。
+
+### 正文观测的三处核对
+
+[Contact.v](../verification/Contact.v) 把调用者计算出的值连接到同一指令序列里的编码器入口。[PairSlots.v](../verification/PairSlots.v) 从比较函数的真实入口读出两侧地址。原生探针在被调函数第一条指令处独立记录这些参数。回读器检查对象、槽位、位宽和发出顺序，并核对移除探针后的位码。
+
+[Root.Live](../verification/Root.v) 从已有条件式提取观测位置。每次替换只改最内层的等式，保留决定步骤是否生效的全部条件。
+
+| 位置 | 实际取值 |
+|---|---|
+| 写前输入 | 用编译后的直线前缀算出时刻，用本次编码器实参取得地址。读取当时的原生对象和副本。 |
+| 左侧快照 | 从本次比较激活的入口读左实参，回到发起调用前的对象状态。 |
+| 误接受 | 在相同调用时刻用两个独立实参读取两侧。拒绝路径保留原来的拒绝义务。 |
+
+对任意输入轨迹，Live.checked 为每条提取出的读数生成判定，同时保留原命题。Inactive 表示上游条件尚未满足，Consistent 表示当前读数一致，CaptureFault 表示记录缺失或副本与原生对象不符，Different 表示两个独立原生显示值不一致。Inactive 不算有效的成功观测。
+
+[Timeline.v](../verification/Timeline.v) 和 Dated.localize 在输入信息完整时给出真实差异的两个读数时刻及地址。如果两个对象在较早时刻已经不同，诊断保留该差异。否则，证明给出首次改变相应对象的指令、改变前的稳定区间和紧随其后的值。该位置描述对象状态变化，不能单独断定代码责任。
+
+若其中一项失败，identified 给出原编号。precise 连接原式、保留条件后的式子和失败读数。distinguish 进一步区分读数不齐或副本与对象不符，以及两侧记录完整但原生显示键不同。采集不足无法单独证明文档发生变化。没有增加保存失败分支。
+
+physical_scope 对完整及不完整轨迹分别生成适用的编号。无论输入是否完整，仍能从显示不一致定位到联合读取中的失败。入口缺失或未能取得完整显示信息时仍保留输入绑定检查。观测位置上的双向归约并未排除文档在两个时刻之间实际改变，也未证明所有 Qt 属性提取都没有遗漏。
 
 ## 解释器能否返回
 
@@ -157,21 +193,21 @@ GNU C++ 捕获全部类型的入口须满足编译器给出的异常结构布局
 
 [instrument.cpp](../verification/instrument.cpp) 读取应用位码，在真实函数入口、返回和指令位置插入观测。观测与解释使用同一个应用位码映像。编码器和解码器的实参位置由返回对象和实际调用的 SSA 使用关系决定。每次调用持有独立序号，回调和递归不会根据函数名匹配返回。
 
-[observe.cpp](../verification/observe.cpp) 通过 Qt 公开接口读取原文单元、段落、列表、富文本片段、框架、表格和单元格。已安装的行框及各注音组偏移独立编码，避免依赖未注册的 QVariant 流操作。GDC8 记录含正文，须私下保存。
+[observe.cpp](../verification/observe.cpp) 通过 Qt 公开接口读取原文单元、段落、列表、富文本片段、框架、表格和单元格。已安装的行框及各注音组偏移独立编码，避免依赖未注册的 QVariant 流操作。GDCA 记录含正文，须私下保存。
 
 **只在隔离编辑器实例上使用** guidance_capture_disposable_editor。它在 GUI 线程调用实际写回路径并重新装入正文，改变该实例。返回 1 表示比较器接受，0 表示拒绝，−1 表示观测不完整或操作中断。比较器接受不能替代显示等价的证明。
 
 [独立回读器](../verification/erasure.cpp) 核对探针位置、参数来源与正常返回，移除探针并比较 LLVM 模块。模块结构一致无法排除运行时干扰。调用方可显式调用 guidance_capture_packet 获取带映像摘要的观测字节。其中含文档正文，须私下保存。用 python3 -B verification/packet.py 记录文件 新的私有目录 可请求 Rocq 重新编码核对、配对并判定记录。未得到完整配对和得到不一致的载荷是不同结果。两种情况都能定位观测义务，单靠记录无法判定产品故障。
 
-观测包 GDC8 在生成输入快照的实际调用之前、解码器正常返回后的第一条指令执行之前，各自捕获一份文档。指令序号从零开始。两个值来自调用的实际文档操作数和返回指针，与编码器入口、解码器出口和比较实参处的观测分别取得。旧观测包缺少这些字段，不能据此生成新证据。该版本号只用于验证器内部，不改变用户文档格式。
+观测包 GDCA 在生成输入快照的实际调用之前、解码器正常返回后的第一条指令执行之前，各自捕获一份文档。指令序号从零开始。两个值来自调用的实际文档操作数和返回指针，与编码器入口、解码器出口和比较实参处的观测分别取得。GDCA 记录布尔转换的输入和比较函数入口的实参。缺少这些字段的旧记录不能直接作为新证据。该版本号只用于验证器内部，不改变用户文档格式。
 
 [exact_cuts](../verification/Capture.v) 要求两份独立记录与解释器计算出的寄存器、地址、指令序号和未消费事件吻合。[cut_failure](../verification/PacketVerdict.v) 从记录与写前文档不符推导出原集合中的失败成员。记录本身不提供解释器的入口内存和外部响应。记录差异可能来自瞬时属性，并不直接说明文档损坏。
 
-GDC8 的解码入口保留接收者和载荷两项实参。直接返回的文档地址从 LLVM ret 的操作数取得，结构返回的地址从原 sret 参数取得。独立回读器核对取值指令和实际来源。pair_bindings 对比各自的输入地址、返回字段和独立地址记录，aligned_activations 还核对整个实参向量、正常返回点和返回对象。both_operands 证明字节通道和正文通道使用同一次比较的两侧对象。只在提供同一版本观测记录的情况下解释这些附加字段。
+GDCA 的解码入口保留接收者和载荷两项实参。直接返回的文档地址从 LLVM ret 的操作数取得，结构返回的地址从原 sret 参数取得。独立回读器核对取值指令和实际来源。pair_bindings 对比各自的输入地址、返回字段和独立地址记录，aligned_activations 还核对整个实参向量、正常返回点和返回对象。both_operands 证明字节通道和正文通道使用同一次比较的两侧对象。只在提供同一版本观测记录的情况下解释这些附加字段。
 
 对于线程局部对象，探针读取 llvm.threadlocal.address 的执行结果，回读器检查它位于本次指令之后、下一条指令之前。模型从当前线程的地址表解析对应符号。符号缺失、空地址或实测值不符都会中断归约。执行入口仍需提供真实的线程绑定，不能用观测结果反填。
 
-GDC8 记录在入口读取实参，在返回读取结构结果的地址和字节，在比较前独立读取左右文档。guidance_capture_region 允许在观测构建里围绕实际命令记录局部调用。inspectWriters 检查入口顺序、子调用归属、返回地址及载荷。measured_operands 和 [Operands.v](../verification/Operands.v) 把比较器两侧的实际观测与重放实参联系起来。[Decision.v](../verification/Decision.v) 按调用续点筛选本次激活，拒绝缺失或重复的分支观测。Qt 对象标识或仅用于布局的属性也可能造成原始记录不同，记录差异不能直接认定为用户内容丢失。
+GDCA 记录在入口读取实参，在返回读取结构结果的地址和字节，在比较前独立读取左右文档。guidance_capture_region 允许在观测构建里围绕实际命令记录局部调用。inspectWriters 检查入口顺序、子调用归属、返回地址及载荷。measured_operands 和 [Operands.v](../verification/Operands.v) 把比较器两侧的实际观测与重放实参联系起来。[Decision.v](../verification/Decision.v) 按调用续点筛选本次激活，拒绝缺失或重复的分支观测。Qt 对象标识或仅用于布局的属性也可能造成原始记录不同，记录差异不能直接认定为用户内容丢失。
 
 [参数提取器](../verification/native.py) 从同一构建中读取公共写入循环的参数类型、包装函数的 SSA 数据流和实际交接操作数。对文档入口求首尾块，对按值传递的块按实际引用读取。接收方独立读取各自的块。两处都记录文档地址、修订、块序号、位置、长度、文本、实际布尔选项，以及裁剪区间两端的对象、载荷和前缀标志。复制后的临时块不要求地址相同。各自地址须匹配本次事件的实参，规范化的实参记录应一致。捕获仅支持本次编译所确认的 ABI，未知类型和转换会阻止生成证书。
 
@@ -190,6 +226,16 @@ GDC8 记录在入口读取实参，在返回读取结构结果的地址和字节
 ## 如何查看翻译中断
 
 triage.json 中的 suspensions 从本次推导的四个主要阶段沿实际直接调用边计算最短路径。按位置保留全部中断指令，跨阶段共享的位置仅在总数里计一次。无法从这些直接调用边到达的位置保留在清单中，不能据此证明动态不可达。该索引在内核归约之后生成，不会改动原始公式。
+
+## 显示设置与快照
+
+[DocumentViewProperties](../src/document/viewproperties.h) 统一声明文档缩放、基础字号和行内公式全高设置。快照复制这组属性，候选文档在导入前也会从当前文档读取它们。整篇比较核对这些值，采集通道也独立记录。编辑中的临时队列及缓存不属于这组设置。
+
+[ViewFacts.v](../formal/ViewFacts.v) 对 C++ 范围循环提取的键序列证明复制后逐键读取的值相同，包括源值缺失时清除目标旧值。证明比较全部键与读取序列相同等价。该结论用于整篇文档的显示键及比较条件，适用范围限于从当前实现提取的设置和 Qt 的公开属性语义。
+
+## 比较模式的传递
+
+整篇和单个所有者的比较各自读取一次纯 Markdown 模式，按值传给表格及段落比较。[routing.py](../verification/routing.py) 从实际比较函数的布尔实参反向定位读取，再沿使用链进入被调函数。[Routing.v](../verification/Routing.v) 在本次映像上计算转换、实参槽和分支。任一路径丢失、位宽不合或结论不同，均不能推出共同模式。原生探针单独记录 i1 和 i8 之间转换前的操作数，移除探针时复核其来源。该证据约束一次比较中模式的传递，尚未证明写回到重开的全部显示环境固定。
 
 ## 比较结果与实际条件
 
@@ -211,6 +257,14 @@ triage.json 中的 suspensions 从本次推导的四个主要阶段沿实际直�
 
 上述结论针对捕获的块、框架、样式和原文绑定。它们分别排除区间选错、缺少首尾和相邻输入侵入等情况。尚须将 Qt 原生通知和返回字符串完整对应到这些观察，验证未绑定或冲突时的恢复路径及跨边界重分词。保留写出函数产生的字符串不等于证明它能解码出每个原对象。
 
+## 无文字的表后边界
+
+表格的结束标记和可编辑段落的分隔符占用不同位置。编辑器在恢复写回时从旧表格的原文终点、一致的左右保留位置和实际换行范围确定归属。它只处理没有混入文字的边界更改，范围还要通过共同写回器的授权。空段数没有改变时沿用原文。删去最后一个可删空段时沿用已有的表后续接标记。
+
+[RecoveryInputs](../formal/RecoveryInputs.v) 从旧表格、现有行及保留位置计算候选范围。[RecoveryState](../formal/RecoveryState.v) 的 space_roundtrip 证明原空段数不变时保留该范围，发生变化时按表后分隔规则恢复空段数。[ObjectDelivery](../formal/ObjectDelivery.v) 排除用这条路径替换非空的行内内容。该结论只覆盖找到对应边界的编辑，不能推断任意通知都能恢复正确归属。
+
+代码块后的临时落点由 projectCodeStop 创建。正文采用局部行布局后才定位光标。此操作继续保留原有的自动编辑保护，未输入的临时落点不单独写入源码。
+
 ## 核验结论及边界
 
 - [physical_iff](../verification/Root.v) 从独立的段落、属性和排版记录恢复完整键，并证明模型中的显示对应关系与两个实参位置的键相等互推。locate_native 从不一致的模型文档对构造剩余成员编号和失败证明。它不要求先给出一次成功的操作历史。
@@ -224,11 +278,16 @@ triage.json 中的 suspensions 从本次推导的四个主要阶段沿实际直�
 在报告目录可重放核验。
 
 ~~~sh
-for module in Code Memory Semantics Contracts Frontier Replay Correspondence NativeTrace Boundary Control Decision Emission Forwarding Capture Operands PacketVerdict Worklist Counted NativeCodec Generated
-do
-    rocq compile -q "${module}.v" || exit 1
-done
-rocq check -silent -o Generated
+python3 -B - <<'PYTHON'
+import json
+import subprocess
+from pathlib import Path
+
+order = json.loads(Path("manifest.json").read_text())["proof_order"]
+for file in order:
+    subprocess.run(["rocq", "compile", "-q", file], check=True)
+subprocess.run(["rocq", "check", "-silent", "-o", *[Path(file).stem for file in order]], check=True)
+PYTHON
 ~~~
 
 历史位置仅在生成完成后用 skills/guidance-proof/scripts/reconcile.py 独立核对。旧清单不参与 G 的生成。

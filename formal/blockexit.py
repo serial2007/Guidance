@@ -103,13 +103,17 @@ def verify(m):
     expect(init(target,"after"),"edge")
     expect(move,("after.movePosition","EndOfBlock","default","default"))
     expect(init(pos,"end"),("after.position",))
-    lock,auto,old,inject,restore,sync,save=scope["inner"]
+    lock,auto,old,inject,layout,restore,sync,save=scope["inner"]
     for item,var,field in [(lock,"guard","this.loading"),(auto,"automatic","this.page.history.automatic")]:
         ctor=init(item,var)
         checked(ctor["type"]["qualType"]=="QScopedValueRollback<bool>" and
                 list(map(expr,ctor["inner"]))==[field,True],"display only")
     expect(init(old,"modified"),("doc.isModified",))
     expect(inject,("after.insertBlock",("standardParagraphFormat","doc"),("storedProseFont",("edge.blockFormat",))))
+    # Apply the same one-block grid as a local input. The temporary
+    # paragraph must be laid out under the automatic guard before reveal.
+    first=("after.block",)
+    expect(layout,("this.page.stabilizeBodyLines",first,((first,"next"),),*("default",)*5))
     expect(restore,("doc.setModified","modified"))
     expect(sync,("this.mirrorStop","end",True,"terminal"))
     expect(save,("operator=","this.projectedStop","after"))

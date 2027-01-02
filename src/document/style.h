@@ -70,7 +70,7 @@ public:
     return RenderKernel::justify(prose,object,authored,justify) ? Alignment::Justify : Alignment::Preserve;
   }
   static double defaultPoints(const QTextDocument *doc) {
-    const double stored = doc->property("guidanceBasePoints").toDouble();
+    const double stored = doc->property(DocumentViewProperties::Base).toDouble();
     if (stored > 0 && std::isfinite(stored))
       return stored;
     const double logical = ZoomMeta::factor(doc) == 1 ? doc->defaultFont().pointSizeF() : 0;

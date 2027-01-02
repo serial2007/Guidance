@@ -43,11 +43,11 @@ Defined.
 
 Definition pairFailure {D} vm sch (dec:forall a b:D,{a=b}+{a<>b}) d (r:Run D)
  (wrong:forall atCall l h,advance vm (prefix sch) (start r)=Some atCall->
-           readBinding vm atCall=Some (l,h)-> ~(d=l /\ d=h)):
+           readBinding vm sch atCall=Some (l,h)-> ~(d=l /\ d=h)):
  broken (proofPlan vm sch D dec d r).
 Proof.
  unfold proofPlan. apply throughChain. intros atCall A. apply throughGuard.
- destruct (readBinding _ _) as [[l h]|] eqn:R;[|discriminate].
+ destruct (readBinding _ _ _) as [[l h]|] eqn:R;[|discriminate].
  intros _. apply throughChain. intros last F.
  repeat apply witnessGuard. apply differentOperands.
  intro E. apply (wrong atCall l h A R). destruct E as [L H].

@@ -151,11 +151,13 @@ Definition replacement size visible pos n (column:nat->option Token) :=
 
 
 def replay(m):
-    loop,fail=m["sameOwner"]
+    forward,=m["sameOwner"]
+    returned(forward,("sameRows","this.page.pureMarkdown","a","last","b","end"))
+    loop,fail=m["sameRows"]
     cond,body=loop["inner"]
     expect(cond,("&&",("a.isValid",),("b.isValid",)))
     compare,ends,advance,other=body["inner"]
-    checked(early(compare,False)==("!",("sameRow","a","b","this.page.pureMarkdown")),
+    checked(early(compare,False)==("!",("sameRow","a","b","pure")),
             "shared full owner admission")
     text,lengths,matched=m["sameRow"]
     checked(declarations(text)==[("x",("a.text",)),("y",("b.text",))],"observed payloads")
@@ -171,26 +173,27 @@ def replay(m):
     returned(fail,False)
     checked(early(m["sameInlineContent"][7]["inner"][1]["inner"][5],False)==
             ("!=",("isFormula","f"),("isFormula","g")),"object kind")
-    s=m["replaysOwner"]
+    mode,*s=m["replaysOwner"]
+    expect(init(mode,"pure"),"this.page.pureMarkdown")
     expect(s[2],("this.importBody",("&","parsed"),("this.bodyOwners.contextual","wire"),
             ("defaultValue","const QString"),"Metadata","default","default","default"))
     expect(init(s[3],"grids"),("tables",("&","parsed")))
     expect(init(s[4],"table"),((("construct","QTextCursor","first"),"currentTable"),))
     expect(init(s[7],"other"),("grids.first",))
-    checked(early(s[5],("&&",("grids.isEmpty",),("this.sameOwner","first","last",
+    checked(early(s[5],("&&",("grids.isEmpty",),("sameRows","pure","first","last",
             ("parsed.begin",),("parsed.lastBlock",))))==("!","table"),"ordinary owner")
     checked(early(s[6],False)==("!=",("grids.size",),"1"),"one grid")
     shape=lower(early(s[8],False),{
         ("!=",("other.rows",),("table.rows",)):"(negb (Nat.eqb rows rows2))",
         ("!=",("other.columns",),("table.columns",)):"(negb (Nat.eqb cols cols2))",
         ("operator!=",("columnAlignment","other"),("columnAlignment","table")):"(negb alignment)",
-        "this.page.pureMarkdown":"pure",("sameLayout","other","table"):"layout"})
+        "pure":"pure",("sameLayout","other","table"):"layout"})
     frame=lower(early(s[9],False),{
         ("!=",((("parsed.begin",),"length"),),"1"):"(negb (Nat.eqb leading 1))",
         ("!=",((("parsed.lastBlock",),"length"),),"1"):"(negb (Nat.eqb trailing 1))",
         ("!=",("other.firstPosition",),"1"):"(negb (Nat.eqb opening 1))",
         ("!=",("other.lastPosition",),("-",("parsed.characterCount",),"2")):"(negb (Nat.eqb closing bound))"})
-    returned(s[10],("this.sameOwner","first","last",((("other.firstCursorPosition",),"block"),),
+    returned(s[10],("sameRows","pure","first","last",((("other.firstCursorPosition",),"block"),),
              ((("other.lastCursorPosition",),"block"),)))
     expect(init(m["saveWrittenBody"][3],"snapshot"),("this.reconcileWritten",
            ("this.freezeWrittenBody","base.runs",("&","text"))))
@@ -350,6 +353,6 @@ def extract_owner_path():
     m=methods("document/sourceformat.h","SourceFormat::CursorMap",{"replacement":3})
     m.update(methods("document/sourceformat.cpp","SourceFormat::OriginRuns",{"gapAt":2,"neighbour":3}))
     m.update(methods("editor/editor.h","Editor",{"describeBodyInput":1,"writeParagraph":2,"writeCell":3,
-        "reconcileWritten":1,"replaysOwner":3,"sameOwner":4,"saveWrittenBody":0}))
+        "reconcileWritten":1,"replaysOwner":3,"sameOwner":4,"sameRows":5,"saveWrittenBody":0}))
     m.update(methods("document/ownercomparison.h","Markdown::OwnerComparison",dict(sameRow=3,sameInlineContent=3)))
     return produce(m)

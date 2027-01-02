@@ -1,4 +1,5 @@
 #pragma once
+#include "document/viewproperties.h"
 #include "storage/appcache.h"
 #include "document/formulasource.h"
 #include "document/legacyfooter.h"
@@ -542,7 +543,6 @@ inline QString assetPath(const QTextDocument *doc, const QString &asset) {
 
 // Typesetting style belongs to this view. The authored Display bit
 // still owns Markdown delimiters, line placement and editor commands.
-inline constexpr char FullHeightInline[] = "guidanceFullHeightInline";
 inline bool fullHeightInline(const QTextDocument *doc) {
   return doc && doc->property(FullHeightInline).toBool();
 }

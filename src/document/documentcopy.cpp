@@ -213,8 +213,7 @@ public:
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     result->setMetaInformation(QTextDocument::FrontMatter, source->metaInformation(QTextDocument::FrontMatter));
 #endif
-    for (const auto name : {"guidanceZoomFactor", "guidanceBasePoints"})
-      result->setProperty(name, source->property(name));
+    DocumentViewProperties::copy(source, result.get());
     const auto *root = source->rootFrame();
     result->rootFrame()->setFrameFormat(root->frameFormat());
     QTextCursor out(result.get());

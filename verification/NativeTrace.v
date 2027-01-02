@@ -123,13 +123,25 @@ Definition same {A:Type} (dec:forall x y:A,{x=y}+{x<>y}) a b:bool :=
  if dec a b then true else false.
 Lemma same_yes {A} dec (a b:A):same dec a b=true->a=b.
 Proof. unfold same;destruct (dec a b);congruence. Qed.
+Definition booleanConversion op a:=
+ match opcode op with
+ | Op_trunc=>andb (I.eqb (bits a) 8%uint63) (I.eqb (width op) 1%uint63)
+ | Op_zext=>andb (I.eqb (bits a) 1%uint63) (I.eqb (width op) 8%uint63)
+ | _=>false end.
 Definition operandObserved p s:option (nat*Z):=
  match fetch p (pc s) with
  | Some op=>match opcode op,args op with
    | Op_ret,a::[]=>
      if I.eqb (bits a) 1%uint63 then
-       match scalar (symbols s) (regs (active s)) a with
-       | Some v=>Some (1,v) | None=>None end
+       (* The observer zero-extends the actual i1, even for a register
+          whose previous wider occupant had other high bits. *)
+       match operand (symbols s) (regs (active s)) a with
+       | Some v=>if defined v then Some (1,wrap 1%uint63 (raw v)) else None
+       | None=>None end
+     else None
+   | Op_trunc,a::[]|Op_zext,a::[]=>
+     if booleanConversion op a then
+       option_map (fun z=>(small (bits a),z)) (scalar (symbols s) (regs (active s)) a)
      else None
    | Op_br,a::_|Op_switch,a::_|Op_select,a::_=>
      match scalar (symbols s) (regs (active s)) a with
@@ -219,9 +231,98 @@ Proof.
  destruct (pinAt _ _) as [v|];[|discriminate].
  exists v. split;[reflexivity|now apply stableThrough].
 Qed.
+Lemma address_equal p q:Z.eqb p q=true->p=q.
+Proof.
+ assert (positive_equal:forall a b,PosDef.Pos.eqb a b=true->a=b).
+ { induction a;destruct b;cbn;intros E;try discriminate;try reflexivity;f_equal;auto. }
+ destruct p,q;cbn;intros E;try discriminate;try reflexivity;f_equal;auto.
+Qed.
+(* Compare memory by effective bytes. Histories may contain shadowed
+   writes and distinct orderings of independent byte updates. Proving
+   agreement only on the interpreter's addresses would miss new writes. *)
+Definition blankByte:=value Z0 (mask 8%uint63).
+Fixpoint agreesOn (xs ys keys:Data):bool:=
+ match keys with
+ | []=>true
+ | (p,_)::rest=>if sameValue (fetchByte xs p) (fetchByte ys p)
+                then agreesOn xs ys rest else false end.
+Lemma bytewise xs ys keys:agreesOn xs ys keys=true->forall p,
+ fetchByte xs p=fetchByte ys p \/ fetchByte keys p=blankByte.
+Proof.
+ induction keys as [|[q byte_] tail IH];intros T p;[right;reflexivity|].
+ cbn [agreesOn] in T. destruct (sameValue _ _) as [E|];[|discriminate].
+ cbn [fetchByte]. destruct (Z.eqb p q) eqn:Eq.
+ - apply address_equal in Eq. subst p. now left.
+ - exact (IH T p).
+Qed.
+Definition sameData xs ys:=andb (agreesOn xs ys xs) (agreesOn xs ys ys).
+Lemma data_read xs ys:sameData xs ys=true->forall cursor count,
+ loadBytes xs cursor count=loadBytes ys cursor count.
+Proof.
+ unfold sameData. destruct (agreesOn xs ys xs) eqn:X;[|discriminate].
+ cbn [andb]. intro Y.
+ assert (B:forall p,fetchByte xs p=fetchByte ys p).
+ { intro p. destruct (bytewise _ _ _ X p),(bytewise _ _ _ Y p);congruence. }
+ intros c n. revert c. induction n;[reflexivity|].
+ intro p. cbn [loadBytes]. now rewrite IHn,B.
+Qed.
+Definition ownership r:=(base r,extent r,alive r,owner r,provenance r).
+Definition ownershipDec x y:{ownership x=ownership y}+{ownership x<>ownership y}.
+Proof. repeat decide equality. Defined.
+Fixpoint sameRegions xs ys:bool:=
+ match xs,ys with
+ | [],[]=>true
+ | a::t,b::u=>if ownershipDec a b then
+     andb (sameData (data a) (data b)) (sameRegions t u) else false
+ | _,_=>false end.
+Definition selectedBytes rs at_ width_:=
+ option_map (fun r=>loadBytes (data r) at_ (small width_)) (locate rs at_ (unsigned width_)).
+Lemma region_reads xs:forall ys,sameRegions xs ys=true->
+ map ownership xs=map ownership ys /\
+ forall at_ width_,selectedBytes xs at_ width_=selectedBytes ys at_ width_.
+Proof.
+ induction xs as [|a t IH];intros [|b u];cbn [sameRegions];try discriminate.
+ { intro. split;reflexivity. }
+ destruct (ownershipDec a b) as [E|];[|discriminate].
+ destruct (sameData (data a) (data b)) eqn:Data_;[|discriminate].
+ cbn [andb]. intro K. destruct (IH _ K) as [Same L].
+ split;[cbn [map];now rewrite Same,E|].
+ intros at_ width_. unfold ownership in E. injection E as A B C _ _.
+ unfold selectedBytes. cbn [locate]. unfold contains. rewrite A,B,C.
+ destruct (andb _ _);[|apply L].
+ cbn [option_map]. now rewrite (data_read _ _ Data_).
+Qed.
+Definition matchHeap a b :=
+ andb (same z_dec (fresh a) (fresh b)) (sameRegions (regions a) (regions b)).
+Definition memoryImage a b :=
+ fresh a=fresh b /\ map ownership (regions a)=map ownership (regions b) /\
+ (forall addr w alignment,load a addr w alignment=load b addr w alignment) /\
+ forall p env addr w alignment,readAt p env a addr w alignment=readAt p env b addr w alignment.
+Theorem memory_reads a b:matchHeap a b=true->memoryImage a b.
+Proof.
+ unfold matchHeap,same. destruct (z_dec _ _) as [F|];[|discriminate].
+ cbn [andb]. intro K. destruct (region_reads _ _ K) as [L Q].
+ assert (loads:forall addr w alignment,load a addr w alignment=load b addr w alignment).
+ { intros addr w alignment. specialize (Q addr (Memory.bytes w)).
+   unfold selectedBytes in Q. unfold load. cbv zeta.
+   destruct (locate (regions a) _ _),(locate (regions b) _ _);cbn [option_map] in Q;
+     try discriminate;try reflexivity. now injection Q as ->. }
+ split;[exact F|]. split;[exact L|]. split;[exact loads|].
+ intros p env addr w alignment. unfold readAt. now rewrite loads.
+Qed.
+Definition confirmMemory h r :=
+ match r with
+ | Next t=>if matchHeap (ram t) h then Next t else Unresolved
+ | _=>r end.
+Lemma memory_next h r t:confirmMemory h r=Next t->r=Next t /\ memoryImage (ram t) h.
+Proof.
+ destruct r as [s| |];try discriminate. cbn [confirmMemory].
+ destruct (matchHeap _ _) eqn:M;[|discriminate]. injection 1 as <-.
+ split;[reflexivity|now apply memory_reads].
+Qed.
 Definition mismatch {D} p s (x:Step D) tail:=
  if checkStep p s x then
-   if pinGuard p s (x::tail) then enact p s (emit x) else Unresolved
+   if pinGuard p s (x::tail) then confirmMemory (nativeHeap x) (enact p s (emit x)) else Unresolved
  else Unresolved.
 Fixpoint firstStop {D} p s (xs:list (Step D)) (n:nat):option nat:=
  match xs with
@@ -233,15 +334,18 @@ Fixpoint firstStop {D} p s (xs:list (Step D)) (n:nat):option nat:=
 Fixpoint watched {D} p s (xs:list (Step D)):Prop:=
  match xs with []=>True|a::t=>
  observedPin p s xs /\
- match enact p s (emit a) with Next u=>watched p u t|_=>True end end.
+ match enact p s (emit a) with Next u=>memoryImage (ram u) (nativeHeap a) /\ watched p u t
+ | Finish _=>True | Unresolved=>False end end.
 Lemma watched_all {D} p (xs:list (Step D)):forall s n,
  firstStop p s xs n=None->watched p s xs.
 Proof.
  induction xs as [|a t IH];intros s n;[discriminate|].
  cbn [firstStop watched]. unfold mismatch. destruct (checkStep _ _ _);[|discriminate].
  destruct (pinGuard p s (a::t)) eqn:C;[|discriminate].
- destruct (enact p s (emit a));try discriminate;intro H;split;
-   try exact (checkedPin _ _ _ C);try trivial;now apply (IH _ _ H).
+ destruct (enact p s (emit a)) as [u|b|];cbn [confirmMemory];try discriminate.
+ - destruct (matchHeap _ _) eqn:Guard;[|discriminate]. intro H.
+   split;[now apply checkedPin|]. split;[now apply memory_reads|now apply (IH _ _ H)].
+ - intro H;split;[now apply checkedPin|trivial].
 Qed.
 Inductive synchronized {D} (p:Program):State->list (Step D)->bool->Prop:=
  | syncDone s x b:agrees p s x->transition p s (Finish b)->
@@ -257,7 +361,8 @@ Proof.
  destruct (checkStep p s x) as [A|A];[|discriminate].
  destruct (pinGuard _ _ _);[|discriminate].
  destruct (enact p s (emit x)) as [t|b|] eqn:E;[| |discriminate].
- - destruct (IH _ _ H) as [r R]. exists r.
+ - cbn [confirmMemory] in H. destruct (matchHeap _ _) in H;[|discriminate].
+   destruct (IH _ _ H) as [r R]. exists r.
    eapply syncNext;[exact A| |exact E|exact R].
    rewrite <-E. apply enact_sound. rewrite E. discriminate.
  - destruct xs;[|discriminate]. exists b. apply syncDone;[exact A| |exact E].
@@ -278,7 +383,7 @@ Inductive prefixFailure {D} (p:Program):State->list (Step D)->nat->nat->Prop:=
  | overrun s x y ys n b:mismatch p s x (y::ys)=Finish b->
     prefixFailure p s (x::y::ys) n (S n)
  | prior s x t xs n k:agrees p s x->transition p s (Next t)->
-    enact p s (emit x)=Next t->prefixFailure p t xs (S n) k->
+    enact p s (emit x)=Next t->memoryImage (ram t) (nativeHeap x)->prefixFailure p t xs (S n) k->
     prefixFailure p s (x::xs) n k.
 Lemma shortest {D} p (xs:list (Step D)):forall s n k,
  firstStop p s xs n=Some k->prefixFailure p s xs n k.
@@ -288,7 +393,8 @@ Proof.
  - destruct (mismatch p s x xs) as [t|b|] eqn:K.
    + unfold mismatch in K. destruct (checkStep p s x) as [A|];[|discriminate].
      destruct (pinGuard _ _ _) in K;[|discriminate].
-     eapply prior;[exact A| |exact K|now apply IH].
+     apply memory_next in K as [K Verified].
+     eapply prior;[exact A| |exact K|exact Verified|now apply IH].
      rewrite <-K. apply enact_sound. rewrite K;discriminate.
    + destruct xs;[discriminate|]. inversion E;subst. eapply overrun;eassumption.
    + inversion E;subst. now apply badStep.

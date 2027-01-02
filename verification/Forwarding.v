@@ -3,7 +3,7 @@
    No choice of Qt result or contents of a C++ object is made here. *)
 Require Export Emission.
 Local Open Scope uint63_scope.
-Definition firstSlot (s:State) v := exists tail,regs (active s)=(1,v)::tail.
+Definition firstSlot (s:State) v := lookup (regs (active s)) 1=Some v.
 Definition nextLinear pos i:option Id :=
  match opcode i,args i with
  | Op_alloca,_::[] | Op_zext,_::[] | Op_trunc,_::[]=>Some (I.add pos 1)
@@ -44,9 +44,9 @@ Definition escaping {D} p (s:State) (event:Step D) (t:State) :=
 
 Lemma assignment s v dst_ val:
  firstSlot s v->I.eqb dst_ 1=false->
- exists rest,regs (assign (active s) dst_ val)=(1,v)::rest.
+ lookup (regs (assign (active s) dst_ val)) 1=Some v.
 Proof.
- intros [rest E] N. cbn [assign regs]. rewrite E. cbn [bind]. rewrite N. eexists;reflexivity.
+ intros E N. cbn [assign regs lookup bind]. rewrite N. exact E.
 Qed.
 Lemma ordinaryLinear p s i loc v r:
  firstSlot s v->I.eqb (dst i) 1=false->
@@ -119,13 +119,12 @@ Proof.
  { unfold enact in E. rewrite Q in E. unfold directCall in C.
    unfold perform,dispatch in E. destruct (opcode i);try discriminate;exact E. }
  unfold call in M. rewrite A in M. cbn [arguments] in M.
- destruct F as [regs0 F]. unfold register in R.
+ unfold firstSlot in F. unfold register in R.
  assert (V:operand (symbols s) (regs (active s)) a=Some v).
  { unfold operand. rewrite R,J,F. reflexivity. }
  rewrite V in M. destruct (arguments _ _ _ _) as [ls|] eqn:L;[|congruence].
  rewrite <-M. eexists;split;[reflexivity|].
  exists i. repeat split;try assumption;try reflexivity.
- - eexists;reflexivity.
  - rewrite A. cbn [arguments]. now rewrite V,L.
 Qed.
 Definition delivered {D} p route v (s:State) (z:Step D) (t:State) :=
@@ -239,7 +238,7 @@ Proof.
  - cbn [arguments] in H.
    destruct (operand _ _ arg) as [v|] eqn:V;[|discriminate].
    destruct (arguments _ _ rest _) as [regs'|];[|discriminate].
-   inversion H;subst. exists arg,rest,v. split;[reflexivity|]. split;[exact V|]. eexists;reflexivity.
+   inversion H;subst. exists arg,rest,v. split;[reflexivity|]. split;[exact V|]. reflexivity.
 Qed.
 Definition accepts p w :=
  let r:=routeOf w in

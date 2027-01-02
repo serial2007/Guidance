@@ -6,7 +6,7 @@ Require Import EditRender Kernel Native NativeEdit Operations Rendering StringEd
  Rank Balance Selection Restriction Damage Origins Reload Pieces Lifetime WriteState
  WriteExec FragmentState GapProgram GapBinding GapRoute RecoverySites RecoveryState
  OwnerVersions IntermediateSeams.
-Require OwnerIndex SeparatorProgram RuleOwnerProgram ColumnKernel LocationLoop.
+Require MiddleProgram OwnerPath OwnerIndex SeparatorProgram RuleOwnerProgram ColumnKernel LocationLoop.
 Require ObjectDelivery CapturedRows ReceiptProgram ReceiptSelection QtSliceProgram BodyProjection
  NoteOrder NoteProgram RecoveryPath QtSlices RecoveryBatch SourceSurvival.
 
@@ -119,20 +119,64 @@ Definition query c p old now d :=
    (selected (visible p now) lo (hi+length (units (finalLine f))-lo))
    (read (CapturedRows.between lo hi 0 now))
    (fun wire=>let found:=reparse c wire in (visible p found,read found)).
-Definition intervals c old:=E.ranges (ReceiptProgram.lines (meta c)) (rules c) (frames c)
-                                   (ReceiptProgram.lineOffset (meta c)) (E.itemRanks (dictionary c) old 0) (itemRows c).
-Definition boundAt c p old source d:=
- E.slot (length (visible p old)) (length (source:Text)) (intervals c old) d.
+(* The separator between a closing frame and the next paragraph has
+   no cell glyph. Derive its raw bounds from the old table inventory,
+   and its two counts from the same retained/live revision pair. *)
+Module R:=ReceiptProgram.
+Definition afterLFs s i:=
+ MiddleProgram.scan (fun k=>andb (Nat.ltb k (length s)) (Nat.eqb (get s k) LF)) S (length s) i.
+Definition blankRoot v i:=
+ let b:=R.blockAt v i in
+ andb (andb (R.validRow b) (R.emptyBlock b))
+      (andb (andb (R.isBody b) (negb (R.literalRow b))) (negb (R.hasFrame v i))).
+Definition frameInput c p old now source d:=
+ let base:=visible p old in let live:=visible p now in
+ let v:=viewAt p old now (retained c) (meta c) in
+ let x:=oldFirst d in let y:=newFirst d in
+ let a:=MiddleProgram.scan (fun n=>andb (Nat.ltb 0 n) (blankRoot v (n-1))) Nat.pred y y in
+ let z:=MiddleProgram.scan (blankRoot v) S (length live) a in
+ let previous:=x-(y-a) in let right:=afterLFs base previous in
+ if andb (andb (Nat.ltb 0 previous) (Nat.ltb 0 a))
+          (andb (andb (Nat.leb (oldLimit d) right) (Nat.ltb right (length base)))
+                (andb (Nat.leb (newLimit d) z) (Nat.ltb z (length live)))) then
+ match R.tableAt v (a-1) with
+ | None=>None
+ | Some t=>match R.resolveGrid v t with
+   | None=>None
+   | Some ownership=>
+     let start:=snd (R.extent ownership) in let end_:=afterLFs source start in
+     let feeds:=end_-start in
+     let marker:=end_+length continuationMarker in
+     let joined:=andb (Nat.leb feeds 2)
+       (OwnerPath.equal (selected source end_ (length continuationMarker)) continuationMarker) in
+     let past:=if joined then afterLFs source marker else end_ in
+     if andb (andb (Nat.eqb (S (R.newEnd ownership)) a) (Nat.eqb (S (R.oldEnd ownership)) previous))
+         (andb (andb (atIndex (R.originalAt (R.retained v) z) right)
+                     (andb (negb (R.hasFrame v z)) (Nat.eqb (R.blockStart (R.blockAt v y)) y)))
+           (andb (andb (Nat.ltb 0 feeds) (Nat.ltb past (length source)))
+              (andb (if joined then Nat.ltb marker past else true)
+                    (Nat.eqb (right-previous) (if joined then 0 else Nat.max 1 (feeds-2)))))) then
+       Some (E.span x (oldLimit d) start past,(right-previous,z-a))
+     else None
+   end end
+ else None.
+Definition intervals c p old now source d:=
+ let base:=E.ranges (ReceiptProgram.lines (meta c)) (rules c) (frames c)
+                  (ReceiptProgram.lineOffset (meta c)) (E.itemRanks (dictionary c) old 0) (itemRows c) in
+ match frameInput c p old now source d with
+ | Some (span,_)=>span::base |None=>base end.
+Definition boundAt c p old now source d:=
+ E.slot (length (visible p old)) (length (source:Text)) (intervals c p old now source d) d.
 Definition rowInput c p old now (source:Text) d :=
  let cuts:=bounds (length source) (length (visible p old)) (column c p old source) d in
  let f:=witnesses c d in
  body (newFirst d) (newLimit d) (Nat.ltb (oldFirst d) (oldLimit d))
-   (match boundAt c p old source d with Some _=>None | None=>beginAt cuts end)
-   (match boundAt c p old source d with Some _=>None | None=>final cuts end) (firstLine f) (pos (finalLine f)) (opaque (firstLine f)) (orb (exposure f) (oldFence f))
+   (match boundAt c p old now source d with Some _=>None | None=>beginAt cuts end)
+   (match boundAt c p old now source d with Some _=>None | None=>final cuts end) (firstLine f) (pos (finalLine f)) (opaque (firstLine f)) (orb (exposure f) (oldFence f))
    (walk f) (fieldAt f) (code c) (slots c)
    (GapRoute.terminal (visible p old) source (ReceiptProgram.lines (meta c)) (oldFirst d))
-   (boundAt c p old source d)
-   now (frame (finalLine f))
+   (boundAt c p old now source d)
+   now (option_map snd (frameInput c p old now source d)) (frame (finalLine f))
    (ReceiptProgram.blockAt (meta c) (newFirst d)) (ReceiptProgram.blockAt (meta c) (newLimit d)).
 Definition requested c p old now (source:Text) i :=
  let obs:=currentAt c i in
@@ -193,10 +237,10 @@ Definition reserved c p old now source d :=
  let cuts:=bounds size n (column c p old source) d in
  match slot b with
  | None=>separated c p old source d /\
-     (OwnerIndex.absent n size x z (intervals c old) \/ OwnerIndex.ambiguous n size x z (intervals c old))
+     (OwnerIndex.absent n size x z (intervals c p old now source d) \/ OwnerIndex.ambiguous n size x z (intervals c p old now source d))
  | Some (a,h)=>
-   OwnerIndex.unique n size x z (intervals c old) a h /\
-   ReceiptSelection.member (E.span x z a h) (intervals c old) /\
+   OwnerIndex.unique n size x z (intervals c p old now source d) a h /\
+   ReceiptSelection.member (E.span x z a h) (intervals c p old now source d) /\
    x<=z /\ z<=n /\ a<h /\ h<=size /\
    originalSpan (preceding cuts) (next cuts) (missingLeft cuts) b=(a,h) /\
    forall l r,entire l r b=true->l=a /\ r=h
@@ -205,7 +249,7 @@ Lemma issued_span c p old now source d:reserved c p old now source d.
 Proof.
  unfold reserved. cbv zeta.
  pose proof (OwnerIndex.classify (length (visible p old)) (length source)
-             (oldFirst d) (oldLimit d) (intervals c old)) as H.
+             (oldFirst d) (oldLimit d) (intervals c p old now source d)) as H.
  unfold originalSpan,entire. cbn [rowInput slot]. unfold boundAt,E.slot.
  destruct (E.lookup _ _ _ _ _) as [| |a h] eqn:L.
  - split;[apply structural_bounds|now left].

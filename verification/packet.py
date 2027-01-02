@@ -113,13 +113,19 @@ class Proposal:
 
 
 def evidence(raw,image):
-    if raw[:68]!=b"GDC8"+image.encode("ascii"):
+    if raw[:68]!=b"GDCA"+image.encode("ascii"):
         raise ValueError("wrong trace version or linked module")
     data=raw[68:]
     term=Proposal(data).read()
-    return f"""Require Import PacketVerdict Generated.
+    return f"""Require Import PacketVerdict Generated Measured Signals.
 Definition input:Recording:=recordingOf {blob(data)} ({term}).
 Definition recorded:=received input.
+(* Only offsets and labels leave the private channel. The assertions
+   are for every completion of the recorded run, even an incomplete one. *)
+Definition review:=match pair recorded abi measuredSites with
+ | Some (w,_)=>signals recorded (bytes (entry_ w)) | None=>nil end.
+Set Printing Width 10000.
+Eval vm_compute in review.
 Eval vm_compute in intact input.
 Eval vm_compute in
  match receipts writerEntries (calls recorded) with
@@ -185,6 +191,10 @@ def main():
             "None":"missing, ambiguous or incomplete capture"}
     if status not in labels or surface not in observed:
         raise RuntimeError("Unexpected verdict")
+    window=payload.rsplit(": list (nat * Reading)",1)
+    if len(window)!=2:
+        raise RuntimeError("Missing kernel observation scope")
+    print("Measured obligations and first differing offsets:", window[0].rsplit("=",1)[-1].strip())
     print("Kernel checked the payload.",observed[surface]+".",labels[status]+".",
           "The verdict alone does not establish application correctness or reachability.")
 

@@ -61,7 +61,7 @@ def inputs():
 
 
 def check_rocq(report):
-    modules=["Code","Memory","Semantics","Contracts","Frontier","Replay","Correspondence","NativeTrace","Boundary","Control","Decision","Emission","Forwarding","Capture","Operands","PacketVerdict","Worklist","Counted","NativeCodec","Generated"]
+    modules=["Code","Memory","Semantics","Contracts","Frontier","Replay","Correspondence","NativeTrace","Boundary","Control","Decision","Emission","Routing","Forwarding","Capture","Timeline","Operands","PacketVerdict","Worklist","Counted","NativeCodec","Generated","Opening","Activation","Freeze","Contact","PairSlots","Simplify","Signals","Measured"]
     for module in modules:
         src=module+".v"
         if module not in ("NativeCodec","Generated"):
@@ -69,7 +69,7 @@ def check_rocq(report):
         run(["rocq","compile","-q",src],report,report/"compile.log",module!="Code")
     run(["rocq","check","-silent","-o","Corelib.Strings.PrimString",
          "Corelib.Numbers.Cyclic.Int63.PrimInt63"],report,report/"corelib.log")
-    run(["rocq","check","-silent","-o","Generated"],report,report/"kernel.log")
+    run(["rocq","check","-silent","-o","Generated","Timeline","Freeze","Contact","PairSlots","Simplify","Measured"],report,report/"kernel.log")
     def context(path):
         return sorted(s.strip() for s in path.read_text().splitlines() if s.strip())
     baseline=context(report/"corelib.log")
@@ -86,14 +86,14 @@ def report_text(report,info):
     text=["# Guidance 编解码指令推导","",
           "## 已采用的外部公理","",*["- "+value for value in trust.values()],"",
           "## 模型内的剩余义务","",
-          f"**本次生成 {info['residuals']} 个剩余子命题。产品往返等式仍未证明。**","",
+          f"**本次生成 {info['residuals']} 个剩余子命题，另有 {info['closed_leaves']} 项已获得通用证明。产品往返等式仍未证明。**","",
           ("**当前解释器无法从入口完成任何一次返回。每条记录均存在执行分叉，不能以成功分支推出产品正确。**"
            if info["control_return"]=="impossible" else
            "控制流检查未能排除入口正常返回。该检查本身不证明存在可完成的实际执行。"),"",
           "units.json 记录同一次生产编译的目标文件和两阶段位码。prerequisites.json 记录未参与链接的构建依赖。"
           "erasure.json 记录对观测位码的独立回读和移除探针后的模块比较。",
           "Gaps.md 和 triage.json 对已生成的全部公式分级。分级不参与证明。"
-          "G.json 保存内核归约出的公式、编译器来源和分支。Generated.v 中 fixed 核对成员固定性，"
+          "G.json 保存内核归约后仍未消去的公式、编译器来源和分支。G-original.json 保存消费引理之前的全部原始公式。Generated.v 中 fixed 核对成员固定性，"
           "closes 用全部成员推出等式，cover_all 从原生接口轨迹的输入或输出偏差构造编号、成员证明和违反证明。"
           "closes 同时证明模型的返回与接口结果。writer_coverage 核对指令位置、实参及条件操作数，并定位首次偏离。保存、重开在传输层视为恒等。","",
           f"本次捕获 {info['units']} 个应用编译单元、{info['qt_units']} 个 Qt 编译单元及 "
@@ -223,6 +223,14 @@ def derive(build, jobs, folder):
         raise RuntimeError("Document observation points differ from SSA handoff")
     if cert["tls"]!=layout["tls"] or len(cert["tls"])!=statistics["operations"].get("tls",0):
         raise RuntimeError("Incomplete TLS address coverage")
+    conversions=cert["boolean_conversions"]
+    route=json.loads((report/"mode-flow.json").read_text())
+    mode_casts={hop["pc"] for path in route["routes"] for hop in path
+                if hop["op"] in ("trunc","zext")}
+    if len(conversions)!=len(set(conversions)) or not mode_casts.issubset(conversions):
+        raise RuntimeError("Incomplete Boolean operand coverage")
+    statistics["mode_casts"]=len(mode_casts)
+    statistics["observed_boolean_conversions"]=len(conversions)
     statistics["observed_tls"]=len(cert["tls"])
     dump(report/"erasure.json",cert)
     with (folder/"observe-link.log").open("w") as log:
@@ -232,7 +240,7 @@ def derive(build, jobs, folder):
                       abi_words=cert["abi_words"],boolean_returns=cert["boolean_returns"])
     print("5/5  Checking the generated proof with the independent Rocq kernel",flush=True)
     order=check_rocq(report)
-    statistics["residuals"]=frontier.export(report,metadata)
+    statistics["residuals"],statistics["closed_leaves"]=frontier.export(report,metadata)
     status,=re.findall(r"^\s*= Control(Impossible|Unknown)\s*$",
                        (report/"compile.log").read_text(),re.MULTILINE)
     statistics["control_return"]=status.lower()

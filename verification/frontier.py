@@ -157,6 +157,24 @@ def make(graph,report):
         result=doc.get("reg")==call["dst"]
         n=0 if result else call["args"].index(doc)
         return f"(port {func['entry']} ({'::'.join(map(str,ret))}::nil) {n} {call['args'].index(wire)} {str(result).lower()})"
+    # Trace the left-hand value to its actual SSA producer, back
+    # through the receiver's structure-return allocation. Do not
+    # identify a snapshot by callee spelling, position or a fixed PC.
+    if (left.get("mode")!="library" or len(left["args"])!=1 or
+            capture.get("mode")!="direct" or "sret" not in capture or
+            capture["args"][capture["sret"]]!=left["args"][0] or
+            left["args"][0].get("bits")!=64 or left["bits"]!=64):
+        raise ValueError("Cannot derive snapshot storage from comparison operand")
+    hold=left["args"][0]["reg"]
+    alloc=by_reg[hold]
+    if alloc["op"]!="alloca":
+        raise ValueError("Snapshot cell is not local to this invocation")
+    cut_at,lookup_at,writer_at=map(chain.index,(capture,left,producer))
+    if not cut_at<lookup_at or writer_at!=lookup_at+1:
+        raise ValueError("Unexpected operation between snapshot access and publication")
+    audit=dict(storage=hold,allocation=alloc["pc"],accessor=provenance(left),
+               output=a["reg"],entry_extent=len(main),capture_argument=capture["sret"],
+               live_argument=capture["args"].index(live))
     dest=report/"Generated.v"
     dest.write_text(fr"""Require Import NativeCodec Decision.
 Require Import Control.
@@ -170,6 +188,19 @@ Definition callPlan:=schedule ({pcs(chain[:pivot+1])}) ({pcs(chain[pivot+1:])}) 
  {capture['pc']} {live['reg']} {normal(producer)} {normal(reader)} {b['reg']}.
 Local Close Scope uint63_scope.
 Definition abi:=ports {port(producer,live,wire)} {port(reader,b,wire)}.
+Local Open Scope uint63_scope.
+Definition callerExtent:={len(main)}%nat.
+Definition storagePC:Id:={alloc['pc']}.
+Definition accessPC:Id:={left['pc']}.
+Definition afterAccess:Id:={normal(left)}.
+Definition publicationPC:Id:={producer['pc']}.
+Definition storageSlot:Id:={hold}.
+Definition compareLeft:Id:={a['reg']}.
+Definition receiverArg:={capture["sret"]}%nat.
+Definition originalArg:={capture["args"].index(live)}%nat.
+Definition toAccess:list Id:={pcs(chain[cut_at+1:lookup_at+1])}.
+Definition fromPublication:list Id:={pcs(chain[writer_at+1:pivot+1])}.
+Local Close Scope uint63_scope.
 Section Symbolic.
 Variable D:Type.
 Variable dec:forall a b:D,{{a=b}}+{{a<>b}}.
@@ -265,8 +296,10 @@ Print Assumptions faithful.
 Print Assumptions cover_all.
 Print Assumptions comparison_scope.
 """)
+    import routing
+    routing.emit(report,functions,code,origin["pc"])
     return dict(entry=functions[1],producer=functions[origin["target"]],expression=expr,
-                handoff=transfer,cuts=[provenance(r) for r in chain],substitutions=origins)
+                handoff=transfer,snapshot_flow=audit,cuts=[provenance(r) for r in chain],substitutions=origins)
 
 
 def instrumented(report,handoff,seq):
@@ -337,8 +370,8 @@ Print Assumptions accepted_writer.
 def export(report,metadata):
     """The kernel's symbolic reduction is the only source of members."""
     log="\n"+(report/"compile.log").read_text()
-    start=log.rindex("\n     = (")
-    end=log.index(": list Formula",start)
+    end=log.index(": list Formula")
+    start=log.rindex("\n     = (",0,end)
     term=log[start:end].strip().removeprefix("=").strip()
     chunks=re.split(r"\) :: (?=\(\d+, )",term)
     members=[]
@@ -354,6 +387,21 @@ def export(report,metadata):
         members.append(dict(index=int(ident),formula=raw,pcs=refs))
     if not members or len({m["index"] for m in members})!=len(members):
         raise ValueError("Empty or aliased frontier")
-    (report/"G.json").write_text(json.dumps(dict(**metadata,members=members),
-                                           ensure_ascii=False,indent=1)+"\n")
-    return len(members)
+    # The unproved and certified ID streams are projections of the
+    # kernel-checked partition. Neither roles nor priorities select IDs.
+    (report/"G-original.json").write_text(json.dumps(dict(**metadata,members=members),
+                                                    ensure_ascii=False,indent=1)+"\n")
+    pair,=re.findall(r"^\s*= \(([\d :\[\]\s]+),\s*([\d :\[\]\s]+)\)\s*: list nat \* list nat",log,re.M)
+    def parse(term):
+        if not re.fullmatch(r"\s*(?:\d+\s*::\s*)*\[\s*\]\s*",term):
+            raise ValueError("Incomplete symbolic partition")
+        return [int(n) for n in re.findall(r"\d+",term)]
+    done,kept=map(parse,pair)
+    initial={row["index"]:row for row in members}
+    if sorted(done+kept)!=sorted(initial):
+        raise ValueError("Repeated, missing or invented obligation")
+    if done!=[k for k in initial if k in done] or kept!=[k for k in initial if k in kept]:
+        raise ValueError("Certificate changed derivation order")
+    result=dict(**metadata,members=[initial[k] for k in kept],established=[initial[k] for k in done])
+    (report/"G.json").write_text(json.dumps(result,ensure_ascii=False,indent=1)+"\n")
+    return len(kept),len(done)

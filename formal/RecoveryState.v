@@ -53,6 +53,31 @@ Proof.
      repeat rewrite andb_iff in T. destruct T as [G [[[[_ A] B] _] _]].
      apply eqb_true in G,A,B. auto.
 Qed.
+Require MarkupProgram BreakProgram OwnerPath.
+Definition readSpaces (wire:Text):=
+ if OwnerPath.equal wire continued then 0 else
+ S (MarkupProgram.additional (length wire-1) (MarkupProgram.reserved false true false)).
+Lemma lineCount n:length (BreakProgram.breaks n)=n.
+Proof. induction n;cbn;congruence. Qed.
+Lemma countSpaces n:2<=n->
+ readSpaces (BreakProgram.breaks n)=S (MarkupProgram.additional (n-1) 2).
+Proof.
+ destruct n as [|[|n]];intros E;try solve [inversion E;inversion H0].
+ unfold readSpaces. rewrite lineCount. reflexivity.
+Qed.
+Lemma space_roundtrip source a z previous current:
+ let bytes:=frameWrite source a z previous current in
+ (previous=current /\ bytes=selected source a (z-a)) \/
+ (previous<>current /\ readSpaces bytes=current).
+Proof.
+ cbv zeta. unfold frameWrite. destruct (Nat.eqb previous current) eqn:X.
+ - left. split;[now apply eqb_true|reflexivity].
+ - right. split;[intro H;subst;rewrite self_equal in X;discriminate|].
+   destruct current as [|[|n]];[reflexivity|reflexivity|].
+   change (readSpaces (BreakProgram.breaks (S (S (n+2))))=S (S n)).
+   rewrite countSpaces by (apply le_n_S,le_n_S,le_0_n).
+   rewrite (comm n 2). reflexivity.
+Qed.
 Definition describes source r i :=
  let a:=GapProgram.first i in let z:=GapProgram.past i in
  match r with
@@ -60,7 +85,11 @@ Definition describes source r i :=
  | BodyInput _ _ _ b w read windows obs=>
    let content:=bodyGap source a z w b read windows in
    current i=obs /\ value i=publishGap source a z w b read windows /\
-   if entire a z b then
+   match frameCounts a z b with
+   | Some (prior,total)=>slot b=Some (a,z) /\
+     ((prior=total /\ value i=selected source a (z-a)) \/
+      (prior<>total /\ readSpaces (value i)=total))
+   | None=>if entire a z b then
      slot b=Some (a,z) /\ entireExtent b /\
      value i=fullWrite w b
    else
@@ -75,6 +104,7 @@ Definition describes source r i :=
      let '(x,y):=StructuralProgram.inner l r (firstRaw b) (lastRaw b) (erased b) in
      content=tryAll source a z l r read windows
         (StructuralProgram.replaceInside source a z x y (liveGap source x y w b)))
+   end
  end.
 Lemma finish_exact source a b content:
  skipn (length (leading source a b content)) (finish source a b content)=content /\
@@ -98,6 +128,12 @@ Proof.
  destruct r as [l h wire obs|p n missing b w read wins obs];[auto|].
  cbn [prepare]. destruct (originalSpan _ _ _ _) as [a z].
  intros [E K] L R. split;[exact K|]. split;[exact E|]. rewrite E. unfold publishGap.
+ destruct (frameCounts _ _ b) as [[prior total]|] eqn:Bound.
+ { split;[|apply space_roundtrip].
+   unfold frameCounts in Bound. destruct (slot b) as [[l h]|];[|discriminate].
+   destruct (frameSpaces b);[|discriminate].
+   destruct (andb _ _) eqn:S;[|discriminate].
+   apply andb_iff in S as [[X Z]%andb_iff _]. apply eqb_true in X,Z. now subst. }
  destruct (entire _ _ b) eqn:W.
  { unfold entire in W. destruct (slot b) as [[l h]|] eqn:X;[|discriminate].
    apply andb_iff in W as [[A Z]%andb_iff V]. apply eqb_true in A,Z.

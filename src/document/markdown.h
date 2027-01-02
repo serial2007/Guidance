@@ -1,4 +1,5 @@
 #pragma once
+#include "document/viewproperties.h"
 #include "document/renderkernel.h"
 #include "document/effectkernel.h"
 #include "document/scopekernel.h"
@@ -413,7 +414,7 @@ constexpr int ImageHeight = QTextFormat::UserProperty + 82;
 inline double factor(const QTextDocument *doc) {
   if (!doc)
     return 1.0;
-  const double value = doc->property("guidanceZoomFactor").toDouble();
+  const double value = doc->property(DocumentViewProperties::Zoom).toDouble();
   return usableFactor(value);
 }
 inline double basePointSize(const QTextCharFormat &f) {

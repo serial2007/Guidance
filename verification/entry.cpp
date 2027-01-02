@@ -23,7 +23,10 @@
 [[gnu::noinline]] bool Editor::codecRoundTrip() {
   auto *live=page->document();
   const auto before=Markdown::snapshotDocument(live);
+  // Resolve the snapshot pointer before publication. Nothing may run
+  // between the decoder's normal continuation and reading its result.
+  const auto *frozen=before.get();
   const auto wire=codecPublish(live);
   auto *display=codecDisplay(wire);
-  return sameDocument(before.get(),*display);
+  return sameDocument(frozen,*display);
 }

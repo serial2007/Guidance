@@ -6,9 +6,11 @@ added to the public operation.
 """
 if __package__:
     from .reconciliation import resolve
+    from .viewport import lower
     from .frames import methods, init, checked, returned, expect, early, arrow, expr, strip
 else:
     from reconciliation import resolve
+    from viewport import lower
     from frames import methods, init, checked, returned, expect, early, arrow, expr, strip
 
 
@@ -27,16 +29,23 @@ def structural(m):
             ("this.rendersAsEdited",("operator*","candidate"),"exported")),"re-read the entire candidate")
     returned(done,empty)
     s=m["rendersAsEdited"]
-    expect(s[2],("this.importBody",("&","parsed"),"candidate",("defaultValue","const QString"),
+    expect(s[2],("copy",("this.page.document",),("&","parsed")))
+    expect(s[3],("this.importBody",("&","parsed"),"candidate",("defaultValue","const QString"),
            "Metadata","default","default","default"))
-    returned(s[3],("this.sameDocument",("this.page.document",),"parsed"))
-    checked(len(s)==4,"forward the actual imported document")
-    s=m["sameDocument"]
+    returned(s[4],("this.sameDocument",("this.page.document",),"parsed"))
+    checked(len(s)==5,"forward the actual imported document")
+    mode,*s=m["sameDocument"]
+    expect(init(mode,"pure"),"this.page.pureMarkdown")
     checked(early(s[0],False)==("operator!=",("parsed.toRawText",),("live.toRawText",)),"raw payload")
     checked(early(s[1],False)==("!=",("parsed.blockCount",),("live.blockCount",)),"row count")
-    checked(early(s[2],False)==("!",("sameGrids","live",("&","parsed"),"this.page.pureMarkdown")),
+    checked(early(s[2],False)==("!",("sameDocumentLayout","live",("&","parsed"),"pure")),
             "shared frame comparison")
     checked(len(s)==4,"no unexamined replay exit")
+    layout,=m["sameDocumentLayout"]
+    checked(layout["kind"]=="ReturnStmt", "layout decision")
+    layout_gate=lower(expr(layout["inner"][0]),{
+        ("same","live","parsed"):"sameSettings",
+        ("sameGrids","live","parsed","pure"):"sameTables"})
     lefts,rights,counts,loop,ok=m["sameGrids"]
     expect(init(lefts,"grids"),("tables","live"))
     expect(init(rights,"restored"),("tables","candidate"))
@@ -52,7 +61,7 @@ def structural(m):
                 ("!=",((left,"columns"),),((right,"columns"),)))
     checked(early(guard,False)==("||",("||",shape,("operator!=",("columnAlignment",left),("columnAlignment",right))),
             ("&&",("!","pure"),("!",("sameLayout",left,right)))),"alignment and layout")
-    returned(s[3],("this.sameOwner",("live.begin",),("live.lastBlock",),("parsed.begin",),("parsed.lastBlock",)))
+    returned(s[3],("sameRows","pure",("live.begin",),("live.lastBlock",),("parsed.begin",),("parsed.lastBlock",)))
     f=m["flushContent"]
     expect(init(f[9],"indexedSave"),("||","indexed",("this.saveWrittenBody",)))
     expect(f[12]["inner"][0],"indexedSave")
@@ -74,6 +83,7 @@ def structural(m):
            ("if",("<","input.last","0"),"z",("+","input.last","1")),"z"),"left"))
     return """From Corelib Require Import Lists.ListDef.
 Require Import EditRender OwnerPath RecoveryPath.
+Definition layoutGate (sameSettings sameTables:bool):="""+layout_gate+""".
 Record Grid := grid { height:nat; width:nat; alignment:Text; layout:Text }.
 Definition gridKey g := height g::width g::alignment g.
 Record Projection := projection { rawText:Text; rows:list Block; tables:list Grid }.
@@ -132,11 +142,11 @@ def source_ranges(statements,root):
 
 
 def extract_structural():
-    m=methods("editor/editor.h","Editor",{"structuralSpelling":1,"rendersAsEdited":2,"sameDocument":2,
+    m=methods("editor/editor.h","Editor",{"structuralSpelling":1,"rendersAsEdited":2,"sameDocument":2,"sameDocumentLayout":3,
         "flushContent":1,"bodyGapSpelling":3,"literalCellSource":4})
     m.update(methods("document/ownercomparison.h","Markdown::OwnerComparison",{"sameGrids":3}))
     if __package__:
         from .viewport import ROOT
     else:
         from viewport import ROOT
-    return structural(m)+source_ranges(m["sameDocument"],ROOT)
+    return structural(m)+source_ranges(m["sameDocument"][1:],ROOT)

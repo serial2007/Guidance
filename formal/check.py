@@ -39,6 +39,7 @@ if __package__:
     from .location import extract_payload, extract_location, extract_writer, extract_continuation
     from .ownerpath import extract_owner_path
     from .recoverypath import extract_recovery_path
+    from .viewproperties import extract_view_properties
     from .structural import extract_structural
     from .paintpass import extract_paint
     from .highlight import extract_highlight, extract_preedit_position, extract_grid_repair, extract_leading
@@ -163,6 +164,7 @@ else:
     from location import extract_payload, extract_location, extract_writer, extract_continuation
     from ownerpath import extract_owner_path
     from recoverypath import extract_recovery_path
+    from viewproperties import extract_view_properties
     from structural import extract_structural
     from paintpass import extract_paint
     from highlight import extract_highlight, extract_preedit_position, extract_grid_repair, extract_leading
@@ -663,6 +665,7 @@ def main():
             "OwnerKernel": lambda: translate_header(KERNEL.with_name("ownerkernel.h"), "OwnerKernel"),
             "OwnerPath": extract_owner_path,
             "RecoveryPath": extract_recovery_path,
+            "ViewProgram": extract_view_properties,
             "StructuralProgram": extract_structural,
             "PaintPassProgram": extract_paint,
             "HighlightProgram": extract_highlight,
