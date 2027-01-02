@@ -49,6 +49,18 @@ inline BlockKind blockKind(const QTextBlock &block) {
 void appendEmptyParagraphs(QTextDocument *doc, int count);
 QString writeAfterTable(QTextBlock first, QTextBlock last, bool pure);
 
+// An edit may begin or end inside an owner. Only the two cut edges
+// supply pre-encoded payload. Interior owners always use writeSequence.
+struct CutEdge final {
+  QTextBlock block;
+  QString payload;
+  bool withPrefix=false;
+};
+struct CutSequence final {
+  CutEdge before, after;
+};
+QString writeInterval(QTextBlock first, QTextBlock last, bool pure, const CutSequence &cuts);
+
 
 // A block owns its structural prefix. Inline runs have no access to the
 // current list, quote or fence, even when a paragraph changes fonts.
@@ -273,6 +285,30 @@ public:
     begin(Kind::Table);
     columns.clear();
     result += table;
+  }
+
+  void appendEdge(const CutEdge &edge) {
+    const auto &b=edge.block;
+    if (!b.isValid()) return;
+    if (QTextCursor(b).currentTable()) {
+      appendTable(edge.payload);
+    } else if (edge.withPrefix) {
+      append(b,edge.payload);
+    } else {
+      // The retained spelling owns the prefix or fence. Still pass the
+      // actual container to begin() for the seam on the edited side.
+      const auto f=b.blockFormat();
+      completedFence=false;
+      begin(blockKind(b),f.intProperty(QTextFormat::BlockQuoteLevel),
+            f.boolProperty(BlockMeta::HardBreak));
+      result+=edge.payload;
+    }
+  }
+
+  void finishInterval() {
+    // A trailing editable empty row needs its separator. A nonempty
+    // endpoint has no authority over the separator outside the grant.
+    finish(blanks!=0);
   }
 
   void finish(bool includeSeparators=true) {

@@ -8,6 +8,18 @@ namespace Markdown {
 // has identical text. Use the same complete comparison for a clipboard
 // alternative, a retained spelling and an edited owner.
 struct OwnerComparison final {
+  static bool sameGrids(const QTextDocument *live, const QTextDocument *candidate, bool pure) {
+    const auto grids = Markdown::tables(live);
+    const auto restored = Markdown::tables(candidate);
+    if (grids.size() != restored.size())
+      return false;
+    for (int i = 0; i < grids.size(); ++i)
+      if (grids[i]->rows() != restored[i]->rows() || grids[i]->columns() != restored[i]->columns() ||
+          Markdown::columnAlignment(grids[i]) != Markdown::columnAlignment(restored[i]) ||
+          (!pure && !TableCss::sameLayout(grids[i], restored[i])))
+        return false;
+    return true;
+  }
   static bool sameInlineContent(const QTextBlock &b, const QTextBlock &other, bool pureMarkdown) {
     const int count=b.length();
     if (count<=0 || count!=other.length()) return false;
@@ -27,6 +39,10 @@ struct OwnerComparison final {
           !SemanticKernel::fragment(right,y-peer,m,count-1)) return false;
       const auto f = a.charFormat(), g = d.charFormat();
       if (FormulaMeta::isFormula(f)!=FormulaMeta::isFormula(g)) return false;
+      // CSS can omit a point size, and fixed-pitch flags do not identify it.
+      // Compare the logical value, never the size fitted to the current grid.
+      if (!f.isImageFormat() && Markdown::authoredPointSize(f)!=Markdown::authoredPointSize(g))
+        return false;
       if (!pureMarkdown && !Markdown::code(b) &&
           Markdown::inlineCss(f)!=Markdown::inlineCss(g)) return false;
       if (FormulaMeta::isFormula(f)) {
@@ -59,6 +75,48 @@ struct OwnerComparison final {
     }
     return it.atEnd() && jt.atEnd() && left==count-1 && right==count-1;
   }
+  // Bind to tables supplied before encoding. Additional paragraphs at
+  // the host seam can shift absolute positions but never cell addresses.
+  static bool keepsTables(const QTextDocument &input, const QTextDocument &projected, bool pure) {
+    if (!sameGrids(&input, &projected, pure)) return false;
+    const auto expected = tables(&input), actual = tables(&projected);
+    for (int i = 0; i < expected.size(); ++i) {
+      const auto *a = expected.at(i), *b = actual.at(i);
+      if (a->rows() != b->rows() || a->columns() != b->columns()) return false;
+      auto x = a->firstCursorPosition().block(), y = b->firstCursorPosition().block();
+      while (x.isValid() && y.isValid()) {
+        if (!sameRow(x, y, pure)) return false;
+        const bool left = x == a->lastCursorPosition().block();
+        const bool right = y == b->lastCursorPosition().block();
+        if (left || right) {
+          if (!left || !right) return false;
+          break;
+        }
+        x = x.next();
+        y = y.next();
+      }
+      if (!x.isValid() || !y.isValid()) return false;
+    }
+    return true;
+  }
+  // The optimized splice can contain extra prose from the host. It
+  // cannot replace list markers with visible text or invent new error
+  // rows. Compare structural occurrences in order, never by a text search.
+  static bool keepsStructure(const QTextDocument &input, const QTextDocument &projection, bool pure) {
+    if (!keepsTables(input, projection, pure)) return false;
+    auto before = input.begin(), after = projection.begin();
+    auto advance = [](QTextBlock &row) {
+      while (row.isValid() && !row.textList() && !sourceLine(row)) row = row.next();
+    };
+    for (;;) {
+      advance(before);
+      advance(after);
+      if (!before.isValid() || !after.isValid()) return !before.isValid() && !after.isValid();
+      if (!sameRow(before, after, pure)) return false;
+      before = before.next();
+      after = after.next();
+    }
+  }
   // Compare the actual authorship of each corresponding block. In
   // particular, equal U+FFFC columns say nothing about their payloads.
   static bool continuesList(const QTextBlock &b) {
@@ -67,7 +125,8 @@ struct OwnerComparison final {
   }
   static bool sameParagraphRole(const QTextBlock &a, const QTextBlock &b) {
     const auto f=a.blockFormat(), g=b.blockFormat();
-    if (Markdown::sourceLine(a)!=Markdown::sourceLine(b) || Markdown::code(a)!=Markdown::code(b) ||
+    if (Markdown::sourceLine(a)!=Markdown::sourceLine(b) ||
+        Markdown::literalTableRow(a)!=Markdown::literalTableRow(b) || Markdown::code(a)!=Markdown::code(b) ||
         Markdown::horizontalRule(a)!=Markdown::horizontalRule(b) ||
         Markdown::sameCodeBlock(a,a.previous())!=Markdown::sameCodeBlock(b,b.previous()) ||
         continuesList(a)!=continuesList(b) ||

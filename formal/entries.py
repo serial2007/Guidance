@@ -123,7 +123,8 @@ def collect(records):
             params.insert(0, ("self", native_type(f["receiver"])))
         result[key] = dict(name=f["name"], site=site, outer=outer, publish=enters, qt=qt, draft=draft,
                            related=related, params=params, independent=f["direct"],
-                           signature=native_type(f["type"]), symbol=f["symbol"])
+                           signature=native_type(f["type"]), symbol=f["symbol"],
+                           extent=f["extent"], digest=f["digest"])
     return dict(sorted(result.items()))
 
 
@@ -179,8 +180,10 @@ def generate(path):
     prepare_build()
     cache = BUILD/"formal-scope.json"
     stamp = BUILD/"formal-scope.stamp"
-    if not (cache.exists() and stamp.exists() and
-            stamp.read_text()==source_stamp()+" "+hashlib.sha256(cache.read_bytes()).hexdigest()):
+    includes = BUILD/"formal-includes.json"
+    if not (cache.exists() and includes.exists() and stamp.exists() and
+            stamp.read_text()==source_stamp()+" "+hashlib.sha256(cache.read_bytes()).hexdigest()+
+            " "+hashlib.sha256(includes.read_bytes()).hexdigest()):
         subprocess.run([sys.executable,"-B",str(ROOT/"formal/scope.py")],check=True)
     db = json.loads(cache.read_text())
     entries = collect(db)

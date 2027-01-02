@@ -7,7 +7,7 @@ Require Import EditRender Operations Rendering StringEditor NativeEdit Rank Bala
  Damage ScopeBoundaries ContainerProgram ContainerScope ContainerRepairProgram ContainerRepair
  RawSource RowIntervals RetainedRows FenceProgram FenceLexer FenceWriter FencedCommand
  SourceLex SourceMarkup SourceLayers.
-Require OwnerText SourceBlocks TableDocument CodeSpanProgram CodeStream AnchorStream HtmlSequence StyledPayload
+Require ListRead OwnerText SourceBlocks TableDocument CodeSpanProgram CodeStream AnchorStream HtmlSequence StyledPayload
  EmphasisProgram StyledCodeRun ParagraphProgram RuleOwnerProgram BlockCodec.
 Inductive Part :=
  | Styled (f:HtmlSequence.Fragment)
@@ -22,7 +22,9 @@ Inductive Decoded :=
  | Listing (body language:Text)
  | Table (contents:TableDocument.Decoded)
  | Heading (level:nat) (body:list StyledPayload.Ink)
- | Divider.
+ | Divider
+ | Item (style:nat) (prefix:Text) (depth check:nat) (continued:bool) (body:list StyledPayload.Ink)
+ | Diagnostic (originalLine:Text).
 Definition fragment b:=
  match b with
  | Title n xs=>OwnerText.title n xs
@@ -71,21 +73,39 @@ Inductive State :=
 (* Top-level nonempty prose rows remain pending until a boundary.
    A blank inside an active code owner cannot end a group. A table
    receives all its physical rows before any inline reader runs. *)
+Definition readItem refs continued i :=
+ Item (ListRead.kindOf i) (ListRead.prefix i) (ListRead.indent i) (ListRead.box i) continued
+   (StyledPayload.output (ink (inspect refs (ListRead.payload i)))).
+Fixpoint readItems refs (prior:option (nat*nat)) (rs:list Row) (tail:list Decoded) :=
+ match rs with
+ | []=>Done tail
+ | r::more=>match ListRead.read (original r) with
+   | None=>Malformed
+   | Some i=>
+     let style:=ListRead.kindOf i in let depth:=ListRead.indent i in
+     let continued:=match prior with
+       | Some (k,n)=>andb (Nat.eqb k style) (Nat.eqb n depth)
+       | None=>false end in
+     match readItems refs (Some (style,depth)) more tail with
+     | Done items=>Done (readItem refs continued i::items)
+     | _=>Malformed end end end.
 Definition seal refs st:=
  match st with
  | Separated []=>Done []
  | Separated xs=>Done (Paragraph []::xs)
- | Group [r] t=>match OwnerText.classify (original r) with
+ | Group [r] t=>match ListRead.read (original r) with
+   | Some i=>Done (readItem refs false i::t)
+   | None=>match OwnerText.classify (original r) with
    | [l]=>let value:=StyledPayload.output (ink (inspect refs (SourceBlocks.contents l))) in
           match SourceBlocks.form l with
           | SourceBlocks.Paragraph=>Done (Paragraph value::t)
           | SourceBlocks.Heading n=>Done (Heading n value::t)
           | SourceBlocks.Rule=>Done (Divider::t)
           | _=>Malformed end
-   | _=>Malformed end
+   | _=>Malformed end end
  | Group rs t=>match TableDocument.decode refs rs with
    | Some grid=>Done (Table grid::t)
-   | None=>Malformed end
+   | None=>readItems refs None rs t end
  | _=>st end.
 (* The first empty physical row belongs to the seam. Additional
    rows before the next block are actual empty paragraphs. *)
@@ -100,6 +120,8 @@ Definition reduce refs r rest :=
        | Done t=>Group [r] t
        | Group rs t=>Group (r::rs) t
        | _=>Malformed end end
+ | ErrorRow,_=>match seal refs rest with
+     | Done xs=>Done (Diagnostic (original r)::xs) | _=>Malformed end
  | Closing,Done t=>Pending [] t
  | Code,Pending xs t=>Pending (original r::xs) t
  | Opening,Pending (x::xs) t=>match BlockCodec.header (original r) with
@@ -165,7 +187,7 @@ Lemma paragraph refs s tail items desired :
 Proof.
  intros [N [P [K [O A]]]] D T. rewrite just_one by exact P.
  cbn [app referenceRows]. rewrite K,O. cbn [decodeRows]. destruct (resumed _ _ T) as [-> | ->].
- all:destruct s;[contradiction|];cbn [seal reduce resume original role];rewrite (OwnerText.prose_read _ A);cbn [SourceBlocks.form SourceBlocks.contents];now rewrite D.
+ all:destruct s;[contradiction|];cbn [seal reduce resume original role];rewrite (ListRead.plain _ O),(OwnerText.prose_read _ A);cbn [SourceBlocks.form SourceBlocks.contents];now rewrite D.
 Qed.
 Lemma gather refs xs suffix result:
  TableDocument.pipe_rows xs -> xs<>[] -> resume (decodeRows refs suffix)=Done result ->
@@ -211,7 +233,7 @@ Proof.
  - now apply grid.
  - destruct (OwnerText.heading_shape _ _ C) as [N [P K]].
    cbn [fragment]. rewrite (outer_row _ _ _ _ N P K T). cbn [seal original].
-   rewrite (OwnerText.heading_read _ _ C). cbn [SourceBlocks.form SourceBlocks.contents].
+   rewrite (ListRead.plain _ (f_equal ContainerProgram.next K)),(OwnerText.heading_read _ _ C). cbn [SourceBlocks.form SourceBlocks.contents].
    rewrite (proj2 (proj2 (StyledPayload.mixed_row refs xs))). reflexivity.
  - cbn [fragment]. rewrite (outer_row refs OwnerText.lineRule tail values ltac:(discriminate) eq_refl OwnerText.ruler_shape T).
    reflexivity.

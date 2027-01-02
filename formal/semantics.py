@@ -104,7 +104,13 @@ def publish(m):
     expect(prep[4]["inner"][1],("this.page.history.markSerialized",("version","this.committed")))
     s=m["finishParagraph"]
     current=("!",(arrow("command","current"),("this.page.document",),"this.markdown"))
-    checked(early(s[0],None)==("||",("!",("command.operator bool",)),current),"identity before export")
+    missing,*s=s
+    expect(missing["inner"][0],("!",("command.operator bool",)))
+    dirty,done=missing["inner"][1]["inner"]
+    expect(dirty["inner"][1]["inner"][-2],("=","this.contentDirty",True))
+    expect(dirty["inner"][1]["inner"][-1],("this.draft.invalidate",))
+    returned(done,None)
+    checked(early(s[0],None)==current,"identity before export")
     expect(init(s[2],"revision"),("doc.revision",))
     expect(init(s[3],"wire"),(arrow("command","spelling"),"this.page.pureMarkdown"))
     start,stop=((arrow("command","cut"),key) for key in ("first","last"))
@@ -137,7 +143,7 @@ def roles(m):
     r=m["sameParagraphRole"]
     fields=sides(early(r[1],False))
     def keys(a,b):
-        return [(fun,a) for fun in ("sourceLine","code","horizontalRule")]+[
+        return [(fun,a) for fun in ("sourceLine","literalTableRow","code","horizontalRule")]+[
             ("sameCodeBlock",a,(a+".previous",)),("continuesList",a),
             ("construct","bool",(a+".textList",)),(b+".headingLevel",),(b+".marker",),
             (b+".boolProperty","HardBreak"),(b+".intProperty","BlockQuoteLevel"),
@@ -180,6 +186,9 @@ def roles(m):
             ("!",("fragment","right",("-","y","peer"),"m",("-","count","1")))],
             "both next intervals fit before either addition")
     checked(declared(formats)==[("f",("a.charFormat",)),("g",("d.charFormat",))],"same live formats")
+    size_check=rest.pop(1)
+    checked(early(size_check,False)==("&&",("!",("f.isImageFormat",)),
+            ("!=",("authoredPointSize","f"),("authoredPointSize","g"))),"independent logical text size")
     loop=[fragments,formats,*rest]
     checked(early(loop[2],False)==("!=",("isFormula","f"),("isFormula","g")),"TeX type")
     checked(early(loop[3],False)==("&&",("&&",("!","pureMarkdown"),("!",("code","b"))),

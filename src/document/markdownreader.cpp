@@ -181,6 +181,8 @@ class Reader final {
   };
   QList<List> lists;
   QTextTable *grid = nullptr;
+  const SourceFormat::Columns *expected = nullptr;
+  qsizetype seen = 0;
   int row = -1, column = -1;
   QTextCharFormat face;
   QList<QTextCharFormat> spans;
@@ -363,6 +365,11 @@ class Reader final {
       const auto &t = *static_cast<MD_BLOCK_TABLE_DETAIL *>(detail);
       const auto rows = quint64(t.head_row_count)+t.body_row_count;
       if (!t.col_count || !rows || rows*t.col_count >= std::numeric_limits<int>::max()) return 1;
+      if (expected && seen<expected->size()) {
+        const auto &shape=expected->at(seen);
+        if (quint64(shape.preparedRows)!=rows || shape.alignment.size()!=t.col_count) return 1;
+      }
+      ++seen;
       QTextTableFormat f;
       f.setCellPadding(4);
       f.setBorderCollapse(true);
@@ -508,7 +515,8 @@ class Reader final {
 
 public:
   explicit Reader(QTextDocument *doc) : cursor(doc) {}
-  bool parse(const QByteArray &bytes) {
+  bool parse(const QByteArray &bytes,const SourceFormat::Columns *shapes=nullptr) {
+    expected=shapes;
     if (bytes.size() > std::numeric_limits<MD_SIZE>::max()) return false;
     MD_PARSER parser{};
     parser.flags = readerFlags;
@@ -523,9 +531,93 @@ public:
     cursor.beginEditBlock();
     const int error = md_parse(bytes.constData(), MD_SIZE(bytes.size()), &parser, this);
     cursor.endEditBlock();
-    return error == 0;
+    return error == 0 && (!expected || seen>=expected->size());
   }
 };
+
+// Recover inside the prepared coordinate space. Keep all parser-only
+// tokens until the shared restoration passes below. Never promote the
+// entire file to plain text because one parse or frame shape was lost.
+void recoverOwners(QTextDocument *doc,const QString &prepared,const SourceFormat::Columns &shapes) {
+  const auto lines=prepared.split(u'\n');
+  doc->clear();
+  QTextCursor out(doc);
+  auto literal=[&](QStringView line) {
+    QTextCharFormat face;
+    codeFace(face);
+    out.setBlockFormat(SourceLines::format(false));
+    out.insertText(line.toString(),face);
+  };
+  auto section=[&](int first,int end,const SourceFormat::TableLayout *shape) {
+    if (first>=end) return;
+    const auto part=lines.mid(first,end-first).join(u'\n');
+    if (part.trimmed().isEmpty()) return;
+    QTextDocument fragment;
+    fragment.setLayoutEnabled(false);
+    fragment.setUndoRedoEnabled(false);
+    fragment.setBaseUrl(doc->baseUrl());
+    fragment.setDefaultFont(doc->defaultFont());
+    SourceFormat::Columns one;
+    if (shape) one.append(*shape);
+    if (Reader(&fragment).parse(ParserBytes::encode(part),shape ? &one : nullptr)) {
+      if (out.block().length()>1) out.insertBlock(QTextBlockFormat(),QTextCharFormat());
+      out=installContents(out,fragment);
+      return;
+    }
+    if (shape && shape->preparedRows>0 && !shape->alignment.isEmpty() &&
+        shape->alignment.size()<std::numeric_limits<int>::max() &&
+        qint64(shape->preparedRows)*shape->alignment.size()<std::numeric_limits<int>::max()) {
+      const int width=int(shape->alignment.size());
+      if (auto *frame=out.insertTable(shape->preparedRows,width)) {
+        for (int r=0;r<frame->rows();++r) {
+          const auto &row=lines.at(first+r+int(r>0));
+          const auto cells=SourceFormat::tableCells(row,width);
+          if (cells.size()!=width) {
+            if (ScopeKernel::spanning(1,width)) frame->mergeCells(r,0,1,width);
+            out=frame->cellAt(r,0).firstCursorPosition();
+            literal(row);
+            auto f=out.blockFormat();
+            f.setProperty(BlockMeta::LiteralTableRow,true);
+            out.setBlockFormat(f);
+            continue;
+          }
+          for (int c=0;c<width;++c) {
+            out=frame->cellAt(r,c).firstCursorPosition();
+            literal(RepairField::decode(SourceFormat::cellValue(row,cells[c])));
+            const auto a=shape->alignment.at(c);
+            if (a!=u'-') {
+              auto f=out.blockFormat();
+              f.setAlignment(a==u'C' ? Qt::AlignHCenter : a==u'R' ? Qt::AlignRight : Qt::AlignLeft);
+              f.setProperty(TableMeta::ColumnAlignment,int(f.alignment()));
+              out.setBlockFormat(f);
+            }
+          }
+        }
+        out.setPosition(frame->lastPosition()+1);
+        return;
+      }
+    }
+    for (int n=first;n<end;++n) {
+      if (n!=first || out.block().length()>1) out.insertBlock(QTextBlockFormat(),QTextCharFormat());
+      literal(lines.at(n));
+      if (n+1<end) {
+        auto f=out.blockFormat();
+        f.setProperty(BlockMeta::HardBreak,true);
+        out.setBlockFormat(f);
+      }
+    }
+  };
+  int start=0;
+  for (const auto &shape:shapes) {
+    const int first=shape.preparedFirst;
+    const auto end=qint64(first)+1+shape.preparedRows;
+    if (first<start || end>lines.size() || shape.preparedRows<=0) continue;
+    section(start,first,nullptr);
+    section(first,int(end),&shape);
+    start=int(end);
+  }
+  section(start,int(lines.size()),nullptr);
+}
 void markBreak(QTextCursor &cursor) {
   QTextBlockFormat format;
   format.setProperty(BlockMeta::HardBreak, true);
@@ -1165,9 +1257,10 @@ void SourceLines::restore(QTextDocument *doc) const {
     }
     if (line.rowColumns) {
       auto *grid=cursor.currentTable();
-      if (grid && grid->columns()==line.rowColumns && grid->columns()>1) {
+      if (grid && grid->columns()==line.rowColumns) {
         const int row=grid->cellAt(cursor.position()).row();
-        grid->mergeCells(row,0,1,grid->columns());
+        if (ScopeKernel::spanning(1,grid->columns()))
+          grid->mergeCells(row,0,1,grid->columns());
         cursor=grid->cellAt(row,0).firstCursorPosition();
         cursor.movePosition(QTextCursor::EndOfBlock,QTextCursor::KeepAnchor);
       }
@@ -1183,7 +1276,6 @@ void SourceLines::restore(QTextDocument *doc) const {
 
 void read(QTextDocument *doc, QString source,
           const std::function<void(int)> &progress, const SourceLines *protectedLines) {
-  const auto original = source;
   if (source.contains('\r')) source = RawCode::normalized(std::move(source));
   SourceLines local;
   if (!protectedLines) {
@@ -1259,10 +1351,8 @@ void read(QTextDocument *doc, QString source,
   const auto preparedMarkdown = cjkInlineBoundaries(preparedSource);
   if (progress) progress(25);
   doc->clear();
-  if (!Reader(doc).parse(ParserBytes::encode(preparedMarkdown))) {
-    doc->setPlainText(original);
-    return;
-  }
+  if (!Reader(doc).parse(ParserBytes::encode(preparedMarkdown),&columns))
+    recoverOwners(doc,preparedMarkdown,columns);
   if (progress) progress(32);
   if (preparedSource.contains(literalToken)) {
     QTextCursor literal(doc);

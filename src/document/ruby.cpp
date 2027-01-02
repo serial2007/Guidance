@@ -769,7 +769,7 @@ void arrange(QTextDocument *doc, QTextBlock first, QTextBlock stop) {
       if (!initial.isValid())
         continue;
       const auto cf = frag.charFormat();
-      auto families = defaults.metricFamilies(cf);
+      auto families = defaults.measurement(cf);
       const auto body = metrics.measure(cf.font().resolve(base), families);
       FontGrid::Box rt;
       if (cf.hasProperty(Reading)) {

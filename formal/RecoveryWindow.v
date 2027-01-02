@@ -150,19 +150,19 @@ Definition interior source start stop b l r :=
  let '(a,z):=zone source start stop (firstRaw b) (lastRaw b) (erased b) in
  StructuralProgram.inner a z (firstRaw b) (lastRaw b) (erased b)=(l,r).
 Definition inField c b :=
- valid c=true /\ beginCell c<=atStart b /\ atStart b<=atStop b /\ atStop b<=endCell c.
+ availableField b=true /\ valid c=true /\ beginCell c<=atStart b /\ atStart b<=atStop b /\ atStop b<=endCell c.
 Definition useField c b:=
- andb (valid c) (ScopeProgram.inside (atStart b) (atStop b) (beginCell c) (endCell c)).
+ andb (availableField b) (andb (valid c) (ScopeProgram.inside (atStart b) (atStop b) (beginCell c) (endCell c))).
 Lemma inside_iff c b:useField c b=true <->inField c b.
 Proof.
  unfold useField,inField,ScopeProgram.inside. rewrite !andb_iff,<-!le_bool. tauto.
 Qed.
-Definition general start stop b :=
- forall c,firstField b=Some c ->locate start stop (name c) (owners b)=None /\ ~inField c b.
+Definition general b :=
+ forall c,firstField b=Some c -> ~inField c b.
 
 Inductive Delivery source start stop w b read candidates : Text->Prop:=
  | whole_field c entry:
-   firstField b=Some c ->locate start stop (name c) (owners b)=Some entry ->
+   firstField b=Some c ->inField c b ->locate start stop (name c) (owners b)=Some entry ->
    ReceiptSelection.member entry (owners b) ->key entry=name c ->
    start<=rawFirst entry ->rawFirst entry<=rawPast entry -> rawPast entry<=stop ->
    Delivery source start stop w b read candidates
@@ -176,14 +176,14 @@ Inductive Delivery source start stop w b read candidates : Text->Prop:=
      (StructuralProgram.replaceInside source start stop a z
        (if verbatim b then value else isolate source a z (spans b) value))
  | matching a z pre t post :
-   general start stop b ->zone source start stop (firstRaw b) (lastRaw b) (erased b)=(a,z) ->
+   general b ->zone source start stop (firstRaw b) (lastRaw b) (erased b)=(a,z) ->
    candidates=pre++t::post ->
    (forall earlier,ReceiptSelection.member earlier pre ->
          ~accepted read (context source start stop a z earlier)) ->
    accepted read (context source start stop a z t) ->
    Delivery source start stop w b read candidates (proposal t)
  | from_live a z l r :
-   general start stop b ->zone source start stop (firstRaw b) (lastRaw b) (erased b)=(a,z) ->
+   general b ->zone source start stop (firstRaw b) (lastRaw b) (erased b)=(a,z) ->
    (forall t,ReceiptSelection.member t candidates ->
          ~accepted read (context source start stop a z t)) ->
    StructuralProgram.inner a z (firstRaw b) (lastRaw b) (erased b)=(l,r) ->
@@ -199,7 +199,7 @@ Proof.
  destruct (StructuralProgram.inner _ _ _ _ _) as [l r] eqn:C.
  destruct K as [K [L [M [N [T _]]]]].
  pose proof (trans K L) as P. pose proof (trans N T) as Q.
- assert (D:general start stop b ->
+ assert (D:general b ->
   Delivery source start stop w b read candidates
    (tryAll source start stop a z read candidates
      (StructuralProgram.replaceInside source start stop l r (liveGap source l r w b)))).
@@ -209,14 +209,119 @@ Proof.
    - rewrite E. exact (matching _ _ _ _ _ _ _ a z pre t post G U B F H).
    - rewrite E. exact (from_live _ _ _ _ _ _ _ a z l r G U F C P M Q). }
  destruct (firstField b) as [c|] eqn:X.
- - destruct (locate _ _ _ _) as [e|] eqn:Y.
-   + destruct (locate_sound _ _ _ _ _ Y) as [H [I [J [S V]]]].
-     exact (whole_field _ _ _ _ _ _ _ c e X Y H I J S V).
-   + fold (useField c b). destruct (useField c b) eqn:F.
-     * apply inside_iff in F. apply (field_slice _ _ _ _ _ _ _ c l r X Y F);try assumption.
+ - fold (useField c b). destruct (useField c b) eqn:F.
+   + apply inside_iff in F. destruct (locate _ _ _ _) as [e|] eqn:Y.
+     * destruct (locate_sound _ _ _ _ _ Y) as [H [I [J [S V]]]].
+       exact (whole_field _ _ _ _ _ _ _ c e X F Y H I J S V).
+     * apply (field_slice _ _ _ _ _ _ _ c l r X Y F);try assumption.
        unfold interior. now rewrite U.
-     * apply D. intros f E. rewrite X in E. injection E as <-.
-       split;[exact Y|intro V;apply inside_iff in V;congruence].
+   + apply D. intros f E. rewrite X in E. injection E as <-.
+     intro V. apply inside_iff in V. congruence.
  - apply D. intros c E. congruence.
 Qed.
+
+Theorem crosses_cell source start stop b c w read wins :
+ firstField b=Some c ->endCell c<atStop b ->
+ let '(a,z):=zone source start stop (firstRaw b) (lastRaw b) (erased b) in
+ let '(l,r):=StructuralProgram.inner a z (firstRaw b) (lastRaw b) (erased b) in
+ bodyGap source start stop w b read wins =
+ tryAll source start stop a z read wins
+   (StructuralProgram.replaceInside source start stop l r (liveGap source l r w b)).
+Proof.
+ intros E B. unfold bodyGap. destruct (zone _ _ _ _ _ _) as [a z].
+ destruct (StructuralProgram.inner _ _ _ _ _). rewrite E. fold (useField c b).
+ destruct (useField c b) eqn:X;[|reflexivity]. apply inside_iff in X as [_ [_ [_ [_ H]]]].
+ exfalso. exact (PageSplice.separate B H).
+Qed.
+Require TableDocument GridReopen ReopenIntent.
+Definition wholeGrid w start stop first last_ r :=
+ forall g,frame r=Some g ->start<firstPos g ->lastPos g<stop ->
+ let value:=deliver w start stop first last_ r in
+ value=TableDocument.encode (matrix g) /\
+ forall refs,TableDocument.decode refs (map TableDocument.wrap (physical value))=
+    Some (TableDocument.content (matrix g)).
+Theorem grid_roundtrip w start stop first last_ r :
+ wholeGrid w start stop first last_ r.
+Proof.
+ intros g E L R value. unfold value,deliver. rewrite E.
+ assert (X:Nat.ltb start (firstPos g)=true) by now apply le_bool.
+ assert (Y:Nat.ltb (lastPos g) stop=true) by now apply le_bool.
+ unfold ownsGrid. rewrite X,Y. split;[reflexivity|intro refs;apply TableDocument.standalone].
+Qed.
 Print Assumptions classified.
+Print Assumptions crosses_cell.
+Print Assumptions grid_roundtrip.
+
+(* The occurrence belongs to the emitted grant, not just an isolated
+   test of the cell encoder. Keep its position through row concatenation,
+   delimiter protection, and insertion into the source slice. *)
+Require ScopeBoundaries.
+Definition contains (wire part:Text):Prop:=exists l r,wire=l++part++r.
+Lemma surround left right wire part :
+ contains wire part ->contains (left++wire++right) part.
+Proof.
+ intros [a [b ->]]. exists (left++a),(b++right). now rewrite <-!app_assoc.
+Qed.
+Lemma protected_wire source l r edges wire :
+ contains (isolate source l r edges wire) wire.
+Proof.
+ destruct wire as [|x xs].
+ - exists [],(isolate source l r edges []). reflexivity.
+ - cbn [isolate]. do 2 eexists. reflexivity.
+Qed.
+Lemma through {A:Type} (f:A->Text) before value after :
+ flat_map f (before++value::after)=flat_map f before++f value++flat_map f after.
+Proof. induction before;[reflexivity|]. cbn [app flat_map]. now rewrite IHbefore,<-app_assoc. Qed.
+Definition gridPayload b wire :=
+ forall pre row post g,
+ visits b=pre++row::post ->frame row=Some g ->
+ atStart b<firstPos g -> lastPos g<atStop b ->
+ atStart b<atStop b ->verbatim b=false ->
+ (* The frame separators of a whole table lie in different blocks. *)
+ pos (startRow b)<>endPos b ->
+ contains wire (TableDocument.encode (matrix g)) /\
+ ReopenIntent.issues (TableDocument.encode (matrix g))=[] /\
+ forall refs,TableDocument.decode refs
+    (map TableDocument.wrap (physical (TableDocument.encode (matrix g))))=
+    Some (TableDocument.content (matrix g)).
+Lemma live_grids source start stop l r w b :
+ gridPayload b (StructuralProgram.replaceInside source start stop l r (liveGap source l r w b)).
+Proof.
+ intros pre row post g V G A Z X P Different.
+ destruct (grid_roundtrip w (atStart b) (atStop b) (pos (startRow b)) (endPos b) row g G A Z)
+    as [W D]. cbv zeta in W,D. rewrite W in D. split;[|exact (conj (GridReopen.no_diagnostic _) D)].
+ unfold StructuralProgram.replaceInside,splice. apply surround.
+ assert (Owner:ownsRow source l r b=false).
+ { unfold ownsRow. destruct (Nat.eqb (pos (startRow b)) (endPos b)) eqn:Q.
+   - apply eqb_true in Q. contradiction.
+   - rewrite P. destruct (ordinaryRow (startRow b));reflexivity. }
+ unfold liveGap. rewrite Owner. assert (H:Nat.eqb (atStart b) (atStop b)=false).
+ { destruct (Nat.eqb _ _) eqn:E;[|reflexivity].
+   apply eqb_true in E. rewrite E in X. exact (False_rect _ (Bridge.no_cycle X)). }
+ rewrite H,P,V. destruct (Nat.eqb (pos (startRow b)) (endPos b)), (frame (startRow b));cbn [andb];rewrite through;
+   destruct (protected_wire source l r (spans b) (flat_map
+     (perRow w (atStart b) (atStop b) (pos (startRow b)) (endPos b)) pre++
+      perRow w (atStart b) (atStop b) (pos (startRow b)) (endPos b) row++
+      flat_map (perRow w (atStart b) (atStop b) (pos (startRow b)) (endPos b)) post))
+       as [a [z E]];rewrite E;apply surround;apply surround;
+       unfold perRow;rewrite W;eexists;exists [];now rewrite ScopeBoundaries.append_nil.
+Qed.
+Definition gridDelivery source start stop b read wins wire :=
+ general b ->
+ (exists a z candidate, zone source start stop (firstRaw b) (lastRaw b) (erased b)=(a,z) /\
+     ReceiptSelection.member candidate wins /\
+     accepted read (context source start stop a z candidate) /\ wire=proposal candidate) \/
+ gridPayload b wire.
+Theorem selected_grid source start stop w b read wins wire :
+ Delivery source start stop w b read wins wire ->
+ gridDelivery source start stop b read wins wire.
+Proof.
+ intros D H. destruct D.
+ - exfalso. now apply (H _ H0).
+ - exfalso. now apply (H _ H0).
+ - left. exists a,z,t. split;[assumption|]. split.
+   + subst. apply ReceiptSelection.member_append;right;now left.
+   + auto.
+ - right. apply live_grids.
+Qed.
+Print Assumptions selected_grid.

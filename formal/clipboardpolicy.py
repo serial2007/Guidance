@@ -11,7 +11,7 @@ else:
 
 def extract_clipboard_policy():
     body=methods('editor/writingpage.h','WritingPage',
-        dict(literalTarget=1,commitFragment=3,pasteLiteral=5,insertClipboard=4,pasteText=4,acceptsTableMime=3))
+        dict(literalTarget=1,commitFragment=3,pasteLiteral=5,insertClipboard=4,pasteText=5,acceptsTableMime=3))
     raw=methods("editor/markdownsourceedit.h","MarkdownSourceEdit",dict(insertSource=3,literalTarget=1))
     extra=methods('editor/webcode.h','Markdown::WebCode',dict(sameContent=2,formatted=2))
     return render(body,raw,extra)
@@ -86,7 +86,9 @@ def render(body,raw,extra):
     expect(offered[9],("math.restore","incoming",("&","parsed"),True))
     checked(early(offered[11],("defaultValue","QString"))==("!",("sameContent","incoming","parsed")),
             "projections have to agree on content")
-    _,start,compare,result=extra["sameContent"]
+    grid,_,start,compare,result=extra["sameContent"]
+    checked(early(grid,False)==("!",("sameGrids",("&","a"),("&","b"),False)),
+            "compare every frame before matching block addresses")
     checked([(x["name"],expr(x["inner"][0])) for x in start["inner"]]==[("l",("a.begin",)),("r",("b.begin",))],
             "whole content comparison")
     expect(compare["inner"][0],("&&",("l.isValid",),("r.isValid",)))

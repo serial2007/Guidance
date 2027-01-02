@@ -652,9 +652,7 @@ public:
     const int row = grid.first+cell.row()+int(cell.row() > 0);
     const int at = index.starts.at(row);
     const auto line = source.mid(at, index.starts.at(row+1)-1-at);
-    auto cells = SourceFormat::tableCells(line,grid.columns);
-    if (cells.size()+1 == grid.columns && SourceFormat::trailingEmptyCell(line))
-      cells.append({int(line.lastIndexOf(u'|'))+1, int(line.size())});
+    const auto cells = SourceFormat::tableCells(line,grid.columns);
     if (cells.size() != grid.columns) return {};
     auto [left, right] = cells.at(cell.column());
     const int padding = left;

@@ -80,6 +80,7 @@ Theorem column_positions n xs:xs<>[] ->length xs=n ->enclosed xs ->
 Proof.
  intros N <- E. unfold columnsOf. rewrite framed.
  change (pipeIn (124::packFields xs)) with true. cbn iota.
+ unfold openTail at 1;cbn [headIs Nat.eqb andb negb].
  change (splitFields (124::packFields xs)) with (rawFields 0 1 1 (packFields xs)).
  destruct xs as [|x xs];[contradiction|].
  rewrite required_edges by exact E. exact (fields (x::xs) [124]).
@@ -150,19 +151,24 @@ Proof.
    + change (45::hideBars n (copies k 45++[dash r]++124::packFields (map rule cs))=
           45::copies k 45++[dash r]++124::packFields (map rule cs)). now rewrite IHk.
 Qed.
-Theorem divider_shape cs:ruleColumns (columnsOf 0 (divider cs))=Some (map alignment cs).
+Theorem divider_shape cs:ruleColumns (columnsOf 0 (divider cs))=
+ match cs with []=>None | _=>Some (map alignment cs) end.
 Proof.
  rewrite bars. unfold columnsOf. rewrite framed.
  change (pipeIn (124::packFields (map rule cs))) with true. cbn iota.
+ unfold openTail at 1;cbn [headIs Nat.eqb andb negb].
  unfold gridChoice. rewrite visible_rule.
  change (splitFields (124::packFields (map rule cs))) with
     (rawFields 0 1 1 (packFields (map rule cs))).
  assert (A:enclosed (map rule cs)).
  { induction cs;[exact I|exact (conj (inside_rule _) IHcs)]. }
- change (ruleColumns (map (fieldText (124::packFields (map rule cs)))
-   (rawFields 0 1 1 (packFields (map rule cs))))=Some (map alignment cs)).
- rewrite physical_fields by assumption. pose proof (fields (map rule cs) [124]) as J. cbn [app length] in J. rewrite J. clear J.
- clear A. induction cs as [|c cs IH];[reflexivity|].
+ rewrite physical_fields by assumption.
+ destruct cs as [|c cs];[reflexivity|].
+ change (ruleColumns (map (fieldText (124::packFields (map rule (c::cs))))
+   (layoutFields 0 1 (map rule (c::cs))))=Some (map alignment (c::cs))).
+ pose proof (fields (map rule (c::cs)) [124]) as J. cbn [app length] in J. rewrite J. clear J.
+ clear A. generalize (c::cs). intro specs. induction specs as [|c0 specs IH];[reflexivity|].
+ clear c cs. rename c0 into c.
  cbn [map ruleColumns]. rewrite IH.
  assert (R:strip (rule c)=rule c) by (destruct c as [[w l] r];apply unpad;now destruct l,r).
  rewrite R,rule_exact. reflexivity.

@@ -1,169 +1,290 @@
-"""From linked SSA to a closed graph, and from its two types to an inverse.
+"""Translate LLVM operations, never a list of business obligations.
 
-No examples, user-supplied gap list, business predicates or old lemma
-inventory enter this generator. Composition.v checks the computed index.
+The bytecode is a compact, length-prefixed stream and an offset table.
+Every direct call refers to its linked body. There is no replacement
+handler for an unknown effect. Keep the original row for every stop.
 """
-import json
+from collections import Counter
 from pathlib import Path
+import json
+import gzip
 
 
-def number(n):
-    n = int(n)
-    if n < 0:
-        raise ValueError(n)
-    if n == 0:
-        return "N0"
-    result = "xH"
-    for bit in bin(n)[3:]:
-        result = ("(xO " if bit == "0" else "(xI ") + result + ")"
-    return "(Npos " + result + ")"
-
-
-def seq(values):
-    items = list(values)
-    return "(" + "::".join([*items, "nil"]) + ")"
+INTRINSICS = {
+    "llvm.lifetime.start.p0":"start_life", "llvm.lifetime.end.p0":"end_life",
+    "llvm.memcpy.p0.p0.i64":"copy", "llvm.memmove.p0.p0.i64":"move",
+    "llvm.memset.p0.i64":"fill", "llvm.assume":"assume",
+    "llvm.expect.i64":"expect","llvm.expect.i1":"expect",
+    "llvm.trap":"trap",
+    **{f"llvm.{op}.{width}":tag for width in ("i32","i64") for op,tag in (
+        ("uadd.with.overflow","uadd_overflow"), ("umul.with.overflow","umul_overflow"),
+        ("ctlz","ctlz"),("cttz","cttz"))},
+}
+PURE = set("add sub mul sdiv udiv urem srem shl ashr lshr and xor or zext sext trunc "
+           "ptrtoint inttoptr select unreachable resume ret phi br switch extractvalue "
+           "insertvalue".split())
+MASK=(1<<32)-1
 
 
 def operand(v):
+    width=v["bits"]
     if "reg" in v:
-        return "(reg " + number(v["reg"]) + ")"
-    if not 0 <= int(v["bits"]) < 1 << v["width"]:
-        raise ValueError(v)
-    return "(bits " + number(v["bits"]) + ")"
+        return [0,width,v["reg"],0]
+    if "global" in v:
+        return [2,width,v["global"],v.get("delta",0)]
+    if "int" in v:
+        value=int(v["int"])
+        if value < 0 or value.bit_length()>width or value.bit_length()>64:
+            raise ValueError("Unrepresentable LLVM constant")
+        return [1,width,value & MASK,value >> 32]
+    if v.get("constant","").endswith(" poison"):
+        return [3,width,0,0]
+    return None
 
 
-def instruction(i):
-    op, s = i["operation"], i["ssa"]
-    args = list(map(operand, s["operands"]))
-    target = number(s["id"])
-    if op == "phi":
-        pairs = seq(f"({number(k)}, {v})" for k,v in zip(s["incoming"],args,strict=True))
-        return f"Merge {target} {pairs}"
-    if op == "select" and "select i1 " in i["ir"]:
-        cond,yes,no = args
-        return f"Select {target} {cond} {yes} {no}"
-    if op == "icmp" and s.get("predicate") in ("eq","ne"):
-        a,b = args
-        same = "true" if s["predicate"] == "eq" else "false"
-        return f"Compare {target} {same} {a} {b}"
-    if op == "br":
-        if not args:
-            return "Advance"
-        cond, = args
-        return f"Branch {cond}"
-    if op == "switch":
-        cond, = args
-        cases = seq(number(v["bits"]) for v in s["cases"])
-        return f"Dispatch {cond} {cases}"
-    if op == "ret" and not args:
-        return "Finish"
-    return f"Primitive {number(s['op'])} {target} {seq(args)}"
+def constant(value,bits=64):
+    return {"int":value % (1<<bits),"bits":bits}
 
 
-def propagate(blocks):
-    """Backward least fixed point over the CFG, no trace unrolling."""
-    from collections import deque
-    predecessors = [[] for _ in blocks]
-    for block in blocks:
-        for target in block["successors"]:
-            predecessors[target].append(block["rank"])
-    pending = deque(b["rank"] for b in blocks if b["exit"])
-    needed, marked = set(), set()
-    while pending:
-        i = pending.popleft()
-        if blocks[i]["cut"]:
-            marked.add(i)
-        elif i not in needed:
-            needed.add(i)
-            pending.extend(predecessors[i])
-    return sorted(needed), marked
+def lower(r, functions):
+    op=r["op"]
+    args=list(r["args"])
+    succ=r["next"]
+    x=y=z=0
+    why=None
+    if r.get("vector"):
+        why="unsupported vector semantics"
+    elif op in ("call","invoke"):
+        normal=succ[0] if op=="invoke" else r["pc"]+1
+        landing=succ[1]+1 if op=="invoke" else 0
+        if r.get("bundles") or r.get("musttail"):
+            why="nonstandard call ABI"
+        elif r["mode"]=="qt":
+            c=r["contract"]
+            def descriptor(a):
+                flags=sum(int(a.get(key,False))<<i for i,key in
+                          enumerate(("nonnull","defined","sret","returned","readonly")))
+                return [flags,a["bytes"],a["align"],0]
+            flags=sum(int(c[key])<<i for i,key in enumerate(("nounwind","noreturn","readonly")))
+            fields=descriptor(c["result"])
+            fields[3]=flags
+            for value,desc in zip(args,c["params"],strict=True):
+                data=operand(value)
+                if data is None:
+                    why="unsupported Qt operand "+value["constant"][:100]
+                    break
+                fields.extend(descriptor(desc)+data)
+            if not why:
+                return "qt",[r["block"],r["dst"],r["bits"],c["symbol"],normal,landing,*fields],None
+        elif r.get("standardFree") and op=="call":
+            op="free"
+        elif r["mode"]=="indirect":
+            op="indirect"
+            x,y,z=r["signature"],normal,landing
+            args.insert(0,r["address"])
+        elif r["mode"]=="direct":
+            fn=functions[r["target"]]
+            if fn["variadic"] or len(fn["inputs"])!=len(args):
+                why="variable or mismatched arguments"
+            else:
+                x,y,z=fn["entry"],normal,landing
+                if [v["reg"] for v in fn["inputs"]]!=list(range(1,len(args)+1)):
+                    raise ValueError("nonconsecutive formal registers")
+        elif r["mode"]=="intrinsic" and r["callee"] in INTRINSICS:
+            op=INTRINSICS[r["callee"]]
+            x=normal
+        else:
+            why=r["mode"]+" "+r["callee"]
+    elif op=="alloca":
+        if "stride" not in r:
+            why="scalable allocation"
+        else:
+            x,y=r["stride"],r["align"]
+    elif op=="atomicrmw":
+        if (r["action"] in ("add","sub","or","xchg") and not r["volatile"] and
+                r["system"] and r["bits"] in (8,16,32,64) and r["ordering"] in (2,4,5,6,7)):
+            op="rmw_"+r["action"]
+            x,y=r["align"],r["ordering"]
+        else:
+            why="unsupported atomic read-modify-write"
+    elif op in ("load","store"):
+        if r["ordered"]:
+            w=r["bits"] if op=="load" else args[0]["bits"]
+            orders=(2,4,7) if op=="load" else (2,5,7)
+            if r["ordering"] in orders and not r["volatile"] and r["system"] and w in (8,16,32,64):
+                op="atomic_"+op
+                y=r["ordering"]
+            else:
+                why="unsupported atomic or volatile access"
+        x=r["align"]
+    elif op=="getelementptr":
+        if "displacement" not in r:
+            why="nonlinear layout"
+        else:
+            args=[args[0],constant(r["displacement"])]
+            for item in r["terms"]:
+                args.extend((item["arg"],constant(item["stride"])))
+            x=int(r["bounds"])
+    elif op=="icmp":
+        if "predicate" not in r:
+            # Only equality/inequality of ordinary lowered pointers is
+            # modeled. The exporter supplies their actual predicate.
+            why="pointer comparison without predicate"
+        else:
+            op="cmp_"+r["predicate"]
+    elif op in ("insertvalue","extractvalue"):
+        x,y=r["shift"],r["fieldBits"]
+    elif op=="landingpad":
+        if r["clauses"] or not r["cleanup"]:
+            why="exception matching personality"
+    elif op=="switch":
+        x=succ[0]
+        args=[args[0]]
+        for v,target in zip(r["cases"],succ[1:],strict=True):
+            args.extend((v,constant(target)))
+    elif op=="phi":
+        args=[v for pair in zip(map(constant,r["incoming"]),args,strict=True) for v in pair]
+    elif op=="br":
+        x=succ[0]
+        y=succ[-1]
+    elif op in PURE:
+        x=int(r.get("nsw",False))+2*int(r.get("nuw",False))+4*int(r.get("exact",False))
+    else:
+        why="unsupported LLVM instruction "+op
+    fields=[]
+    for v in args:
+        data=operand(v)
+        if data is None:
+            why=why or ("constant "+v["constant"][:120])
+            break
+        fields+=data
+    if why:
+        # No value, branch choice or continuation is invented here.
+        # The address identifies the entire unmodified instruction in IR.
+        op="suspend"
+    return op,[r["block"],r["dst"],r["bits"],x,y,z,*fields],why
 
 
-def generate(ir, directory):
-    terms = ["From Corelib Require Import Lists.ListDef Numbers.BinNums.",
-             "Require Import SSA Composition Locality."]
-    cuts = []
-    primitives = []
-    labels = ["ProducerDomain"]
-    for side, name, tag in [("encode","writer","ReaderDomain"),("decode","reader","Fibre")]:
-        data = ir[side]
-        blocks = data["blocks"]
-        if not blocks:
-            raise ValueError(f"missing {side} body")
-        needed, marked = propagate(blocks)
-        names, selected = [], []
-        if 0 in needed:
-            selected.append(f"({number(0)},0)")
-            labels.append(f"({tag} ({number(0)},0))")
-            cuts.append(dict(side=side,block=0,offset=0,kind=tag,source="",ir="entry, no later contact"))
-        for rank,b in enumerate(blocks):
-            inst = b["instructions"]
-            succ = b["successors"]
-            if b["rank"]!=rank or not inst or any(k<0 or k>=len(blocks) for k in succ):
-                raise ValueError((side,rank,"invalid CFG"))
-            if b["exit"] != (inst[-1]["operation"]=="ret") or (b["exit"] and succ):
-                raise ValueError((side,rank,"invalid return"))
-            code = []
-            contacts = []
-            for offset,i in enumerate(inst):
-                op = instruction(i)
-                code.append("("+op+")")
-                if i["channel"]:
-                    contacts.append(offset)
-                if op.startswith("Primitive "):
-                    primitives.append({"side":side,"block":rank,"offset":offset,
-                        "source":i["source"],"op":i["operation"],"callee":i.get("callee","")})
-            if bool(contacts) != b["cut"]:
-                raise ValueError("inconsistent contact summary")
-            terminal = str(b["exit"]).lower()
-            contact = f"(Some {contacts[-1]})" if contacts else "None"
-            key = f"{name}_{rank}"
-            names.append(key)
-            terms.append(f"Definition {key}:=node {number(rank)} {seq(code)} {contact} "
-                         f"{terminal} {seq(number(v) for v in succ)}.")
-            if rank in marked:
-                offset=contacts[-1]
-                selected.append(f"({number(rank)}, {offset})")
-                step=inst[offset]
-                labels.append(f"({tag} ({number(rank)}, {offset}))")
-                cuts.append(dict(side=side,block=rank,offset=offset,kind=tag,
-                                 source=step["source"],ir=step["ir"].strip()))
-        terms.append(f"Definition {name}:Program:={seq(names)}.")
-        site_terms=[f"({number(x['block'])}, {x['offset']})" for x in primitives if x["side"]==side]
-        groups=[seq(site_terms[i:i+80]) for i in range(0,len(site_terms),80)]
-        terms.append(f"Definition {name}_domain:list Site:=" + "++".join(groups or ["nil"]) + ".")
-        terms.append(f"Theorem {name}_index:domain {name}={name}_domain. Proof. vm_compute. reflexivity. Qed.")
-        terms.append(f"""Theorem {name}_support {{A B:Type}} (m:Machine A B) a b addr s previous exit_ answer:
- same m a b {name}_domain ->
- (Flow {name} m a addr s previous exit_ answer <->Flow {name} m b addr s previous exit_ answer).
-Proof. rewrite <-{name}_index. apply all_lengths. Qed.
-Print Assumptions {name}_support.""")
-        require = seq(f"({number(k)},0)" for k in needed)
-        terms.extend([f"Definition {name}_cut:=boundary (fun i=>listed (i,0) {require}) {seq(selected)}.",
-                      f"Theorem {name}_edges: checked {name} {name}_cut=true.",
-                      "Proof. vm_compute. reflexivity. Qed."])
-    terms.append(f"Definition residuals:list Gap:={seq(labels)}.")
-    terms.append("""
-Theorem generated_index:remaining writer_cut reader_cut=residuals.
-Proof. vm_compute. reflexivity. Qed.
-Section Codec.
-Context {D W:Type} (encode:Machine D W) (decode:Machine W D).
-Theorem coverage:
- target writer reader encode decode <->
- forall g,member g residuals ->obligation writer reader encode decode g.
-Proof. rewrite <-generated_index. exact (exact_cover _ _ _ _ _ _ writer_edges reader_edges). Qed.
-Theorem counterexample_location (X:Type) (C:X->D) x:
- violation writer reader encode decode (C x) ->
- exists g, Failure writer reader encode decode (C x) g /\\ member g residuals /\\
-           ~obligation writer reader encode decode g.
-Proof. rewrite <-generated_index. apply (locate _ _ _ _ _ _ writer_edges reader_edges). Qed.
-End Codec.
-Print Assumptions coverage.
-Print Assumptions counterexample_location.
-""")
-    (directory/"NativeCodec.v").write_text("\n".join(terms))
-    (directory/"primitives.json").write_text(json.dumps(primitives,indent=1)+"\n")
-    result = [{"side":"encode","kind":"ProducerDomain",
-               "symbol":ir["encode"]["symbol"],"block":0}, *cuts]
-    (directory/"residuals.json").write_text(json.dumps(result,indent=1)+"\n")
-    return result, primitives
+def varint(n):
+    if not 0<=n<=MASK:
+        raise ValueError(n)
+    a=bytearray()
+    while n>=32:
+        a.append(72+(n&31))
+        n>>=5
+    a.append(40+n)
+    return a
+
+
+def address(n):
+    if not 0<=n<1<<30:
+        raise ValueError(n)
+    return bytes(40+((n>>(5*i))&31) for i in range(6))
+
+
+def literal(data):
+    # Codes 40..103 avoid quote, line breaks and non-ASCII input.
+    return '"'+data.decode('ascii')+'"%pstring'
+
+
+def translate(graph, out):
+    functions={}
+    slots=[]
+    with graph.open() as lines:
+        for line in lines:
+            obj=json.loads(line)
+            if "table" in obj:
+                slots.append(obj)
+            if "function" in obj:
+                functions[obj["function"]]=obj
+    kinds={}
+    text=bytearray()
+    pointers=bytearray()
+    tally=Counter()
+    boundaries=[]
+    endpoints=[]
+    contracts={}
+    origins=Counter()
+    count=0
+    # These names select the comparison against the preceding artifact
+    # only. Neither reachability nor lowering depends on their presence.
+    before=("_ZN8Markdown5writeEP13QTextDocumentbb",
+            "_ZN8Markdown4readEP13QTextDocument7QStringRKSt8functionIFviEEPKNS_11SourceLinesE")
+    with graph.open() as lines, gzip.open(out/"ir.jsonl.gz","wt",compresslevel=4) as sink:
+        for line in lines:
+            r=json.loads(line)
+            if "function" in r:
+                sink.write(line)
+                fn=r
+                block=-1
+                rank=-1
+                continue
+            if "op" not in r:
+                sink.write(line)
+                continue
+            if r["pc"]!=count:
+                raise ValueError("missing or repeated instruction")
+            if block!=r["block"]:
+                block=r["block"]
+                rank+=1
+            op,data,reason=lower(r,functions)
+            if op=="qt":
+                c=r["contract"]
+                origin=c["origin"]
+                origins["header" if origin.startswith("/") else "export"]+=1
+                contracts.setdefault(c["symbol"],dict(name=r["callee"],origin=origin,calls=[]))["calls"].append(count)
+            tag=kinds.setdefault(op,len(kinds)+1)
+            r["reduction"]={"offset":len(text),"op":op,"fields":data,"reason":reason}
+            sink.write(json.dumps(r,separators=(",",":"))+"\n")
+            pointers.extend(address(len(text)))
+            text.extend(varint(len(data)+1))
+            text.extend(varint(tag))
+            for v in data:
+                text.extend(varint(v))
+            tally[op]+=1
+            if reason or fn["symbol"] in before:
+                entry=dict(pc=count,owner=fn["symbol"],block=rank,offset=count-block,
+                           source=r["location"],op=r["op"],callee=r.get("callee",""),transfer=op,reason=reason)
+                if reason:
+                    boundaries.append(entry)
+                if fn["symbol"] in before:
+                    entry["side"]="encode" if fn["symbol"]==before[0] else "decode"
+                    endpoints.append(entry)
+            count+=1
+    if not functions or functions[1]["entry"]!=0 or not count:
+        raise ValueError("empty program")
+    if len(pointers)!=count*6:
+        raise ValueError("lost PC")
+    (out/"boundaries.json").write_text(json.dumps(boundaries,indent=1)+"\n")
+    (out/"endpoints.json").write_text(json.dumps(endpoints,indent=1)+"\n")
+    (out/"qt-contracts.json").write_text(json.dumps(contracts,indent=1)+"\n")
+    (out/"opcodes.json").write_text(json.dumps(kinds,indent=1)+"\n")
+    src=["From Corelib Require Import Numbers.Cyclic.Int63.PrimInt63 Strings.PrimString.",
+         "Require Import Code Memory Semantics Contracts Derivation.",
+         "Local Open Scope uint63_scope.",
+         f"Definition dictionary (n:int):Tag :="]
+    for op,tag in kinds.items():
+        if not op.replace("_","").isalnum():
+            raise ValueError(op)
+        src.append(f" if PrimInt63.eqb n {tag} then Op_{op} else")
+    src.extend([" Op_invalid.","Definition linked_slots:list Relocation:="])
+    for slot in slots:
+        target=functions[slot["target"]]["entry"]
+        src.append(" relocation {table} {offset} {address} {signature} ".format(**slot)+f"{target} ::")
+    src.extend([" nil.",f"Definition offsets:PrimString.string:={literal(pointers)}.",
+                f"Definition stream:PrimString.string:={literal(text)}.",
+                f"Definition image:=program {count} offsets stream dictionary linked_slots.",
+                "Definition entry_goal:=derive image.",
+                "Definition raw_conditions:=conditions image.",
+                "Definition obligations:=at_address image.",
+                "Definition instruction_reduction:=specialize_all image.",
+                "Definition missing_semantics:=blocked image.",
+                "Definition qt_requirements:=qt_reduction image.",
+                "Definition qt_exception_rule:=respects_nounwind.",
+                "Definition coverage:=exact image.",
+                "Definition locate:=counterexample image.",
+                "Print Assumptions coverage.","Print Assumptions locate.",
+                "Print Assumptions qt_requirements.","Print Assumptions instruction_reduction.","Print Assumptions missing_semantics."])
+    (out/"NativeCodec.v").write_text("\n".join(src)+"\n")
+    return dict(qt_functions=len(contracts),qt_origins=dict(origins),functions=len(functions),slots=len(slots),instructions=count,operations=dict(tally),
+                suspended=len(boundaries),entry=functions[1]["symbol"],bytes=len(text))

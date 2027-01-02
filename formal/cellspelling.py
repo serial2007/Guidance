@@ -22,14 +22,13 @@ def source(m):
     gate = unique(stmt for stmt in m["bodyGapSpelling"] if any(
         x.get("referencedDecl",{}).get("name")=="serializeCellSlice" for x in walk(stmt)))
     test, block = gate["inner"]
-    expect(test,"cell")
-    owner, local=block["inner"]
-    expect(init(owner,"field"),("cell.cellAt","after"))
+    expect(test,"singleCell")
     end=("+","after","added")
-    expect(local["inner"][0],("&&",("field.isValid",),("inside","after",end,
-           ("field.firstPosition",),("field.lastPosition",))))
-    value, separate, write=local["inner"][1]["inner"]
-    expect(init(value,"value"),("serializeCellSlice","cell","field","after",end,
+    expect(init(m["bodyGapSpelling"][9],"current"),("if","cell",("cell.cellAt","after"),("rect",)))
+    expect(init(m["bodyGapSpelling"][10],"singleCell"),("&&",("current.isValid",),
+           ("inside","after",end,("current.firstPosition",),("current.lastPosition",))))
+    value, separate, write=block["inner"]
+    expect(init(value,"value"),("serializeCellSlice","cell","current","after",end,
                                   "this.page.pureMarkdown","Entity"))
     expect(separate["inner"][0],("!",("verbatim","first")))
     expect(separate["inner"][1],("operator=","value",("isolateCellMarkup","source","left","right",

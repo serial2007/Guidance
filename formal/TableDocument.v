@@ -157,7 +157,10 @@ Lemma as_header cs x:cs<>[] ->length x=length cs ->
  headerShape (line (rowText x)) (line (divider cs))=Some (map alignment cs,codes x).
 Proof.
  intros N K. unfold headerShape. cbn [ordinary line permitsGrid roleAt continuesGrid andb SourceBlocks.payload].
- rewrite divider_shape. assert (A:length (map alignment cs)=length x) by now rewrite RowIntervals.map_length.
+ rewrite divider_shape.
+ assert (K0:(match cs with []=>None | _=>Some (map alignment cs) end)=Some (map alignment cs))
+   by (destruct cs;[contradiction|reflexivity]).
+ rewrite K0. assert (A:length (map alignment cs)=length x) by now rewrite RowIntervals.map_length.
  assert (B:x<>[]) by (apply (arity_positive cs);assumption).
  destruct cs;[contradiction|]. cbn [map] in A|-*. rewrite A,read_row,codes_length,self_equal by assumption.
  reflexivity.
@@ -168,7 +171,7 @@ Proof.
  intros N K. assert (B:x<>[]) by (apply (arity_positive cs);assumption).
  unfold dataFields. cbn [ordinary line roleAt continuesGrid andb SourceBlocks.payload].
  rewrite RowIntervals.map_length,<-K,read_row,codes_length,self_equal by assumption.
- unfold ScopeProgram.fieldCount. rewrite self_equal. destruct x;[contradiction|reflexivity].
+ reflexivity.
 Qed.
 Lemma as_data_rows refs cs xs:cs<>[] ->rectangular (length cs) xs ->
  remaining refs (blocks (map alignment cs) (map line (rows xs)))=Some (map (map wanted) xs).

@@ -58,6 +58,17 @@ const data=/*PROOF_DATA*/;
 const byId=id=>document.getElementById(id), proofs=data.proofs, keys=Object.keys(proofs);
 const roots=[
  ['统一入口',data.root,'同一条历史上检查版本、显示和预先声明的语义操作。失败分支定位首个不符。原生调用归入操作域和意图来源仍需证据。'],
+ ['编号角色','NumberedSurface.at_position','按操作前的段落头位置约束编号。普通十进制项另从编码结果推导解码角色。'],
+ ['输入范围','InputIntent.unchanged_frames','输入、删除、编号和改样式动作均不能替换表框向量。结构化粘贴有独立的输入类型。'],
+ ['粘贴结构','PasteIntent.has_grid','从输入中的矩阵出发，推出表框存在并保留对齐和单元格归属。'],
+ ['接缝构造','PasteIntent.constructive','规范片段与旧版本两侧满足边界条件时，推导发布结果及其重读。'],
+ ['跨格写入','RecoveryWindow.crosses_cell','操作越过首格时，两个单元格快捷分支都不能接收整次输入。'],
+ ['整表恢复','RecoveryWindow.selected_grid','核对匹配候选，或在恢复片段中找到完整矩阵的编码。'],
+ ['异常行','ReopenIntent.no_new_E','旧版本无异常时，接纳的正文写入在冷启动解释下不会新增异常行。'],
+ ['矩阵无异常','GridReopen.no_diagnostic','对规范域内的独立矩形表，从编码器构造推出作用域扫描没有异常，不需要预设审计通过。'],
+ ['字号来源','Typography.same_inputs','同一逻辑字符上的文字字号与代码角色共同决定显示请求。'],
+ ['字体解析','Typography.measure_code','代码字体已解析时，保留的普通文字字体队列不能接管度量。'],
+ ['混排行高','Typography.tallest','给出文字测量值后，行高基数取各片段的最小公共上界。'],
  ['删除换行','IntentTrace.no_reclassification','仅选择段落分隔符时，任何幸存位置从代码变成正文或反向迁移都使语义检查不成立。'],
  ['操作前提','IntentTrace.first','回溯第一次表面不一致或操作效果不符，并保留已经通过的前缀。'],
  ['粘贴授权','IntentTransfer.native','从有方向的原文选区、输入内容和接缝，推导发布后的两侧、内容及重新解码。'],

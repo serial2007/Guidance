@@ -351,28 +351,40 @@ public:
 
 QString quoteCode(const QString &literal) { return InlineCode::write(literal,true,true); }
 
+// A complete table is encoded from its cells and column semantics. The
+// range writer and document writer share this operation, including the
+// first/last cell where an inline-only writer would discard the frame.
+QString writeGridOwner(QTextTable *table, bool pure) {
+  return writeTable(table, [pure](const QTextBlock &block, QChar column) {
+    return InlineWriter(block, pure, true).render(block, column);
+  });
+}
+
 static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool inCell, bool afterTable,
-                             bool complete=true, bool attachStyles=true) {
+                             bool complete=true, bool attachStyles=true, const CutSequence *cuts=nullptr) {
   BlockWriter writer;
   if (afterTable) writer.appendTable({});
+  if (cuts) writer.appendEdge(cuts->before);
   QList<QTextTable *> grids;
   for (auto b = first; b.isValid() && b.position() <= last.position(); b = b.next()) {
     if (auto *table = QTextCursor(b).currentTable()) {
       grids.append(table);
-      writer.appendTable(writeTable(table, [&](const QTextBlock &block, QChar column) {
-        return InlineWriter(block, pure, true).render(block, column);
-      }));
+      writer.appendTable(writeGridOwner(table, pure));
       b = table->lastCursorPosition().block();
     } else {
       writer.append(b, InlineWriter(b, pure, inCell).render(b));
     }
   }
-  writer.finish(complete);
+  if (cuts) {
+    writer.appendEdge(cuts->after);
+    writer.finishInterval();
+  } else writer.finish(complete);
   if (attachStyles && !pure && !grids.isEmpty()) TableCss::insert(writer.result, grids);
   return writer.result;
 }
 QString write(QTextDocument *doc, bool pure, bool inCell) {
-  if (doc->isEmpty() && bodyLine(doc->begin())) return {};
+  // Empty glyph content cannot establish structural emptiness.
+  // BlockWriter already emits nothing for an empty root paragraph.
   return writeSequence(doc->begin(),doc->lastBlock(),pure,inCell,false);
 }
 // Preserve semantic fragment properties, never Qt's synthesized HTML.
@@ -390,6 +402,9 @@ QString writeInlineSlice(const QTextBlock &block, int start, int stop, bool pure
   }
   const auto row=slice.begin();
   return InlineWriter(row,pure,false).render(row);
+}
+QString writeInterval(QTextBlock first, QTextBlock last, bool pure, const CutSequence &cuts) {
+  return writeSequence(first,last,pure,false,false,false,false,&cuts);
 }
 QString writeOwner(QTextBlock first, QTextBlock last, bool pure) {
   return writeSequence(first,last,pure,false,false,false,false);

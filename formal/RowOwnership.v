@@ -59,21 +59,12 @@ Theorem arity_conflict p a tail :
  let s:=trim (payload p) in let fs:=columnsOf (length a) (payload p) in
  (headIs (Nat.eqb 124) s=true \/ 1<length fs) ->
  length fs<>length a ->
- (trailingEmpty s=true -> length fs<>length a-1) ->
  SourceBlocks.blocks a (p::tail)=entry p (TableFault a) []::SourceBlocks.blocks a tail.
 Proof.
- intros NE O C s fs candidate wrong short.
+ intros NE O C s fs candidate wrong.
  assert (A:isEmpty a=false) by (destruct a;[contradiction|reflexivity]).
- assert (F:fieldCount (length a) (length fs) (trailingEmpty s)=false).
- { unfold fieldCount.
-   destruct (Nat.eqb (length a) (length fs)) eqn:D.
-   - apply eqb_true in D. symmetry in D. contradiction.
-   - destruct (trailingEmpty s) eqn:T.
-     + specialize (short eq_refl).
-       destruct (Nat.eqb (length fs) (length a-1)) eqn:Q.
-       * apply eqb_true in Q. contradiction.
-       * now destruct (Nat.leb 1 (length a)),(Nat.ltb 0 (length fs)).
-     + now destruct (Nat.ltb 0 (length fs)). }
+ assert (F:Nat.eqb (length a) (length fs)=false).
+ { destruct (Nat.eqb (length a) (length fs)) eqn:D;[apply eqb_true in D;congruence|reflexivity]. }
  assert (R:repairRow (length fs) (headIs (Nat.eqb 124) s)=true).
  { unfold repairRow. destruct candidate as [H|H].
    - now rewrite H.
@@ -91,8 +82,7 @@ Proof.
  intros NE O C fs size.
  assert (A:isEmpty a=false) by (destruct a;[contradiction|reflexivity]).
  cbn [SourceBlocks.blocks]. rewrite A. unfold dataFields. rewrite O,C.
- cbn [andb]. fold fs. rewrite size. unfold fieldCount.
- rewrite self_equal. destruct a;[contradiction|reflexivity].
+ cbn [andb]. fold fs. rewrite size,self_equal. destruct a;[contradiction|reflexivity].
 Qed.
 Print Assumptions arity_conflict.
 Print Assumptions matching_arity.

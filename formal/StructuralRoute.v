@@ -6,7 +6,7 @@ Require Import EditRender Kernel Operations Rendering NativeEdit StringEditor
 Set Implicit Arguments.
 
 Definition visibleGrid pure t :=
- (alignment t,if pure:bool then [] else layout t).
+ (gridKey t,if pure:bool then [] else layout t).
 Lemma grid_keys pure xs ys :
  sameGrids pure xs ys=true <-> map (visibleGrid pure) xs=map (visibleGrid pure) ys.
 Proof.
@@ -16,9 +16,9 @@ Proof.
    apply equal_iff in A. apply IH in R. rewrite R.
    unfold visibleGrid. rewrite A. destruct pure;[reflexivity|].
    cbn [orb] in L. apply equal_iff in L. now rewrite L.
- - intro E. unfold visibleGrid in E. injection E as A B R. apply andb_iff. split;[|now apply IH].
+ - intro E. unfold visibleGrid in E. injection E as Y X A B R. apply andb_iff. split;[|now apply IH].
    apply andb_iff.
-   split;[now apply equal_iff|]. destruct pure;[reflexivity|]. now apply equal_iff.
+   split;[apply equal_iff;unfold gridKey;now rewrite Y,X,A|]. destruct pure;[reflexivity|]. now apply equal_iff.
 Qed.
 
 Definition agreesWith pure a b :=

@@ -36,7 +36,7 @@ Definition fields pure verbatim a :=
  flag (math a)::flag (image a)::flag (link a)::
   Some (reading a)::Some (rubyStyle a)::Some (target a)::Some (title a)::
   active (negb (orb pure verbatim)) (css a)::
-  active (math a) (tex a)::active (math a) [bit (display a)]::active styledMath (pointSize a)::
+  active (math a) (tex a)::active (math a) [bit (display a)]::active (orb (negb (image a)) styledMath) (pointSize a)::
   active picture (imageName a)::active picture (alt a)::active picture (imageTitle a)::active picture (placement a)::
   active prose [bit (bold a)]::active prose [bit (italic a)]::active prose [bit (strike a)]::
   active ink [bit (underline a)]::active prose [bit (fixedPitch a)]::
@@ -116,3 +116,23 @@ Proof.
  exact (fragment_stream pure x y a b fs gs K).
 Qed.
 Print Assumptions all_attributes.
+
+(* Unlike presentation CSS, a text size is checked in every mode and
+   on every verbatim run. Absence is encoded independently of the
+   inherited display value. *)
+Theorem text_size pure verbatim a b :
+ image a=false ->
+ fields pure verbatim a=fields pure verbatim b ->
+ image b=false /\ pointSize a=pointSize b.
+Proof.
+ intros A. unfold fields,flag,active. rewrite A.
+ destruct (image b);cbn [bit negb orb];[discriminate|].
+ intro H. split;[reflexivity|]. injection H. intros. assumption.
+Qed.
+Theorem text_size_key pure verbatim a b :
+ image a=false ->pointSize a<>pointSize b ->
+ key pure verbatim a<>key pure verbatim b.
+Proof.
+ intros I D E. apply no_collision in E. exact (D (proj2 (text_size _ _ _ _ I E))).
+Qed.
+Print Assumptions text_size_key.

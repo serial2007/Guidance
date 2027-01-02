@@ -10,6 +10,10 @@ import re
 from pathlib import Path
 import shlex
 import subprocess
+if __package__:
+    from . import provenance
+else:
+    import provenance
 
 ROOT = Path(__file__).resolve().parents[1]
 # Match the release build, including Qt overloads selected before C++20
@@ -34,6 +38,8 @@ def declaration(qualified, complete=False):
         raw = raw.lstrip()
         node, end = json.JSONDecoder().raw_decode(raw)
         if not complete or node.get("completeDefinition"):
+            if node.get("kind") in ("FunctionDecl", "CXXMethodDecl"):
+                provenance.observe(ROOT/"src/document/edit.h", node, qualified)
             return node
         raw = raw[end:]
     raise ValueError(qualified)

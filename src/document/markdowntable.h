@@ -36,7 +36,9 @@ QString writeTable(QTextTable *table, Inline render) {
   for (int row = 0; row < table->rows(); ++row) {
     QStringList fields(table->columns());
     const auto head=table->cellAt(row,0).firstCursorPosition().block();
-    if (literalTableRow(head)) {
+    // A promoted row must participate in the header grammar. Preserve
+    // its spelling as a quoted field, never replace the divider with it.
+    if (row>0 && literalTableRow(head) && table->cellAt(row,0).columnSpan()==table->columns()) {
       literal.insert(row,head.text());
       rows.append(std::move(fields));
       continue;

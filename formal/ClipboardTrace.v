@@ -32,12 +32,12 @@ Definition envelope self lo hi maximum first last pre post protect wave observed
  DirectPaste.input self lo hi
    (ClipboardDelivery.surround pre post (storage protect wave observed)) maximum first last.
 
-Theorem inserted_occurrence p limit cap ceiling read survey base start final history rest m point
+Theorem inserted_occurrence p limit cap ceiling read survey base start final history rest req m point
  token above below ss bs f block text lang actual self lo hi maximum first last pre post protect wave :
  let c:=ClipboardDelivery.authored f block text lang in
  observedCode token (above++c::below) ss bs (length above)=Some actual ->
  let input:=envelope self lo hi maximum first last pre post protect wave actual in
- let action:=Insert m point input in
+ let action:=Insert req m point input in
  let trace:=history++action::rest in
  AuthorityTrace.boundVersions p limit cap ceiling read survey base start trace final ->
  exists s u,let k:=length history in
@@ -64,7 +64,7 @@ Proof.
  exists s,u. cbn zeta.
  split;[exact S|]. split;[exact J|]. split;[exact T|].
  split;[exact L|]. split;[exact R|]. split;[exact Last|]. split;[exact N|].
- change (Evidence p limit cap ceiling base s (Insert m point input) u) in D.
+ change (Evidence p limit cap ceiling base s (Insert req m point input) u) in D.
  destruct D as [_ [_ [_ [X [Y [Z [F [K [G _]]]]]]]]].
  split;[exact X|]. split;[exact Y|]. split;[exact Z|].
  pose proof (proj1 (from_initial _ _ _ _ _ _ _ O)) as A. subst actual.

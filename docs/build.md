@@ -56,4 +56,4 @@ Windows 默认用 `windeployqt` 部署 Qt 和插件。若需要自行部署，�
 - [开发约定](../AGENTS.md)说明编辑、格式、渲染和视口的职责。
 - [编解码覆盖核验](codec-coverage.md) 从生产构建推导往返等式的剩余义务，独立运行 `cmake --build build --target GuidanceVerify`。
 - [形式化核验](../formal/README.md)说明怎样用 Clang 和 Rocq 复核编辑、原文归属和解析规则。[证明缺口清单](../formal/OPEN_OBLIGATIONS.md)按失效方式列出待核对的前提。现有证明覆盖部分性质，完整 Qt 操作序列仍有未证明的环节。
-- [历史问题记录](../KNOWN_ISSUES.md)保留特定版本的观察和测量条件。回归入口为 [tests/run_tests.sh](../tests/run_tests.sh)，另需 Qt Test 和 Python 3。
+- 回归入口为 [tests/run_tests.sh](../tests/run_tests.sh)，另需 Qt Test 和 Python 3。

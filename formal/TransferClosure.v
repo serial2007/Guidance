@@ -34,16 +34,16 @@ Definition every_cut :=
      outward n s /\ outward (S n) u /\ (a=Present ->u=s) /\
      Evidence p limit cap ceiling base s a u /\ notice p cap survey n s u /\
      match a with
-     | Insert _ _ cmd=>OwnerPublication.recovered (doc s) cmd (doc u)
+     | Insert _ _ _ cmd=>OwnerPublication.recovered (doc s) cmd (doc u)
      | _=>True end.
 
 Definition imports :=
- forall history rest m point token above below sites observations field block text lang
+ forall history rest req m point token above below sites observations field block text lang
     actual self lo hi maximum first last pre post protect wave,
  let c:=ClipboardDelivery.authored field block text lang in
  ClipboardTrace.observedCode token (above++c::below) sites observations (length above)=Some actual ->
  let cmd:=ClipboardTrace.envelope self lo hi maximum first last pre post protect wave actual in
- let action:=Insert m point cmd in
+ let action:=Insert req m point cmd in
  events=history++action::rest ->
  exists s u,
    Steps p limit cap ceiling start history s /\
@@ -80,11 +80,11 @@ Lemma install_at_prefix :
  AuthorityTrace.boundVersions p limit cap ceiling read survey base start events final ->
  imports.
 Proof.
- intros B history rest m point token above below sites observations field block text lang
+ intros B history rest req m point token above below sites observations field block text lang
    actual self lo hi maximum first last pre post protect wave c O cmd action E.
  rewrite E in B.
  destruct (ClipboardTrace.inserted_occurrence p limit cap ceiling read survey base start final
-   history rest m point token above below sites observations field block text lang actual self lo hi
+   history rest req m point token above below sites observations field block text lang actual self lo hi
    maximum first last pre post protect wave O B)
    as [s [u [P [J [T [L [R [_ [_ K]]]]]]]]].
  exists s,u. split;[exact P|]. split;[exact J|]. split;[exact T|].

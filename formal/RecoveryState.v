@@ -25,7 +25,13 @@ Definition describes source r i :=
  | Hidden l h wire obs=>a=l /\ z=h /\ value i=wire /\ current i=obs
  | BodyInput _ _ _ b w read windows obs=>
    current i=obs /\ value i=bodyGap source a z w b read windows /\
-   Delivery source a z w b read windows (value i)
+   Delivery source a z w b read windows (value i) /\
+   gridDelivery source a z b read windows (value i) /\
+   (forall c,firstField b=Some c ->endCell c<atStop b ->
+     let '(l,r):=zone source a z (firstRaw b) (lastRaw b) (erased b) in
+     let '(x,y):=StructuralProgram.inner l r (firstRaw b) (lastRaw b) (erased b) in
+     value i=tryAll source a z l r read windows
+        (StructuralProgram.replaceInside source a z x y (liveGap source x y w b)))
  end.
 Lemma derived source r i :
  resultOf (prepare source r) i ->
@@ -34,7 +40,9 @@ Lemma derived source r i :
 Proof.
  destruct r as [l h wire obs|p n missing b w read wins obs];[auto|].
  cbn [prepare]. destruct (recover _ _ _ _ _ _) as [a z].
- intros [E K] L R. split;[exact K|]. split;[exact E|]. rewrite E. now apply classified.
+ intros [E K] L R. split;[exact K|]. split;[exact E|]. rewrite E. pose proof (classified source (GapProgram.first i) (GapProgram.past i) w b read wins L R) as D.
+ split;[exact D|]. split;[now apply (selected_grid _ _ _ _ _ _ _ _ D)|].
+ intros c F X. exact (crosses_cell _ _ _ _ _ _ _ _ F X).
 Qed.
 Lemma ordered_at source ticket xs :forall cursor,
  authorizedInputs source ticket cursor xs ->

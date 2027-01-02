@@ -1164,7 +1164,11 @@ QList<QPair<int,int>> fieldsOf(const QString &line, bool spans) {
       start = i + 1;
     }
   }
-  if (start < text.size()) fields.append({offset+start, offset+int(text.size())});
+  // Once a row has opened, its first field exists even when both its
+  // payload and the closing edge are empty. A closing delimiter after
+  // an emitted field must never add a second, phantom field.
+  if (start < text.size() || fields.isEmpty())
+    fields.append({offset+start, offset+int(text.size())});
   return fields;
 }
 // A dollar that could close a malformed field may instead open a
@@ -1524,12 +1528,13 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
             layout.tasks.append({r, col, fields[col].left(length)});
         }
       };
+      layout.preparedFirst=int(output.size());
       recordTasks(header, 0);
       output << line << lines.at(i+1);
       ++i;
       while (i<last && context.tableContinuation(lines[i+1])) {
         const auto fields = row(lines[i+1],int(header.size()));
-        if (!ScopeKernel::fieldCount(header.size(),fields.size(),trailingEmptyCell(lines[i+1]))) break;
+        if (fields.size()!=header.size()) break;
         recordTasks(fields, i - firstRow);
         output << lines[++i];
       }
@@ -1537,6 +1542,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       // Appending a continuation must not delete either original LF.
       const int seam=i+1+int(i<last && lines.at(i+1).isEmpty());
       const bool joins = columns && seam <= last && QStringView(lines[seam]) == tableContinuation;
+      layout.preparedRows=i-firstRow;
       layout.joinsNext = joins;
       if (columns) columns->append(std::move(layout));
       if (joins) {
@@ -1582,16 +1588,12 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     ++i;
     while (i<last && context.tableContinuation(lines[i+1])) {
       auto cells = row(lines[i+1],int(header.size()));
-      // In an open-sided GFM row, MD4C still creates a final empty cell.
-      // Only the structural index needs it. Never change the source row.
-      if (!ScopeKernel::fieldCount(header.size(),cells.size(),trailingEmptyCell(lines[i+1]))) {
+      if (cells.size()!=header.size()) {
         if (!ScopeKernel::repairRow(cells.size(),tablePayload(lines[i+1]).trimmed().startsWith(u'|'))) break;
         literalRows.insert(++i);
         rows.append(QStringList(header.size()));
         continue;
       }
-      if (cells.size()+1 == header.size())
-        cells.append(QString());
       rows << cells;
       ++i;
     }
@@ -1625,18 +1627,33 @@ BlockSources blockSources(const QString &text) {
   return index;
 }
 
-QList<QPair<int, int>> tableCells(const QString &line, int expected) {
+namespace {
+// A final bar is structural exactly when the selected field scanner
+// consumed it as a boundary. Looking only at the previous backslash
+// confuses escaped backslashes and bars inside protected spans.
+bool openTail(const QString &line,const Fields &fields) {
+  if (fields.isEmpty()) return false;
+  const auto text=tablePayload(line).trimmed();
+  return !text.startsWith(u'|') && text.endsWith(u'|') &&
+         fields.last().second==text.data()-line.constData()+text.size()-1;
+}
+
+Fields selectedFields(const QString &line,int expected) {
   if (!expected) return fieldsOf(line,true);
-  // No two incomplete delimiters may consume a required separator.
-  // Only extra unescaped bars can be data, for instance in P(A|B).
-  auto fields = fieldsOf(line,false);
+  auto fields=fieldsOf(line,false);
   if (fields.size()<=expected) return fields;
-  const auto whole = wholeFields(line,fields,expected);
+  const auto whole=wholeFields(line,fields,expected);
   if (whole.size()==expected) return whole;
-  // If complete groups conflict with the declared shape, expose the
-  // oversized literal row. Do not invent a separator inside a formula.
-  if (whole.size()<expected && !trailingEmptyCell(line)) return fields;
+  if (whole.size()<expected && !openTail(line,fields)) return fields;
   return fieldsOf(line,true);
+}
+} // namespace
+
+QList<QPair<int, int>> tableCells(const QString &line, int expected) {
+  auto fields=selectedFields(line,expected);
+  if (fields.size()+1==expected && openTail(line,fields))
+    fields.append({fields.last().second+1,int(line.size())});
+  return fields;
 }
 
 QList<TableRows> tableRows(const QString &text) {

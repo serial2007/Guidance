@@ -74,7 +74,7 @@ def render(m):
              ((("this.textCursor",),"selectionStart"),)))
     expect(web["inner"][1],("mime.setHtml","content"))
     returned(rich,("this.insertClipboard","grant",("&","mime"),"Rich",("fromLocalFile","name")))
-    expect(md["inner"][1],("this.pasteText","grant","content",True,"default"))
+    expect(md["inner"][1],("this.pasteText","grant","content",True,"default","default"))
     returned(exit_,None)
     expect(text["inner"][1],("mime.setText","content"))
     returned(plain,("this.insertClipboard","grant",("&","mime"),"Plain",("defaultValue","const QUrl")))

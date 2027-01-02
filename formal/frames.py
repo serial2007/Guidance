@@ -10,9 +10,11 @@ import shlex
 import subprocess
 
 if __package__:
+    from . import provenance
     from .native import CLANG, checked
     from .viewport import ROOT, expr, strip, unique, lower
 else:
+    import provenance
     from native import CLANG, checked
     from viewport import ROOT, expr, strip, unique, lower
 
@@ -50,6 +52,7 @@ def methods(source, namespace, wanted):
         for part in node.get("inner", ()):
             if part["kind"] == "CompoundStmt" and len(args) == wanted[name]:
                 checked(name not in result, name)
+                provenance.observe(ROOT / "src" / source, node, namespace+"::"+name)
                 result[name] = part["inner"]
     checked(result.keys() == wanted.keys(), wanted.keys() - result.keys())
     return result

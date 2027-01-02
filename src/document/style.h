@@ -1,6 +1,7 @@
 #pragma once
 #include "document/readonlysource.h"
 #include "document/markdown.h"
+#include "document/typographykernel.h"
 #include <optional>
 
 namespace Prose {
@@ -75,13 +76,15 @@ public:
     const double logical = ZoomMeta::factor(doc) == 1 ? doc->defaultFont().pointSizeF() : 0;
     return logical > 0 && std::isfinite(logical) ? logical : 12.;
   }
+  static TypographyKernel::Face face(const QTextCharFormat &f, bool verbatim) {
+    return TypographyKernel::face(f.isImageFormat(), FormulaMeta::isFormula(f),
+                                  verbatim, f.fontFixedPitch());
+  }
   double points(double fallback) const {
     const auto &f = read();
-    if (f.boolProperty(FontMeta::AutoSize))
-      return fallback;
-    const double size = f.hasProperty(MonoMeta::BasePointSize)
-        ? f.doubleProperty(MonoMeta::BasePointSize) : Markdown::authoredPointSize(f);
-    return size > 0 && std::isfinite(size) ? size : fallback;
+    const double size = Markdown::authoredPointSize(f);
+    return TypographyKernel::inherited(f.boolProperty(FontMeta::AutoSize),
+                                        size > 0 && std::isfinite(size)) ? fallback : size;
   }
   QString english(const QString &fallback) const {
     return resolve(read().hasProperty(FontMeta::English),

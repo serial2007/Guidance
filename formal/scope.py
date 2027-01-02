@@ -6,6 +6,7 @@ verified just because it invokes a checked function.
 """
 from pathlib import Path
 import collections
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -21,7 +22,8 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'src'
-BUILD = ROOT / 'build'
+BUILD = Path(os.environ.get("GUIDANCE_FORMAL_BUILD", ROOT / "build")).resolve()
+SUFFIXES = {".h", ".hh", ".hpp", ".hxx", ".inl", ".inc", ".cpp", ".cc", ".cxx", ".c"}
 KERNELS = {'editkernel.h', 'renderkernel.h', 'typingkernel.h', 'markupkernel.h',
            'clipboardkernel.h', 'delimiterkernel.h', 'draftkernel.h'}
 
@@ -31,10 +33,11 @@ def source_stamp():
     digest.update(Path(__file__).read_bytes())
     digest.update(Path(circuit.__file__).read_bytes())
     digest.update((ROOT/"CMakeLists.txt").read_bytes())
-    for path in sorted(SOURCE.rglob("*")):
-        if path.is_file() and path.suffix in {".h",".hpp",".inl",".inc",".cpp",".cc",".c"}:
-            digest.update(str(path.relative_to(ROOT)).encode())
-            digest.update(path.read_bytes())
+    for base in (SOURCE, ROOT/"third_party/qmarkdowntextedit", ROOT/"cmake"):
+        for path in sorted(base.rglob("*")):
+            if path.is_file() and (path.suffix.lower() in SUFFIXES or path.suffix == ".cmake"):
+                digest.update(str(path.relative_to(ROOT)).encode())
+                digest.update(path.read_bytes())
     digest.update(subprocess.check_output(["ninja","-t","commands","Guidance"], cwd=BUILD))
     digest.update(subprocess.check_output(["clang++","--version"]))
     return digest.hexdigest()
@@ -86,6 +89,19 @@ def signature(f):
             'parameters': params}
 
 
+@lru_cache(maxsize=None)
+def source_bytes(filename):
+    return Path(filename).read_bytes()
+
+
+def evidence(node):
+    start, end = node.extent.start, node.extent.end
+    if not start.file or not end.file or start.file.name != end.file.name or end.offset <= start.offset:
+        return {"extent": None, "digest": None}
+    raw = source_bytes(start.file.name)[start.offset:end.offset]
+    return {"extent": [start.line, end.line], "digest": hashlib.sha256(raw).hexdigest()}
+
+
 def calls_in(f, owner, symbol):
     # A callback's arguments are independent of the arguments of the
     # function registering it. Keep the old aggregate for comparison and
@@ -117,7 +133,7 @@ def calls_in(f, owner, symbol):
 
     for child in f.get_children():
         visit(child)
-    return {'calls': aggregate, 'direct': direct, 'callbacks': children}
+    return {'calls': aggregate, 'direct': direct, 'callbacks': children, **evidence(f)}
 
 
 def inventory():
@@ -125,16 +141,20 @@ def inventory():
     compiler = cx.Index.create()
     resource = subprocess.check_output(['clang++', '-print-resource-dir'], text=True).strip()
     records = {}
+    units = {}
     commands = [shlex.split(s) for s in commands.splitlines() if ' -c ' in s]
     for args in sorted(commands, key=lambda a: not a[-1].endswith('/app/main.cpp')):
         path = Path(args[-1]).resolve()
-        if SOURCE not in path.parents or path.suffix != '.cpp':
+        if SOURCE not in path.parents or path.suffix.lower() not in {'.cpp', '.cc', '.cxx', '.c'}:
             continue
         flags = args[1:args.index('-MD')] + ['-resource-dir', resource]
         tu = compiler.parse(str(path), args=flags)
         errors = [str(d) for d in tu.diagnostics if d.severity >= cx.Diagnostic.Error]
         if errors:
             raise RuntimeError('\n'.join(errors[:5]))
+        includes = {Path(item.include.name).resolve() for item in tu.get_includes()}
+        units[path.relative_to(ROOT).as_posix()] = sorted(
+            name.relative_to(ROOT).as_posix() for name in includes if SOURCE in name.parents)
         for f in functions(tu.cursor):
             loc = location(f)
             if loc in records:
@@ -146,6 +166,7 @@ def inventory():
                     circuit.port_name(t) for _,t in records[loc]["calls"]):
                 records[loc]["wires"]=circuit.connections(f,identifier)
         print(path.name, len(records), flush=True)
+    (BUILD/"formal-includes.json").write_text(json.dumps(units, sort_keys=True))
     return records
 
 
@@ -190,7 +211,7 @@ def write_scope(records):
                 boundary.append({'caller': f['name'], 'definition': loc, 'line': line, 'callee': target})
     # Keep the conservative call graph, but give each possible overload a
     # distinct obligation. A name-level path is not a typed call witness.
-    signatures = {loc: {k: v for k, v in f.items() if k not in ('calls', 'direct', 'callbacks', 'kernel')}
+    signatures = {loc: {k: v for k, v in f.items() if k not in ('calls', 'direct', 'callbacks', 'kernel', 'extent', 'digest')}
                   for loc, f in records.items() if f['name'] in source}
     report = {'source': source, 'publication_boundary': boundary, 'entry_signatures': signatures}
     path = BUILD/'formal-writers.json'
@@ -215,4 +236,5 @@ if __name__ == '__main__':
     write_scope(records)
     if source_stamp()!=stamp:
         raise RuntimeError("The source changed during native entry extraction")
-    (BUILD/"formal-scope.stamp").write_text(stamp+" "+hashlib.sha256(path.read_bytes()).hexdigest())
+    (BUILD/"formal-scope.stamp").write_text(stamp+" "+hashlib.sha256(path.read_bytes()).hexdigest()+
+        " "+hashlib.sha256((BUILD/"formal-includes.json").read_bytes()).hexdigest())

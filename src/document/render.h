@@ -156,6 +156,14 @@ public:
   // Sizes are resolved from authored values, independently of the
   // previous view. Both a copied run and an existing document use this
   // transformation. Block character defaults carry no inline object.
+  static QTextCharFormat codeFormat(QTextCharFormat f, const QString &family) {
+    const auto chosen = MonoMeta::family(f, family);
+    if (f.fontFamilies().toStringList() != QStringList{chosen})
+      f.setFontFamilies({chosen});
+    if (!f.fontFixedPitch())
+      f.setFontFixedPitch(true);
+    return f;
+  }
   enum class Run { Text, ParagraphMarker };
   static QTextCharFormat scaledFormat(QTextCharFormat f, double inherited, double factor, Run kind) {
     const bool block = kind == Run::ParagraphMarker;

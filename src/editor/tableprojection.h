@@ -19,12 +19,6 @@ class TableProjection final {
       if (axis.at(i)!=i) return false;
     return true;
   }
-  static auto fields(const QString &line, int expected) {
-    auto result=SourceFormat::tableCells(line,expected);
-    if (result.size()+1==expected && SourceFormat::trailingEmptyCell(line))
-      result.append({int(line.lastIndexOf(u'|'))+1,int(line.size())});
-    return result;
-  }
 public:
   TableProjection(int height, int width) : rows(original(height)), columns(original(width)) {}
   bool fits(int height, int width) const {
@@ -95,9 +89,9 @@ public:
         keep(start,start+int(raw.size()));
         continue;
       }
-      const auto originalFields=fields(raw,oldWidth);
-      const auto was=fields(previous,oldWidth);
-      const auto now=fields(line,int(columns.size()));
+      const auto originalFields=SourceFormat::tableCells(raw,oldWidth);
+      const auto was=SourceFormat::tableCells(previous,oldWidth);
+      const auto now=SourceFormat::tableCells(line,int(columns.size()));
       if (originalFields.size()!=oldWidth || was.size()!=oldWidth || now.size()!=columns.size()) return false;
       const int first=originalFields.first().first, last=originalFields.last().second;
       keep(start,start+first);

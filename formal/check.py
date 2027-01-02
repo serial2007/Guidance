@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 if __package__:
+    from . import provenance
     from .publication import extract_publication, extract_clock
     from .anchors import extract_anchors, extract_projection_guard
     from .native import CLANG, declaration, extract_program
@@ -74,6 +75,7 @@ if __package__:
     from .history_entry import extract_history_entry
     from .source_call import extract_source_call
     from .scriptface import extract_script_face
+    from .typography import extract_typography
     from .history import extract_transfer, extract_replay
     from .rank import extract_rank
     from .prefix import extract_prefix
@@ -135,6 +137,7 @@ if __package__:
     from .parserbytes import extract_parser_bytes
     from .framebreak import extract_frame_break
 else:
+    import provenance
     from publication import extract_publication, extract_clock
     from anchors import extract_anchors, extract_projection_guard
     from native import CLANG, declaration, extract_program
@@ -194,6 +197,7 @@ else:
     from history_entry import extract_history_entry
     from source_call import extract_source_call
     from scriptface import extract_script_face
+    from typography import extract_typography
     from history import extract_transfer, extract_replay
     from rank import extract_rank
     from prefix import extract_prefix
@@ -363,6 +367,7 @@ def translate_header(path, namespace):
         require(block["kind"] == "CompoundStmt" and ret["kind"] == "ReturnStmt", block)
         expr, = ret["inner"]
         body = translate(expr, translated | {a["id"] for a in args})
+        provenance.observe(path, f, namespace+"::"+f["name"], "expression")
         translated.add(f["id"])
         params = " ".join("({} : {})".format(
             a["name"], {"Size": "nat", "bool": "bool"}[a["type"]["qualType"]]) for a in args)
@@ -502,6 +507,7 @@ def main():
             "ClipboardCopyProgram": extract_clipboard_copy,
             "ClipboardPolicyProgram": extract_clipboard_policy,
             "LayoutPolicyProgram": extract_layout_policy,
+            "TypographyProgram": lambda: extract_typography(translate_header, KERNEL.with_name("typographykernel.h")),
             "RenderPolicy": lambda: translate_header(KERNEL.with_name("renderpolicy.h"), "RenderPolicy"),
             "EffectProgram": lambda: translate_header(KERNEL.with_name("effectkernel.h"), "EffectKernel"),
             "WriteExec": lambda: extract_write_exec(edit),
@@ -664,17 +670,26 @@ def main():
             "Pieces": lambda: extract_pieces(edit) + extract_reload(edit),
         }
         with ThreadPoolExecutor(max_workers=3) as jobs:
-            results = {name: jobs.submit(make) for name, make in generators.items()}
+            bindings = {}
+            results = {name: jobs.submit(provenance.capture,make) for name, make in generators.items()}
             # Both views use the same stamped Clang inventory. Do not race
             # two scans or read an old inventory during generation.
             def wires():
                 results["NativeEntries"].result()
                 return extract_wiring()
-            results["WriteNative"] = jobs.submit(wires)
+            results["WriteNative"] = jobs.submit(provenance.capture,wires)
             pending = {result:name for name,result in results.items()}
             try:
                 for result in as_completed(pending):
-                    (out / (pending[result] + ".v")).write_text(result.result())
+                    name = pending[result]
+                    try:
+                        term, bindings[name] = result.result()
+                    except Exception as error:
+                        error.add_note(f"Clang translation failed for {name}")
+                        raise
+                    (out / (name + ".v")).write_text(term)
+                    if len(bindings)%10==0 or len(bindings)==len(results):
+                        print(f"Translated {len(bindings)}/{len(results)}",flush=True)
             except BaseException:
                 for future in pending:
                     future.cancel()
@@ -690,7 +705,9 @@ def main():
                                           text=True, cwd=out).split()
         require(sorted(Path(f).name for f in ordered) == sources, "missing or repeated proof")
         files = [Path(f).stem for f in ordered]
-        for name in files:
+        for index,name in enumerate(files,1):
+            if index%25==0 or index==len(files):
+                print(f"Rocq {index}/{len(files)}: {name}",flush=True)
             subprocess.run(["rocq", "compile", "-q", name + ".v"], cwd=out, check=True)
         check_isolation(out)
         check_kernel(out, files)
@@ -702,6 +719,7 @@ def main():
             else:
                 from audit.report import generate
             generate(out,files,options.audit)
+            (options.audit/"bindings.json").write_text(json.dumps(bindings,sort_keys=True,indent=1))
             write_manifest(out, files, results, snapshot, options.audit)
         if options.compare:
             if __package__:

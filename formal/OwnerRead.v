@@ -5,12 +5,15 @@ From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations Native NativeEdit Rendering StringEditor Rank
  Balance Selection Restriction Damage ScopeBoundaries OwnerVersions
  HistoryPublication SessionHistory ObservedSession OwnerSurface.
-Require AuthorityTrace SemanticProjection RootCoherence OwnerSequence CapturedRows
+Require Typography AuthorityTrace SemanticProjection RootCoherence OwnerSequence CapturedRows
  ClipboardOrigin OwnerCells OwnerRows OwnerSpacing SourceMarkup RowIntervals.
 
 Definition fixed refs themeOf (survey:nat->Observation) n s :=
  let t:=themeOf (mode (survey n)) in
  let actual:=map (ClipboardOrigin.packetRow (dictionary (survey n))) (blocks s) in
+ let d:=OwnerSurface.reader refs themeOf (mode (survey n)) (raw (doc s)) in
+ Typography.agreement (dictionary (survey n)) (AuthorityTrace.attributes d)
+   (blocks s) (AuthorityTrace.rows d) /\
  exists items,OwnerSequence.decode refs (raw (doc s))=OwnerSequence.Done items /\
    actual=map (packet t) (layout t items) /\
    OwnerCells.delivered t items actual /\ OwnerRows.delivery t items actual /\
@@ -21,9 +24,11 @@ Theorem materialized p refs themeOf survey n s:
  fixed refs themeOf survey n s.
 Proof.
  intro C. pose proof (proj1 (ClipboardOrigin.feed _ _ _ _ _ C)) as F.
- destruct C as [T [A [N _]]]. cbn zeta in F.
+ destruct C as [T [A [N [_ [_ Measures]]]]]. cbn zeta in F.
+ unfold fixed. cbv zeta. split.
+ { exact (Typography.same_inputs _ _ _ _ _ p (Measures (mode (survey n)))). }
  unfold AuthorityTrace.opened,OwnerSurface.reader in A,F. cbv zeta in F,A.
- unfold fixed. cbn zeta.
+
  destruct (OwnerSequence.decode _ _) as [items| | | |] eqn:D.
  { exists items. split;[reflexivity|].
    rewrite F. rewrite (numbered (themeOf (mode (survey n))) (layout (themeOf (mode (survey n))) items) [])

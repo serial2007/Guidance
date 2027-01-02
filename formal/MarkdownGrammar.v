@@ -122,7 +122,7 @@ Definition bodyFields a p:=if isEmpty a then None else dataFields a p.
 Theorem row_isolation a p suffix :
  isEmpty a=false -> ordinary p=true -> continuesGrid p=true ->
  let fs:=columnsOf (length a) (payload p) in
- ScopeProgram.fieldCount (length a) (length fs) (trailingEmpty (trim (payload p)))=false ->
+ Nat.eqb (length a) (length fs)=false ->
  ScopeProgram.repairRow (length fs) (headIs (Nat.eqb 124) (trim (payload p)))=true ->
  SourceBlocks.blocks a (p::suffix)=entry p (TableFault a) []::SourceBlocks.blocks a suffix /\
  (forall refs, independent refs (entry p (TableFault a) [])=

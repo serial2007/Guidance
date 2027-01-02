@@ -146,7 +146,7 @@ def field_selection(choose, fields):
     expect(init(grouped,"whole"),("wholeFields","line","fields","expected"))
     checked(early(balanced,"whole")==("==",("whole.size",),"expected"),"complete fields precede inline spans")
     checked(early(ambiguous,"fields")==("&&",("<",("whole.size",),"expected"),
-            ("!",("trailingEmptyCell","line"))),"conflicting complete fields stay literal")
+            ("!",("openTail","line","fields"))),"conflicting complete fields stay literal")
     returned(fallback,span)
 
     def append(call, end):
@@ -194,7 +194,7 @@ def field_selection(choose, fields):
     emit,save=sep["inner"][1]["inner"]
     append(emit,"i")
     expect(save,("=","start",("+","i","1")))
-    expect(trailing["inner"][0],("<","start",("text.size",)))
+    expect(trailing["inner"][0],("||",("<","start",("text.size",)),("fields.isEmpty",)))
     append(trailing["inner"][1],("construct","int",("text.size",)))
     returned(done,"fields")
 
@@ -276,7 +276,7 @@ def extract_math_scope():
     checked(early(plain,"line")==("line.startsWith","124"),"an outer pipe has no enclosing marker")
     expect(init(parsed,"parsed"),("context.scan","line"))
     returned(view,("line.sliced","parsed.prefix"))
-    field_selection(definition("tableCells"),definition("(anonymous namespace)::fieldsOf"))
+    field_selection(definition("(anonymous namespace)::selectedFields"),definition("(anonymous namespace)::fieldsOf"))
     complete_group(definition("(anonymous namespace)::wholeFields"))
     rows=methods("document/markdownreader.cpp","Markdown::SourceLines",{"damaged":4})
     inline="document/inlinescope.h"

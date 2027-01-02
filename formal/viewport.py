@@ -11,8 +11,10 @@ import shlex
 import subprocess
 
 if __package__:
+    from . import provenance
     from .native import CLANG, checked
 else:
+    import provenance
     from native import CLANG, checked
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +37,7 @@ def editor_declaration(header, qualified, kind, name, *, definition=False, arity
         if node["kind"] == kind and node["name"] == name and (
                 arity is None or sum(child["kind"]=="ParmVarDecl" for child in node["inner"])==arity) and (
                 not definition or any(child.get("kind")=="CompoundStmt" for child in node.get("inner",()))):
+            provenance.observe(ROOT/"src/editor"/header, node, qualified)
             return node
         stream = stream[stop:]
     raise ValueError("No definition of " + qualified)

@@ -607,9 +607,11 @@ namespace Markdown {
 inline double authoredPointSize(const QTextCharFormat &f) {
   if (f.boolProperty(FontMeta::AutoSize))
     return 0;
-  if (f.fontFixedPitch() && f.hasProperty(MonoMeta::BasePointSize))
+  if (FormulaMeta::isFormula(f))
+    return f.doubleProperty(FormulaMeta::FontSize);
+  if (f.fontFixedPitch() && !f.isImageFormat() && f.hasProperty(MonoMeta::BasePointSize))
     return f.doubleProperty(MonoMeta::BasePointSize);
-  return FormulaMeta::isFormula(f) ? f.doubleProperty(FormulaMeta::FontSize) : ZoomMeta::basePointSize(f);
+  return ZoomMeta::basePointSize(f);
 }
 inline void appendPointSize(QStringList &css, const QTextCharFormat &f) {
   if (const double size = authoredPointSize(f); size > 0 && std::isfinite(size))
@@ -1061,7 +1063,7 @@ inline bool acceptsEffect(const QTextCharFormat &f, bool fence, Effect effect) {
 inline bool special(const QTextCharFormat &f) {
   return f.isAnchor() || !supportsScriptFont(f);
 }
-inline QList<QTextTable *> tables(QTextDocument *doc) {
+inline QList<QTextTable *> tables(const QTextDocument *doc) {
   QList<QTextTable *> result;
   for (auto *frame : doc->rootFrame()->childFrames())
     if (auto *table = qobject_cast<QTextTable *>(frame))
@@ -1718,6 +1720,7 @@ QString quoteCode(const QString &literal);
 // A source-bound owner excludes the surrounding physical line feeds.
 QString writeInlineSlice(const QTextBlock &block, int start, int stop, bool pure);
 QString writeOwner(QTextBlock first, QTextBlock last, bool pure);
+QString writeGridOwner(QTextTable *table, bool pure);
 // New frames own their style data but not adjacent paragraph separators.
 QString writeInsertedFrames(QTextBlock first, QTextBlock last, bool pure);
 QString writeBlocks(QTextBlock first, QTextBlock last, bool pure, bool inCell = false);

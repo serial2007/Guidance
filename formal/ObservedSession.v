@@ -13,19 +13,19 @@ Require CapturedRows RecoveryInputs DirectPaste SemanticProjection StructuralPro
    domains. None is not a response of the C++ save interface. *)
 Definition project p ceiling s action :=
  match action with
- | Edit k m caret c=>
+ | Edit _ k m caret c=>
    let cmd:=author k p s (target m) c in
    match planned s cmd with
    | Some (bs,offer)=>Some (installMode s m (committed ceiling (doc s) cmd bs offer) caret)
    | None=>None end
- | Recover m caret c=>
+ | Recover _ m caret c=>
    match RecoveryInputs.bindings c p (blocks s) (target m) (doc s) with
    | Some xs=>Some (installMode s m (RecoveryInputs.nextVersion ceiling c p
         (blocks s) (target m) (doc s) xs) caret)
    | None=>None end
  | Move back cap permit _ _=>Some (roll ceiling back cap permit s)
  | Trim a b=>Some (trimmed a b s)
- | Insert m caret input=>
+ | Insert _ m caret input=>
    match DirectPaste.execute ceiling (doc s) input with
    | Some next=>Some (installMode s m next caret) |None=>None end
  | Present=>Some s
@@ -33,7 +33,7 @@ Definition project p ceiling s action :=
 Theorem projects p limit cap ceiling s a u :
  Step p limit cap ceiling s a u ->project p ceiling s a=Some u.
 Proof.
- intro T. destruct T as [s k m caret c bs offer cmd A P R|s m caret c sites A B R| | |s m caret input next A E L C T| ];
+ intro T. destruct T as [s req k m caret c bs offer cmd A P R|s req m caret c sites A B R| | |s req m caret input next A E L C T| ];
   cbn [project];try reflexivity.
  - fold cmd. now rewrite P.
  - now rewrite B.
@@ -61,8 +61,8 @@ Fixpoint follow p ceiling (survey:nat->Observation) n s events :=
 Definition attach a q :=
  let chooseMode m k:=observation m k (grids q) (notices q) in
  match a with
- | Edit k _ _ c=>chooseMode (OwnerVersions.pure c) k
- | Recover _ _ c=>chooseMode (RecoveryInputs.pure c) (RecoveryInputs.dictionary c)
+ | Edit _ k _ _ c=>chooseMode (OwnerVersions.pure c) k
+ | Recover _ _ _ c=>chooseMode (RecoveryInputs.pure c) (RecoveryInputs.dictionary c)
  | _=>q end.
 Fixpoint sampleAt (xs:list Action) n q :=
  match xs,n with

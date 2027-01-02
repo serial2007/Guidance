@@ -118,6 +118,9 @@ def publication(m):
     steps=m["pasteSourceRows"]
     expect(init(steps[14],"basis"),"this.committed")
     p=steps[:14]+steps[15:]
+    checked(early(steps[28],False)==("||",("!",("change.operator bool",)),("&&","fragment",
+           ("!",("keepsStructure",("*","fragment"),("operator*",arrow("change","document")),
+                 "this.page.pureMarkdown")))),"direct route keeps every detached table")
     expect(p[20]["inner"][0],"fragment")
     fields,tableTail,left,right=p[20]["inner"][1]["inner"]
     checked([(x["name"],expr(x["inner"][0])) for x in fields["inner"]]==

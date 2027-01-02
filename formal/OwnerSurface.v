@@ -85,7 +85,14 @@ Definition table t g:=
  down t (length matrix) (length (TableDocument.align g)) 0 matrix++[exitRow].
 Definition heading n:=SemanticProgram.structure false false false false false n 0 false 0 0 [] [] None None.
 Definition ruler:=SemanticProgram.structure false false true false false 0 0 false 0 0 [] [] None None.
+Definition listRole style marker depth status prior :=
+ SemanticProgram.structure false false false false prior 0 status false 0 depth [] [] None (Some (style,marker)).
+Definition diagnostic :=
+ SemanticProgram.structure true false false false false 0 0 false 0 0 [] [] None None.
 Definition expand t item:list Row:=match item with
+ | OwnerSequence.Item style marker depth status prior xs=>
+   [atRoot (listRole style marker depth status prior) (flat_map (unitsOf t) xs)]
+ | OwnerSequence.Diagnostic raw=>[atRoot diagnostic (map (character (style t []) true) raw)]
  | OwnerSequence.Heading n xs=>[atRoot (heading n) (flat_map (unitsOf t) xs)]
  | OwnerSequence.Divider=>[atRoot ruler []]
  | OwnerSequence.Paragraph xs=>[atRoot body (flat_map (unitsOf t) xs)]
@@ -121,7 +128,7 @@ Definition alignment a:=match a with
  | SourceBlocks.Default=>45 | SourceBlocks.Left=>76
  | SourceBlocks.Middle=>67 | SourceBlocks.Right=>82 end.
 Definition frame item:=match item with
- | OwnerSequence.Table g=>[StructuralProgram.grid (map alignment (TableDocument.align g)) []]
+ | OwnerSequence.Table g=>[StructuralProgram.grid (length (TableDocument.matrix g)) (length (TableDocument.align g)) (map alignment (TableDocument.align g)) []]
  | _=>[] end.
 Fixpoint number i (rs:list Row):FragmentState.Blocks:=
  match rs with []=>[]|(r,xs)::tail=>paragraph i xs::number (S i) tail end.

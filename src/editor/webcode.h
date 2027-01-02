@@ -260,6 +260,7 @@ class WebCode final {
   // can replace it only at the same table address and with the same
   // text, ownership and attributes at every UTF-16 position.
   static bool sameContent(QTextDocument &a,QTextDocument &b) {
+    if (!OwnerComparison::sameGrids(&a,&b,false)) return false;
     Fields x,y;
     auto l=a.begin(),r=b.begin();
     while (l.isValid() && r.isValid()) {

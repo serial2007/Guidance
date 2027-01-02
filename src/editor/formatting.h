@@ -63,6 +63,12 @@ struct ScriptFonts {
       resolved.primary.append(resolved.english);
     return resolved.primary;
   }
+  // Queue and AutoFamily can be retained for returning to prose. Neither
+  // participates in measurement of a resolved code or object face.
+  QStringList measurement(const QTextCharFormat &f) const {
+    return TypographyKernel::directMetrics(f.isImageFormat(), f.fontFixedPitch())
+        ? f.fontFamilies().toStringList() : metricFamilies(f);
+  }
   QString displayName() const {
     return primary.join(',') + (english.isEmpty() ? QString() : "+" + english);
   }

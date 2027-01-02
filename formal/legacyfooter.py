@@ -91,7 +91,7 @@ def consumers(m):
     expect(init(math[3],"data"),decode("text"))
     checked(early(math[4],"text")==("!",("data.isArray",)),"invalid formula footer")
     expect(init(math[7],"body"),("text.left",read("bodyEnd")))
-    opening,gate,body=m["read"][6]["inner"]
+    opening,gate,body=m["read"][5]["inner"]
     expect(init(opening,"footer"),("locate","source","Tables"))
     expect(gate,("footer.operator bool",))
     data,valid=body["inner"]

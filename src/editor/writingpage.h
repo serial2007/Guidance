@@ -1268,13 +1268,13 @@ public:
       out.clearProperty(QTextFormat::FontLetterSpacing);
       out.clearProperty(QTextFormat::FontLetterSpacingType);
       out.clearProperty(QTextFormat::FontStretch);
-      out.setFontFamilies({MonoMeta::family(in, codeFamily)});
-      out.setFontFixedPitch(true);
-      out.setFontPointSize(base * zoom);
-      if (zoomed)
-        out.setProperty(ZoomMeta::PointSize, base);
-      else
-        out.clearProperty(ZoomMeta::PointSize);
+      out = Rendering::Render::codeFormat(out, codeFamily);
+      // A fitted run may need a concrete display size even though the
+      // original character carried no size. Keep this distinction on export.
+      const bool inherited = in.boolProperty(FontMeta::AutoSize) ||
+          (!in.hasProperty(QTextFormat::FontPointSize) && !in.hasProperty(QTextFormat::FontPixelSize) &&
+           !in.hasProperty(ZoomMeta::PointSize) && !in.hasProperty(MonoMeta::BasePointSize));
+      ZoomMeta::setDisplayPointSize(out, base * zoom, zoom, inherited);
       return out;
     };
     QList<Markdown::FormatChange> changes;
@@ -1336,34 +1336,27 @@ public:
           }
         }
       }
-      // Old rich caches can contain a twice-zoomed point size on just the
-      // CJK fragment. A contiguous inline code run has one logical size.
-      double inlineBase = 0;
-      if ((blockCode && !bcf.fontFixedPitch()) || bcf.hasProperty(MonoMeta::Cjk) ||
-          bcf.hasProperty(MonoMeta::BasePointSize)) {
-        auto nf = monoBaseFormat(bcf, blockBase);
+      if (blockCode || bcf.hasProperty(MonoMeta::Cjk) || bcf.hasProperty(MonoMeta::BasePointSize)) {
+        const auto nf = blockCode && !bcf.hasProperty(MonoMeta::BasePointSize) &&
+                        !bcf.hasProperty(MonoMeta::Cjk) && bcf.fontFixedPitch()
+            ? Rendering::Render::codeFormat(bcf, codeFamily) : monoBaseFormat(bcf, blockBase);
         if (nf != bcf)
           blockChanges.append({b.position(), nf});
       }
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         const auto frag = it.fragment();
         auto cf = frag.charFormat();
-        if (cf.isImageFormat() || FormulaMeta::isFormula(cf)) {
-          inlineBase = 0;
+        if (Prose::Style::face(cf, blockCode) != TypographyKernel::Face::Code)
           continue;
-        }
-        if (!blockCode && !cf.fontFixedPitch()) {
-          inlineBase = 0;
-          continue;
-        }
-        // Replacing the last glyph or restoring a native editing cursor
-        // can supply a prose face. Resolve the block's grid before either
-        // ASCII shortcut or CJK fitting sees that transient input format.
         const bool restoreGrid = blockCode && !cf.fontFixedPitch();
+        const double base = blockCode ? blockBase :
+            baseFromFormat(cf, cf.boolProperty(FontMeta::AutoSize) ? styleBase : blockBase);
         if (restoreGrid) {
           cf = monoBaseFormat(bcf, blockBase);
           if (frag.charFormat().hasProperty(QTextFormat::ForegroundBrush))
             cf.setForeground(frag.charFormat().foreground());
+        } else {
+          cf = Rendering::Render::codeFormat(cf, codeFamily);
         }
         const QString text = frag.text();
         const bool hadMeta =
@@ -1374,30 +1367,11 @@ public:
         // fractional advances while the CJK grid uses the fixed font's metrics.
         const bool syncHinting = !cf.hasProperty(QTextFormat::FontHintingPreference) &&
                                  doc->defaultFont().hintingPreference() != QFont::PreferDefaultHinting;
-        const bool styled = MonoMetrics::styled(cf);
-        if (blockCode && !restoreGrid && !syncHinting && !hadMeta && !styled && MonoMetrics::plainAscii(text))
+        const bool resolved = !syncHinting && cf == frag.charFormat();
+        if (TypographyKernel::reuseAscii(resolved, hadMeta, MonoMetrics::styled(cf),
+                                          MonoMetrics::plainAscii(text)))
           continue;
-        const QList<MonoMetrics::TextRun> runList =
-            MonoMetrics::runs(text);
-        if (!blockCode && !inlineBase) {
-          inlineBase = baseFromFormat(cf, cf.boolProperty(FontMeta::AutoSize) ? styleBase : blockBase);
-          for (auto next = it; !next.atEnd(); ++next) {
-            const auto part = next.fragment();
-            const auto format = part.charFormat();
-            if (format.isImageFormat() || !format.fontFixedPitch())
-              break;
-            const auto chars = part.text();
-            if (std::any_of(chars.cbegin(), chars.cend(), [](QChar ch) {
-                  return ch.unicode() >= 32 && ch.unicode() < 127;
-                })) {
-              inlineBase = baseFromFormat(format, format.boolProperty(FontMeta::AutoSize) ? styleBase : blockBase);
-              break;
-            }
-          }
-        }
-        const double base = blockCode ? blockBase : inlineBase;
-        if (!restoreGrid && !syncHinting && !styled && !hadMeta && runList.size()==1 && runList.front().ascii)
-          continue;
+        const auto runList = MonoMetrics::runs(text);
         const double display = base * zoom;
         const MonoMetrics::Metrics metrics =
             MonoMetrics::get(MonoMeta::family(cf, codeFamily), display);
@@ -1428,7 +1402,7 @@ public:
             else
               nf.clearProperty(ZoomMeta::PointSize);
           }
-          if (restoreGrid || nf != cf) {
+          if (nf != frag.charFormat()) {
             const int from=frag.position()+run.start;
             if (!changes.isEmpty() && changes.last().to==from && changes.last().format==nf)
               changes.last().to+=run.length;
@@ -1901,6 +1875,29 @@ public:
     format = Rendering::Render::lineGrid(format, box.height, percent);
     format.setProperty(LayoutMeta::CodeAscent, box.ascent);
   }
+  // Native rows and projected leaves must use the same queue and the same
+  // intrinsic-object exclusion. Format indices belong to one document only.
+  static int textHeight(const QTextBlock &b, const QFont &base, const ScriptFonts &fonts,
+                        FontGrid &metrics, QHash<int,int> &heights) {
+    auto measure = [&](const QTextCharFormat &cf) {
+      return metrics.measure(cf.font().resolve(base), fonts.measurement(cf)).height;
+    };
+    if (b.begin().atEnd()) return measure(b.charFormat());
+    int height = 0;
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto frag = it.fragment();
+      const int index = frag.charFormatIndex();
+      auto found = heights.constFind(index);
+      if (found == heights.cend()) {
+        const auto cf = frag.charFormat();
+        const bool text = Markdown::textFormat(cf).objectType() == QTextFormat::NoObject;
+        found = heights.insert(index, text ? measure(cf) : -1);
+      }
+      if (found.value() < 0) return 0;
+      height = qMax(height, found.value());
+    }
+    return height;
+  }
   void stabilizeBodyLines(QTextBlock first = {}, QTextBlock stop = {},
                           const std::function<void()> &afterWrap = {}, QTextDocument *projection = nullptr,
                           bool importing = false, const std::function<void(int)> &advance = {},
@@ -1917,9 +1914,6 @@ public:
     const auto defaults = ScriptFonts::defaults(base);
     FontGrid metrics{viewport()};
     QHash<int, int> formatHeights;
-    auto compositeHeight = [&](const QTextCharFormat &cf) {
-      return metrics.measure(cf.font().resolve(base), defaults.metricFamilies(cf)).height;
-    };
     QList<QPair<int, QTextBlockFormat>> changes;
     const int gap = Markdown::paragraphGap(doc);
     const QTextBlockFormat standard;
@@ -2040,31 +2034,13 @@ public:
       // Scale every dialog percentage from the same font queue height.
       // Qt's proportional height alone measures only glyphs on each line.
       const auto percent = logical.lineHeight();
-      bool ordinary = !Markdown::verbatim(b) && !Markdown::horizontalRule(b) &&
-                      logical.lineHeightType() == QTextBlockFormat::ProportionalHeight &&
-                      Markdown::validLineHeight(percent);
-      int height = 0;
-      if (ordinary && b.begin().atEnd())
-        height = compositeHeight(QTextCursor(b).blockCharFormat());
-      for (auto it = b.begin(); ordinary && !it.atEnd(); ++it) {
-        const auto frag = it.fragment();
-        const int index = frag.charFormatIndex();
-        auto found = formatHeights.constFind(index);
-        if (found == formatHeights.cend()) {
-          const auto cf = frag.charFormat();
-          // Inline code contributes its own font height. Only embedded
-          // objects (images and formulas) require Qt's intrinsic sizing.
-          const bool text = Markdown::textFormat(cf).objectType() == QTextFormat::NoObject;
-          found = formatHeights.insert(index, text ? compositeHeight(cf) : -1);
-        }
-        ordinary = found.value() >= 0;
-        height = qMax(height, found.value());
-      }
       if (Markdown::verbatim(b)) {
         codeGrid(logical, b, metrics, percent);
-      } else if (ordinary && height > 0) {
+      } else if (TypographyKernel::textGrid(false, Markdown::horizontalRule(b),
+                   logical.lineHeightType() == QTextBlockFormat::ProportionalHeight,
+                   Markdown::validLineHeight(percent))) {
+        const int height = textHeight(b, base, defaults, metrics, formatHeights);
         logical = Rendering::Render::lineGrid(logical, height, percent);
-        Q_ASSERT(logical.lineHeight() > 0 && std::isfinite(logical.lineHeight()));
       }
       if (logical != stored)
         changes.append({b.position(), logical});
@@ -3060,9 +3036,7 @@ public:
       // retaining an unbounded set of fonts while scrolling.
       if (metrics.cache.size() > 128)
         metrics.cache.clear();
-      auto height = [&](const QTextCharFormat &cf) {
-        return metrics.measure(cf.font().resolve(windowFont), fonts.metricFamilies(cf)).height;
-      };
+      QHash<int,int> formatHeights;
       auto source = document()->findBlockByNumber(blocks.first);
       const auto first = copy.begin();
       const int gap = Markdown::paragraphGap(&copy);
@@ -3094,11 +3068,19 @@ public:
           }
           if (!boundary && f.intProperty(BlockMeta::ChineseIndent))
             f.setTextIndent(Formatting::chineseIndentWidth(this, b));
-          if (!boundary && !Markdown::verbatim(b) && f.hasProperty(LayoutMeta::BodyLeading)) {
-            int h = b.begin().atEnd() ? height(b.charFormat()) : 0;
-            for (auto it = b.begin(); !it.atEnd(); ++it)
-              h = qMax(h, height(it.fragment().charFormat()));
-            f = Rendering::Render::lineGrid(f, h, f.doubleProperty(LayoutMeta::BodyLeading));
+        }
+        if (!boundary && (scaled || hasCode) && !resolveWindowDefaults &&
+            f.hasProperty(LayoutMeta::BodyLeading)) {
+          const auto percent = f.doubleProperty(LayoutMeta::BodyLeading);
+          if (TypographyKernel::textGrid(Markdown::verbatim(b), Markdown::horizontalRule(b),
+                    f.lineHeightType() == QTextBlockFormat::FixedHeight, Markdown::validLineHeight(percent))) {
+            const int height = textHeight(b, copy.defaultFont(), fonts, metrics, formatHeights);
+            if (height > 0)
+              f = Rendering::Render::lineGrid(f, height, percent);
+            else {
+              f.clearProperty(LayoutMeta::BodyLeading);
+              f.setLineHeight(percent, QTextBlockFormat::ProportionalHeight);
+            }
           }
         }
         if (!boundary && hasCode && Markdown::verbatim(b))
@@ -3816,8 +3798,16 @@ public:
   }
   bool readClipboardHtml(QTextDocument &fragment,const QString &html,const QString &plain) const {
     if (Markdown::WebCode::read(fragment,html)) return true;
-    // An unverified fragment must not leak a token or overwrite the
-    // selection with a different set of objects. Warn before fallback.
+    // A failed code-location receipt invalidates the masked import, not
+    // the structural HTML. Reparse the original markup without any opaque
+    // tokens before considering its plain-text alternative.
+    Markdown::readHtml(fragment,html);
+    if (!Markdown::tables(&fragment).isEmpty()) {
+      QToolTip::showText(mapToGlobal(rect().center()),
+          QStringLiteral("已保留原表格，部分代码格式无法确认。"));
+      return true;
+    }
+    fragment.clear();
     QToolTip::showText(mapToGlobal(rect().center()),plain.isEmpty()
         ? QStringLiteral("无法确认剪贴板代码的位置，已保留原选区。")
         : QStringLiteral("无法确认剪贴板代码的位置，改用纯文本粘贴。"));
@@ -4220,19 +4210,27 @@ public:
     }
   }
   void finishPaste(int start) {
-    if (dirtyFirst.isValid() && dirtyLast.isValid() && afterInput) {
-      const auto stop = dirtyLast.next();
-      for (auto b = dirtyFirst; b.isValid() && b != stop; b = b.next())
+    // Dirty regions constrain layout, not style semantics. Always resolve
+    // both joins and every inserted row, including embedded table cells.
+    const auto first = document()->findBlock(qBound(0, start, document()->characterCount()-1));
+    const int last = textCursor().blockNumber();
+    Rendering::BlockRange rows{qMin(first.blockNumber(), last), qMax(first.blockNumber(), last)+1};
+    const bool local = dirtyFirst.isValid() && dirtyLast.isValid();
+    if (local) {
+      rows.first = int(TypographyKernel::earlier(rows.first, dirtyFirst.blockNumber()));
+      rows.end = int(TypographyKernel::later(rows.end, dirtyLast.blockNumber()+1));
+    }
+    if (afterPaste)
+      afterPaste(rows);
+    else if (afterInput)
+      for (auto b = document()->findBlockByNumber(rows.first);
+           b.isValid() && b.blockNumber() < rows.end; b = b.next())
         afterInput(b);
+    if (local) {
+      dirtyFirst = document()->findBlockByNumber(rows.first);
+      dirtyLast = document()->findBlockByNumber(rows.end-1);
       finishLayout();
     } else {
-      if (afterPaste) {
-        // The caret is now just past the imported fragment. Only the two
-        // joins and the supplied text can need font/style normalization.
-        const int end = textCursor().blockNumber()+1;
-        const int first = document()->findBlock(qBound(0, start, document()->characterCount()-1)).blockNumber();
-        afterPaste({qMax(0, qMin(first, end-1)), end});
-      }
       reflowLayout();
     }
   }
@@ -4307,7 +4305,7 @@ public:
     });
   }
   bool pasteText(const PasteTarget &grant, const QString &pasted, bool forceMarkdown,
-                 bool imagesPrepared = false) {
+                 bool imagesPrepared = false, QTextDocument *incoming = nullptr) {
     if (pasted.isEmpty())
       return false;
     if (!grant.current()) return true;
@@ -4323,7 +4321,7 @@ public:
     }
     // A source preview is not a styled fragment. Parse at the destination
     // before any CSS stripping or detached fragment conversion.
-    if (pasteSourceRows && pasteSourceRows(grant,pasted,nullptr)) return true;
+    if (!incoming && pasteSourceRows && pasteSourceRows(grant,pasted,nullptr)) return true;
     if (!grant.current()) return true;
     QString markdownText = pasted;
     static const QRegularExpression styledTag(
@@ -4362,6 +4360,13 @@ public:
           });
     } else {
       Markdown::read(&temp, markdownText);
+    }
+    if (incoming && !Markdown::OwnerComparison::keepsStructure(*incoming, temp, true)) {
+      // The HTML selection was already normalized and its images were
+      // prepared. Keep its structure even if a Markdown round trip did
+      // not reproduce the cell owners. Never flatten it through plain.
+      commitFragment(grant, *incoming, false);
+      return true;
     }
     if (!acceptTableFragment(this, c, temp))
       return true;
@@ -4492,7 +4497,7 @@ public:
       if (!text.contains('<') && (html || !text.contains('|')))
         return true;
       if (html) {
-        if (!Markdown::WebCode::read(incoming,text)) return true; // no table will be imported
+        if (!Markdown::WebCode::read(incoming,text)) Markdown::readHtml(incoming,text);
       } else
         Markdown::read(&incoming, RawCode::normalized(text));
       return acceptTableFragment(this, target, incoming);
@@ -4756,7 +4761,9 @@ public:
       if (asMarkdown) {
         if (!preparePastedImages(grant, fragment, preview)) return;
         splitHeadingImages(&fragment);
-        pasteMarkdownFlavor(Markdown::write(&fragment, true), true);
+        if (!pasteText(grant, Markdown::write(&fragment, true), true, true, &fragment) &&
+            !EditorInput::emptyPaste(fragment))
+          commitFragment(grant, fragment, false);
         return;
       }
       WebMeta::importColors(&fragment);

@@ -106,7 +106,10 @@ def fragments(m):
            ("fragment.charFormat",)))
     expect(init(row[6],"row"),("slice.begin",))
     returned(row[7],((("rect","row","pure",False),"render"),"row","default"))
-    route=m["liveGapSource"]
+    full,owner,*route=m["liveGapSource"]
+    checked(early(owner,("writeOwner","first","first","this.page.pureMarkdown"))==
+            ("&&",("&&","fullRow",("!",("verbatim","first"))),("!",("bodyLine","first"))),
+            "a complete structural row owns its prefix")
     empty=("if",("verbatim","first"),("rect",),
            ("isolateCellMarkup","this.markdown","left","right",("defaultValue","QString")))
     checked(early(route[0],empty)==("==","start","stop"),"separate two exposed code spans after deletion")

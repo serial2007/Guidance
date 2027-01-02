@@ -111,7 +111,13 @@ Proof.
    destruct (whole_layout (length xs) hits (length xs) n 0 xs off start (le_n _))
       as [vs [D [F G]]].
    exists vs,close. rewrite D. split;[now rewrite <-F|]. auto. }
- specialize (W _ R). unfold columns,gridChoice,fieldChoice,extraChoice.
+ specialize (W _ R).
+ assert (Finish:forall spans,layout off start s spans ->
+         layout off start s (closeRow off start spans)).
+ { intros spans [[|x xs] [b [E [H [A B]]]]];subst spans.
+   - exists [[]],false. repeat split;try discriminate;exact E.
+   - exists (x::xs),b;auto. }
+ unfold columns. apply Finish. unfold gridChoice,fieldChoice,extraChoice.
  repeat match goal with |-context[if ?b then _ else _]=>destruct b end;assumption.
 Qed.
 Theorem selected_columns read s lookup off start n code hits trailing :

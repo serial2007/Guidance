@@ -34,10 +34,14 @@ Fixpoint hideBars fuel s : Text :=
 Definition splitFields text :=
  let start:=if headIs (Nat.eqb 124) text then 1 else 0 in
  rawFields 0 start start (skipn start text).
-Definition trailingEmpty s :=
- let r:=reverseText s in
+Fixpoint edgeAt fields :=
+ match fields with
+ | []=>0
+ | f::tail=>match tail with []=>S (stop f) | _=>edgeAt tail end end.
+Definition openTail (s:Text) fields :=
  andb (negb (headIs (Nat.eqb 124) s))
-      (andb (headIs (Nat.eqb 124) r) (negb (starts (124::92::[]) r))).
+   (andb (headIs (Nat.eqb 124) (reverseText s)) (Nat.eqb (edgeAt fields) (length s))).
+Definition trailingEmpty s:=openTail s (splitFields s).
 Fixpoint covering (endAt:nat) (fields:list MathProgram.Span) :=
  match fields with
  | []=>0
@@ -71,7 +75,13 @@ Definition columnsOf expected payload :=
    let raw:=splitFields s in
    let rich:=splitFields (hideBars (length s) s) in
    let whole:=wholeFields s (length raw-expected) (length raw) raw in
-   map (fieldText s) (gridChoice expected raw whole rich (trailingEmpty s))
+   let chosen:=GridScanProgram.closeRow 0
+     (if headIs (Nat.eqb 124) s then 1 else 0)
+     (gridChoice expected raw whole rich (trailingEmpty s)) in
+   let values:=map (fieldText s) chosen in
+   if openTail s chosen then
+     if Nat.eqb (S (length chosen)) expected then values++[[]] else values
+   else values
  else [].
 Inductive Alignment := Default | Left | Middle | Right.
 Definition columnRule s :=
@@ -175,8 +185,8 @@ Definition single p :=
 Definition dataFields (align:list Alignment) p :=
  if andb (ordinary p) (continuesGrid p) then
  let n:=length align in let fs:=columnsOf n (payload p) in
- if ScopeProgram.fieldCount n (length fs) (trailingEmpty (trim (payload p)))
- then Some (TableRow false align (if Nat.eqb n (length fs) then fs else fs++[[]]))
+ if Nat.eqb n (length fs)
+ then Some (TableRow false align fs)
  else if ScopeProgram.repairRow (length fs) (headIs (Nat.eqb 124) (trim (payload p)))
       then Some (TableFault align) else None
  else None.

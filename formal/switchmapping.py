@@ -126,12 +126,12 @@ def rows(m):
            ("+",("+","header","row"),("construct","int",(">","row","0"))))))
     expect(init(cells[11],"text"),("line.text",))
     expect(init(cells[12],"cells"),("tableCells","text",("table.columns",)))
-    expect(init(cells[17],"owner"),("table.cellAt","row","column"))
-    checked(early(cells[19],("owner.firstPosition",))==("&&","raw",("==",("from.blockNumber",),("+","header","1"))),
+    expect(init(cells[16],"owner"),("table.cellAt","row","column"))
+    checked(early(cells[18],("owner.firstPosition",))==("&&","raw",("==",("from.blockNumber",),("+","header","1"))),
             "divider uses its own field boundaries")
-    expect(init(cells[25],"body"),("captureUnits",body,"bodyStart",("-",("owner.lastPosition",),"bodyStart")))
-    expect(init(cells[27],"peer"),("column","raw","local",("-","end","start"),"map","body"))
-    returned(cells[28],("if",("<","peer","0"),("-","1"),("+",("if","raw","bodyStart","rawStart"),"peer")))
+    expect(init(cells[24],"body"),("captureUnits",body,"bodyStart",("-",("owner.lastPosition",),"bodyStart")))
+    expect(init(cells[26],"peer"),("column","raw","local",("-","end","start"),"map","body"))
+    returned(cells[27],("if",("<","peer","0"),("-","1"),("+",("if","raw","bodyStart","rawStart"),"peer")))
     following=m["following"]
     expect(init(following[0],"prior"),(("query","this.tree","0","row"),"occupied"))
     bound,predicate=strip(unique(following[1]["inner"]))["inner"]

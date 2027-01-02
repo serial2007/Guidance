@@ -481,10 +481,6 @@ inline QString cellValue(QStringView line, QPair<int,int> range) {
   trimCellPadding(line,left,right);
   return line.sliced(left,right-left).toString();
 }
-inline bool trailingEmptyCell(QStringView line) {
-  const auto text = tablePayload(line).trimmed();
-  return !text.startsWith(u'|') && text.endsWith(u'|') && !text.endsWith(u"\\|");
-}
 QList<int> tableStarts(const QString &text);
 QStringList declarations(QString css);
 QString withoutProperty(const QString &css, const QString &property);
@@ -503,6 +499,9 @@ struct TableLayout {
   // A code span, escape or entity can render as exactly the same text.
   struct Task { int row, column; QString prefix; };
   QList<Task> tasks;
+  // Physical row numbers in the prepared parser input, not in the file.
+  int preparedFirst = -1;
+  int preparedRows = 0;
 };
 // A frame inserted *within* a paragraph shares its closing boundary
 // with the text that follows. A regular GFM table always ends a block.

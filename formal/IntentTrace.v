@@ -10,29 +10,14 @@ Require OwnerRead IntentTransfer IntentTape NativeEntries UnifiedEdit SemanticPr
  RootCoherence OwnerSurface OwnerView Lifetime DirectPaste OwnerPublication
  SourceMarkup SelectionTrack SelectionTrackProgram.
 
-Inductive Request:=
- | Write (instructions:list IntentTape.Op)
- | Paste (input:IntentTransfer.Request)
- | DeleteRange (invocation:UnifiedEdit.Args NativeEntries.F_WritingPage_eraseText).
-Definition deletion (invocation:UnifiedEdit.Args NativeEntries.F_WritingPage_eraseText) :=
- let '(_, (c,_)):=invocation in
- match UnifiedEdit.cursorAnchor c,UnifiedEdit.cursorPoint c with
- | Offset a,Offset z=>
-   if UnifiedEdit.cursorComplex c then None else Some [IntentTape.Erase a z]
- | _,_=>None end.
-Definition issue before request :=
- match request with
- | Write os=>IntentTape.run before os
- | Paste _=>None
- | DeleteRange args=>match deletion args with
-   | Some plan=>IntentTape.run before plan |None=>None end
- end.
+Require Import InputIntent.
+Require NumberedSurface PasteIntent ReopenIntent.
 
 (* Deferred scroll cannot change the deletion's semantic grant. *)
 Lemma same_bounds w c deferred other:
  deletion (w,(c,(deferred,tt)))=deletion (w,(c,(other,tt))).
 Proof. reflexivity. Qed.
-Definition atBreak w doc revision i backward deferred:Request:=
+Definition atBreak w doc revision i backward deferred:Operation:=
  let start:=if backward:bool then i+1 else i in
  let stop:=if backward then i else i+1 in
  DeleteRange (w,(UnifiedEdit.cursor doc revision (Offset start) (Offset stop) false,(deferred,tt))).
@@ -83,28 +68,45 @@ Qed.
 Inductive Fault:=Surface (at_:nat) | Effect (at_:nat) | Outside (at_:nat).
 Section Trace.
 Variable p limit cap ceiling:nat.
-Variable read:bool->Text->AuthorityTrace.Decoded.
+Variable refs:SourceMarkup.Attributes.
+Variable themeOf:bool->OwnerSurface.Theme.
+Let read:=OwnerSurface.reader refs themeOf.
 Variable survey:nat->Observation.
-Variable requests:nat->Request.
 Let decoder:=AuthorityTrace.opened p read.
 Definition observed n s:=IntentTape.image (mode (survey n)) (seen p survey n s).
 Definition reopened n s:=IntentTape.image (mode (survey n)) (decoder (mode (survey n)) (raw (doc s))).
 (* Presentation is a projection of the previous raw version under the
    new view settings. History targets are read from the old stack. No
    command gets to provide the restored image as an input. *)
+Definition fragment n s ticket x :=
+ if SourceCall.equalTicket ticket (DirectPaste.clock (doc s)) then
+ if Nat.leb (IntentTransfer.hi x) (length (raw (doc s))) then
+   let m:=mode (survey (S n)) in
+   PasteIntent.desired refs p m (themeOf m) x (raw (doc s))
+ else None else None.
 Definition expected n s a:=
  match a with
  | Present | Trim _ _=>Some (reopened (S n) s)
  | Move back depth permit _ _=>Some (reopened (S n) (roll ceiling back depth permit s))
- | Edit _ _ _ _ | Recover _ _ _=>issue (reopened n s) (requests n)
- | Insert _ _ cmd=>match requests n with
-    | Paste x=>if IntentTransfer.matches x cmd then
+ | Edit (LocalInput input) _ _ _ _ | Recover (LocalInput input) _ _ _=>
+      InputIntent.execute (DirectPaste.clock (doc s)) (reopened n s) input
+ | Edit (FragmentInput ticket x) _ _ _ _ | Recover (FragmentInput ticket x) _ _ _=>
+      fragment n s ticket x
+ | Insert x _ _ cmd=>if IntentTransfer.matches x cmd then
        let m:=mode (survey (S n)) in
-       Some (IntentTape.image m (decoder m (IntentTransfer.fresh x (raw (doc s)))))
+       PasteIntent.desired refs p m (themeOf m) x (raw (doc s))
        else None
-    | req=>issue (reopened n s) req end
  end.
-Definition accept n s a u:=IntentTape.agrees (expected n s a) (observed (S n) u).
+(* A diagnostic is a property of the cold interpretation, even when the
+   widget and the owner projection agree. History is allowed to restore
+   an older version that already contained a damaged source line. *)
+Definition safe s a u:=
+ match a with
+ | Edit _ _ _ _ _ | Recover _ _ _ _ | Insert _ _ _ _=>
+    ReopenIntent.safe (raw (doc s)) (raw (doc u))
+ | _=>true end.
+Definition accept n s a u:=
+ andb (IntentTape.agrees (expected n s a) (observed (S n) u)) (safe s a u).
 Fixpoint audit n s actions:option Fault:=
  if RootCoherence.agrees p decoder survey n s then
    match actions with
@@ -133,7 +135,7 @@ Qed.
 Definition verified n s a u:=
  observed n s=reopened n s /\
  expected n s a=Some (observed (S n) u) /\
- observed (S n) u=reopened (S n) u.
+ observed (S n) u=reopened (S n) u /\ safe s a u=true.
 Theorem prefix n s actions t :
  Steps p limit cap ceiling s actions t ->
  forall more,audit n s (actions++more)=None ->
@@ -159,8 +161,9 @@ Proof.
  exists v,u. split;[exact P|]. split;[exact A|]. split;[exact B|].
  pose proof (entry _ _ _ H) as J. cbn [audit] in H. rewrite J,(projects _ _ _ _ _ _ _ A) in H.
  destruct (accept _ _ _ _) eqn:E;[|discriminate].
+ unfold accept in E. apply andb_iff in E as [E S0].
  split;[now apply same_root|]. split;[apply IntentTape.exact;exact E|].
- apply same_root. exact (entry _ _ _ H).
+ split;[apply same_root;exact (entry _ _ _ H)|exact S0].
 Qed.
 
 (* Provenance of a single separator is the pre-edit native argument.
@@ -168,9 +171,9 @@ Qed.
    provide a second grant over its surviving glyphs. *)
 Definition protected n s a u:=
  match a with
- | Edit _ _ _ _ | Recover _ _ _ | Insert _ _ _=>
+ | Edit (LocalInput input) _ _ _ _ | Recover (LocalInput input) _ _ _=>
    forall w doc revision backward deferred root pre r tail grids,
-   requests n=atBreak w doc revision (length pre) backward deferred ->
+   operation input=atBreak w doc revision (length pre) backward deferred ->
    observed n s=IntentTape.sheet (root::pre++IntentTape.Start r::tail) grids ->
    observed (S n) u=IntentTape.sheet (root::pre++tail) grids /\
    joinedFrame deferred (observed (S n) u) (IntentTape.sheet (root::pre++tail) grids) /\
@@ -183,7 +186,8 @@ Definition protected n s a u:=
 Lemma break_effect n s a u:verified n s a u ->protected n s a u.
 Proof.
  intros [L [Q R]]. unfold expected in Q. rewrite <-L in Q.
- destruct a;try exact I;cbn [protected];
+ destruct a as [[input|ticket x] k m pt inputCommand|[input|ticket x] m pt inputCommand| | | |];try exact I;
+   apply InputIntent.bound_effect in Q as [_ Q];cbn [protected];
    intros w doc revision backward deferred root pre r tail grids E H;
    rewrite E,H in Q;apply IntentTape.exact in Q.
  all:assert (U:observed (S n) u=IntentTape.sheet (root::pre++tail) grids)
@@ -197,21 +201,68 @@ Proof.
        grids (observed (S n) u) next rest ltac:(congruence) A) as X;
      assert (Z:false=true) by (rewrite <-X;exact Q);discriminate.
 Qed.
+Definition installed n s u ticket x :=
+ ticket=DirectPaste.clock (doc s) /\
+ IntentTransfer.hi x<=length (raw (doc s)) /\
+ ReopenIntent.protected (raw (doc s)) (raw (doc u)) /\
+ PasteIntent.delivered refs p (mode (survey (S n))) (themeOf (mode (survey (S n))))
+       x (raw (doc s)) (observed (S n) u) /\
+ PasteIntent.gridResult p (mode (survey (S n))) (themeOf (mode (survey (S n))))
+       x (observed (S n) u).
+Lemma after_fragment n s u ticket x :
+ fragment n s ticket x=Some (observed (S n) u) ->
+ ReopenIntent.safe (raw (doc s)) (raw (doc u))=true ->
+ installed n s u ticket x.
+Proof.
+ unfold fragment. destruct (SourceCall.equalTicket _ _) as [E|];[|discriminate].
+ destruct (Nat.leb _ _) eqn:L;[|discriminate]. intros P S0.
+ pose proof (PasteIntent.exact_paste _ _ _ _ _ _ _ P) as D.
+ split;[exact E|]. split;[now apply le_bool|]. split;[now apply ReopenIntent.after_edit|].
+ split;[exact D|exact (PasteIntent.has_grid _ _ _ _ _ _ _ D)].
+Qed.
 Definition imported n s a u:=
- match a,requests n with
- | Insert _ _ cmd,Paste x=>IntentTransfer.receipt x (doc s) cmd (doc u)
- | Edit _ _ _ _,Paste _ | Recover _ _ _,Paste _=>False
- | _,_=>True end.
+ match a with
+ | Edit (FragmentInput ticket x) _ _ _ _ | Recover (FragmentInput ticket x) _ _ _=>
+     installed n s u ticket x
+ | Insert x _ _ cmd=>IntentTransfer.receipt x (doc s) cmd (doc u) /\
+     PasteIntent.delivered refs p (mode (survey (S n))) (themeOf (mode (survey (S n))))
+       x (raw (doc s)) (observed (S n) u) /\
+     PasteIntent.gridResult p (mode (survey (S n))) (themeOf (mode (survey (S n))))
+       x (observed (S n) u) /\
+     (forall left right,IntentTransfer.incoming x<>[] ->
+       PasteIntent.seams x (raw (doc s)) left right ->
+       let all:=left++IntentTransfer.incoming x++right in
+       raw (doc u)=InlineOwners.wire all /\
+       OwnerSequence.decode refs (raw (doc u))=OwnerSequence.Done (InlineOwners.content all)) /\
+     ReopenIntent.protected (raw (doc s)) (raw (doc u))
+ | Edit (LocalInput input) _ _ _ _ | Recover (LocalInput input) _ _ _=>
+     ReopenIntent.protected (raw (doc s)) (raw (doc u)) /\
+     revision input=DirectPaste.clock (doc s) /\
+     IntentTape.frames (observed (S n) u)=IntentTape.frames (observed n s) /\
+     (forall i ordinal,operation input=Number i ordinal ->
+       NumberedSurface.required i ordinal (observed (S n) u) /\
+       NumberedSurface.required i ordinal (reopened (S n) u))
+ | _=>True end.
 Lemma import_effect base n s a u:
  Evidence p limit cap ceiling base s a u ->
  verified n s a u ->imported n s a u.
 Proof.
- intros D [_ [Q _]]. unfold expected in Q.
- destruct a as [k m pt i|m pt i| | |m pt cmd|];try exact I;
-   unfold imported;destruct (requests n);try exact I;try discriminate.
+ intros D [L [Q [R Safe]]]. unfold expected in Q.
+ destruct a as [[i|ticket x] k m pt c|[i|ticket x] m pt c| | |input m pt cmd|];try exact I.
+ 2,4:exact (after_fragment _ _ _ _ _ Q Safe).
+ 1,2:split;[apply ReopenIntent.after_edit;exact Safe|apply InputIntent.bound_effect in Q as [B Q];
+   split;[exact B|split;[rewrite L;exact (unchanged_frames _ _ _ Q)|]]].
+ 1,2:intros rank ordinal E;rewrite E in Q;rewrite <-R;split;exact (NumberedSurface.at_position _ _ _ _ Q).
  destruct (IntentTransfer.matches input cmd) eqn:M;[|discriminate].
  destruct D as [_ [_ [_ [_ [_ [_ [W _]]]]]]].
- now apply IntentTransfer.native.
+ pose proof (IntentTransfer.native _ _ _ _ M W) as Wire.
+ pose proof (PasteIntent.exact_paste _ _ _ _ _ _ _ Q) as T.
+ split;[exact Wire|]. split;[exact T|]. split;[exact (PasteIntent.has_grid _ _ _ _ _ _ _ T)|].
+ split;[|apply ReopenIntent.after_edit;exact Safe].
+ intros left right N Edges all.
+ destruct (PasteIntent.constructive refs p (mode (survey (S n))) (themeOf (mode (survey (S n))))
+   input (raw (doc s)) left right N Edges) as [A [B _]].
+ destruct Wire as [_ [_ [V _]]]. rewrite V. exact (conj A B).
 Qed.
 Inductive Passed:nat->Session->list Action->Session->Prop:=
  | Begin n s:Passed n s [] s
@@ -226,7 +277,7 @@ Definition failure n s events t fault:=
       Steps p limit cap ceiling v rest t
  | Effect j=>j=i /\ RootCoherence.agrees p decoder survey i v=true /\
       exists a u after,rest=a::after /\ Step p limit cap ceiling v a u /\
-      expected i v a<>Some (observed (S i) u) /\ Steps p limit cap ceiling u after t
+      (expected i v a<>Some (observed (S i) u) \/ safe v a u=false) /\ Steps p limit cap ceiling u after t
  | Outside _=>False end.
 Theorem first n s events t fault:
  Steps p limit cap ceiling s events t ->audit n s events=Some fault ->
@@ -244,7 +295,8 @@ Proof.
      * injection H as <-. exists [],s,(a::more). split;[reflexivity|]. split;[constructor|].
        cbn [length]. rewrite <-plus_n_O. split;[reflexivity|]. split;[exact P|].
        exists a,u,more. split;[reflexivity|]. split;[exact A|]. split;[|exact B].
-       intro Q. apply IntentTape.exact in Q. unfold accept in E. congruence.
+       unfold accept in E. destruct (safe s a u) eqn:Z;[left|now right].
+       intro Q. apply IntentTape.exact in Q. rewrite Q in E. discriminate.
    + injection H as <-. exists [],s,(a::more). split;[reflexivity|]. split;[constructor|].
      cbn [length]. rewrite <-plus_n_O. split;[reflexivity|]. split;[exact P|]. econstructor;eassumption.
 Qed.
@@ -252,15 +304,15 @@ End Trace.
 
 (* A single decision is shared by storage, rendering and operation
    intent. No second result can discharge a failure of this run. *)
-Theorem from_open p limit cap ceiling refs themeOf supplied requests
+Theorem from_open p limit cap ceiling refs themeOf supplied
  base rich ticket rows caret events final :
  Lifetime.legal ceiling ticket ->length base<=cap ->
  let read:=OwnerSurface.reader refs themeOf in
  let start:=initial base rich ticket rows caret in
  let survey:=surveyFor supplied events in
  Steps p limit cap ceiling start events final ->
- match audit p ceiling read survey requests 0 start events with
- | Some fault=>failure p limit cap ceiling read survey requests 0 start events final fault
+ match audit p ceiling refs themeOf survey 0 start events with
+ | Some fault=>failure p limit cap ceiling refs themeOf survey 0 start events final fault
  | None=>
    AuthorityTrace.boundVersions p limit cap ceiling read survey base start events final /\
    OwnerRead.all_versions p limit cap ceiling refs themeOf survey start events final /\
@@ -271,21 +323,21 @@ Theorem from_open p limit cap ceiling refs themeOf supplied requests
       exists s u,let index:=length pre in
       Steps p limit cap ceiling start pre s /\ Step p limit cap ceiling s a u /\
       Steps p limit cap ceiling u post final /\
-      verified p ceiling read survey requests index s a u /\
-      protected p survey requests index s a u /\
-      imported requests index s a u)
+      verified p ceiling refs themeOf survey index s a u /\
+      protected p survey index s a u /\
+      imported p refs themeOf survey index s a u)
  end.
 Proof.
  intros L C read start survey T.
  destruct (audit _ _ _ _ _ _ _ _) as [fault|] eqn:H;[now apply first|].
  pose proof (coherence _ _ _ _ _ _ _ _ H) as O.
  pose proof (OwnerView.from_open p limit cap ceiling refs themeOf supplied base rich ticket rows caret events final L C T)
-    as V. cbv zeta in V. fold read start survey in V. rewrite O in V.
+    as V. cbv zeta in V. fold read start survey in V. fold read in O. rewrite O in V.
  destruct V as [B [A [I F]]]. split;[exact B|].
  split;[exact (OwnerRead.every p limit cap ceiling refs themeOf survey start events final base B)|].
  split;[exact A|].
  split;[exact I|]. split;[exact F|]. intros pre a post E.
- destruct (each p limit cap ceiling read survey requests 0 start events final T H pre a post E)
+ destruct (each p limit cap ceiling refs themeOf survey 0 start events final T H pre a post E)
    as [s [u [X [Y [Z Q]]]]].
  exists s,u. split;[exact X|]. split;[exact Y|]. split;[exact Z|].
  split;[exact Q|]. split;[exact (break_effect _ _ _ _ _ _ _ _ _ Q)|].

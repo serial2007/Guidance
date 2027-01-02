@@ -92,7 +92,7 @@ Definition each :=
  Evidence p limit capacity ceiling base s action u /\
  (action=Present -> u=s) /\
  match action with
- | Insert _ _ cmd=>OwnerPublication.recovered (doc s) cmd (doc u) /\
+ | Insert _ _ _ cmd=>OwnerPublication.recovered (doc s) cmd (doc u) /\
       installed refs themeOf survey (S n) s cmd u
  | _=>True end.
 Lemma all_transitions :

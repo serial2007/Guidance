@@ -3,13 +3,30 @@ A valid span consumes its complete spelling, failed starts consume
 only the opener. wholeFields can coalesce only adjacent intervals.
 """
 if __package__:
-    from .mathscope import definition,field_selection,complete_group,editor_declaration,expect,walk
+    from .mathscope import definition,field_selection,complete_group,editor_declaration,expect,walk,init,strip,returned,early,checked
 else:
-    from mathscope import definition,field_selection,complete_group,editor_declaration,expect,walk
+    from mathscope import definition,field_selection,complete_group,editor_declaration,expect,walk,init,strip,returned,early,checked
 
 
 def extract_grid_scan():
-    parts=[definition(x) for x in ("tableCells","(anonymous namespace)::fieldsOf",
+    empty,trim,finish=definition("(anonymous namespace)::openTail")
+    checked(early(empty,False)==("fields.isEmpty",),"an absent field has no closing delimiter")
+    expect(init(trim,"text"),((("tablePayload","line"),"trimmed"),))
+    last=(("fields.last",),"second")
+    bound=("-",("+",("-",("text.data",),("line.constData",)),("text.size",)),"1")
+    returned(finish,("&&",("&&",("!",("text.startsWith","124")),("text.endsWith","124")),
+                     ("==",last,bound)))
+    fields,completion,result=definition("tableCells")
+    expect(init(fields,"fields"),("selectedFields","line","expected"))
+    gate,emit=completion["inner"]
+    expect(gate,("&&",("==",("+",("fields.size",),"1"),"expected"),("openTail","line","fields")))
+    target,value=strip(emit)["inner"]
+    expect(target,"fields.append")
+    first,stop=strip(value)["inner"]
+    expect(first,("+",last,"1"))
+    expect(stop,("construct","int",("line.size",)))
+    returned(result,"fields")
+    parts=[definition(x) for x in ("(anonymous namespace)::selectedFields","(anonymous namespace)::fieldsOf",
                                    "(anonymous namespace)::wholeFields")]
     padding=editor_declaration("../document/sourceformat.h","SourceFormat::trimCellPadding",
                                "FunctionDecl","trimCellPadding")["inner"][-1]["inner"]
@@ -77,9 +94,14 @@ Fixpoint wholeFields fuel hits total columns i (xs:list Span) : list Span :=
    let z:=groupEnd edge i rhs total columns in
    let '(merged,remaining):=through (z-i) h t in
    merged::wholeFields n hits total columns (S z) remaining end.
+(* At the outer row only, the final field decision includes the
+   accumulated fields.isEmpty() check. An empty recursive suffix after
+   an emitted field still contributes no additional column. *)
+Definition closeRow off start (xs:list Span):list Span:=
+ match xs with []=>[span (off+start) (off+start) false] | _=>xs end.
 Definition columns n off start s endCode hits trailing :=
  let raw:=rawFields off start start s in
  let rich:=richFields (length s) endCode off start start s in
  let whole:=wholeFields (length raw) hits (length raw) n 0 raw in
- gridChoice n raw whole rich trailing.
+ closeRow off start (gridChoice n raw whole rich trailing).
 """

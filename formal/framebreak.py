@@ -140,9 +140,10 @@ def read_program(transform,reader):
                       (kind=="BinaryOperator" or expr(n["inner"][0])=="layout.joinsNext"))
 
     seq,i=layout_use(transform,"BinaryOperator")
-    expect(init(seq[i-2],"seam"),("+",("+","i","1"),("construct","int",("&&",("<","i","last"),
+    expect(seq[i-1],("=","layout.preparedRows",("-","i","firstRow")))
+    expect(init(seq[i-3],"seam"),("+",("+","i","1"),("construct","int",("&&",("<","i","last"),
               ((("lines.at",("+","i","1")),"isEmpty"),)))))
-    test=lower(expr(init(seq[i-1],"joins")),{"columns":"columns",
+    test=lower(expr(init(seq[i-2],"joins")),{"columns":"columns",
         ("<=","seam","last"):"found",
         ("operator==",("construct","QStringView",("operator[]","lines","seam")),"tableContinuation"):
            "(Operations.same line marker)"})

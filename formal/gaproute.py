@@ -7,10 +7,10 @@ left or right source grant.
 import json
 if __package__:
     from .frames import checked, expect, expr, early, returned, init, strip, unique, methods
-    from .viewport import walk
+    from .viewport import walk, editor_declaration
 else:
     from frames import checked, expect, expr, early, returned, init, strip, unique, methods
-    from viewport import walk
+    from viewport import walk, editor_declaration
 
 
 def declarations(stmt):
@@ -33,10 +33,13 @@ def source_bounds(g):
     checked(declarations(g[7])==[("first",("doc.findBlock","after")),
             ("last",("doc.findBlock",("+","after","added")))],"first and last live blocks")
     expect(init(g[8],"cell"),((("construct","QTextCursor","first"),"currentTable"),))
-    condition,cell=g[9]["inner"]
-    expect(condition,"cell")
-    current,loop=cell["inner"]
-    expect(init(current,"current"),("cell.cellAt","after"))
+    expect(init(g[9],"current"),("if","cell",("cell.cellAt","after"),("rect",)))
+    expect(init(g[10],"singleCell"),("&&",("&&",("current.isValid",),
+        ("inside","after",("+","after","added"),("current.firstPosition",),("current.lastPosition",))),
+        ("!",("this.ownsGrid",("*","cell"),"after",("+","after","added")))))
+    condition,cell=g[11]["inner"]
+    expect(condition,"singleCell")
+    loop=unique(cell["inner"])
     expect(loop["inner"][1]["inner"][0]["inner"][-1],"owners")
     guard,send=loop["inner"][-1]["inner"]
     expect(guard["inner"][0],("||",("||",("||",("!=","owner.table","cell"),
@@ -45,28 +48,36 @@ def source_bounds(g):
     checked(guard["inner"][1]["kind"]=="ContinueStmt","skip unrelated or partial cells")
     returned(send,("operator()","splice","owner.first","owner.last",
          ("serializeCellMarkdown","cell","owner.row","owner.column","this.page.pureMarkdown","Entity")))
-    returned(unique(init(g[10],"previous")["inner"][-1]["inner"]),
+    returned(unique(init(g[12],"previous")["inner"][-1]["inner"]),
              ("if","at",("+",("construct","int",("source.lastIndexOf","10",("-","at","1"),"default")),"1"),"0"))
-    lf,stop=init(g[11],"next")["inner"][-1]["inner"]
+    lf,stop=init(g[13],"next")["inner"][-1]["inner"]
     expect(init(lf,"lf"),("construct","int",("source.indexOf","10","at","default")))
     returned(stop,("if",("<","lf","0"),("construct","int",("source.size",)),"lf"))
-    checked(declarations(g[12])==[("a",("construct","int","grant.first")),
+    checked(declarations(g[14])==[("a",("construct","int","grant.first")),
             ("z",("construct","int","grant.last"))],"inclusive and exclusive anchors")
     for node,name,key,op,fn,at in (
-        (g[13],"a","input.first","qMax","previous","input.first"),
-        (g[14],"z","input.last","qMin","next",("+","input.last","1"))):
+        (g[15],"a","input.first","qMax","previous","input.first"),
+        (g[16],"z","input.last","qMin","next",("+","input.last","1"))):
         assignment(node,("&&",("&&","removed",(">=",key,"a")),("<",key,"z")),
                    ("=",name,(op,name,("operator()",fn,at))))
     for loop,op,x,y,at,anchor,step in (
-        (g[15],"<","a","z","a","input.first","++"),
-        (g[16],">","z","a",("-","z","1"),"input.last","--")):
+        (g[17],"<","a","z","a","input.first","++"),
+        (g[18],">","z","a",("-","z","1"),"input.last","--")):
         checked(loop["kind"]=="WhileStmt","keep hidden line breaks")
         assignment(loop,("&&",("&&",(op,x,y),("operator==",("operator[]","source",at),"10")),
                   ("!=",at,anchor)),(step,x))
-    expect(init(g[17],"left"),("qBound","a",("if",("<","input.first","0"),"a","input.first"),"z"))
-    expect(init(g[18],"right"),("if","removed",("qBound","left",
+    expect(init(g[19],"left"),("qBound","a",("if",("<","input.first","0"),"a","input.first"),"z"))
+    expect(init(g[20],"right"),("if","removed",("qBound","left",
            ("if",("<","input.last","0"),"z",("+","input.last","1")),"z"),"left"))
-    expect(init(g[20],"payload"),("text.mid","after","added"))
+    guard,part=g[21]["inner"]
+    expect(guard,"singleCell")
+    val,protect,send=part["inner"]
+    expect(init(val,"value"),("serializeCellSlice","cell","current","after",("+","after","added"),
+                                "this.page.pureMarkdown","Entity"))
+    assignment(protect,("!",("verbatim","first")),("operator=","value",
+          ("isolateCellMarkup","source","left","right",("move","value"))))
+    returned(send,("operator()","splice","left","right","value"))
+    expect(init(g[22],"payload"),("text.mid","after","added"))
     loop=g[-2]["inner"][-1]["inner"][0]["inner"][-1]["inner"]
     value,context,replace,_,_,parse,visible,accept=loop
     expect(init(value,"value"),("proposal.mid",("-","a","grant.first"),
@@ -82,11 +93,21 @@ def source_bounds(g):
 
 
 def blocks(route):
-    _,plain,old,raw,value,loop,finish=route
+    full,owner,_,plain,old,raw,value,loop,finish=route
+    same=("operator==","first","last")
+    lo=("==","start",("first.position",))
+    hi=("==","stop",("-",("+",("first.position",),("first.length",)),"1"))
+    root=("!",((("construct","QTextCursor","first"),"currentTable"),))
+    left=("||",("==","left","0"),("operator==",("this.markdown.at",("-","left","1")),"10"))
+    right=("||",("==","right",("this.markdown.size",)),("operator==",("this.markdown.at","right"),"10"))
+    expect(init(full,"fullRow"),("&&",("&&",("&&",("&&",("&&",same,lo),hi),root),left),right))
+    checked(early(owner,("writeOwner","first","first","this.page.pureMarkdown"))==
+            ("&&",("&&","fullRow",("!",("verbatim","first"))),("!",("bodyLine","first"))),
+            "structural paragraph with both raw and visible edges")
     expect(init(plain,"pure"),"this.page.pureMarkdown")
     expect(init(old,"old"),("this.bodyOwners.sourceLineAt","left"))
     checked(early(raw,((("first.text",),"mid"),("-","start",("first.position",)),("-","stop","start")))==
-            ("&&",("&&",("operator==","first","last"),("verbatim","first")),
+            ("&&",("&&",("&&",same,root),("verbatim","first")),
              ("||",("||",("sourceLine","first"),("&&",("old.operator bool",),(("operator->","old"),"fence"))),
               ("!",((("completeCode","first","start","stop"),"isValid"),)))),"one literal")
     expect(init(value,"value"),("defaultValue","QString"))
@@ -102,21 +123,21 @@ def blocks(route):
     expect(init(table,"table"),((("construct","QTextCursor","b"),"currentTable"),))
     expect(present,"table")
     all_,entire,cell=unique(grid["inner"])["inner"]
-    expect(all_,("&&",("<","start",("table.firstPosition",)),(">","stop",("table.lastPosition",))))
+    expect(all_,("this.ownsGrid",("*","table"),"start","stop"))
     a,z=(((("table."+side+"CursorPosition",),"block"),) for side in ("first","last"))
-    checked(list(map(expr,entire["inner"]))==[("operator+=","value",("writeOwner",a,z,"pure")),
+    checked(list(map(expr,entire["inner"]))==[("operator+=","value",("writeGridOwner","table","pure")),
             ("operator=","b",z)],"one contiguous table owner")
-    field,valid=cell["inner"]
-    expect(init(field,"field"),("table.cellAt","from"))
-    assignment(valid,("field.isValid",),("operator+=","value",
-                ("serializeCellSlice","table","field","from","past","pure","Entity")))
+    checked(list(map(expr,cell["inner"]))==[("operator+=","value",("gridInterval","table","start","stop","pure")),
+            ("operator=","b",z)],"single traversal of a partial frame")
     end,valid,whole,other=prose["inner"]
     expect(init(end,"end"),("completeCode","b","start","stop"))
     expect(valid,("end.isValid",))
     checked(list(map(expr,whole["inner"]))==[("operator+=","value",("writeOwner","b","end","pure")),
              ("operator=","b","end")],"one whole code owner")
     middle,complete,edge=other["inner"]
-    expect(middle,("&&",("&&",("operator!=","b","first"),("operator!=","b","last")),("!",("verbatim","b"))))
+    expect(middle,("&&",("&&",("operator!=","b","first"),("!",("verbatim","b"))),
+          ("||",("operator!=","b","last"),("&&",("!",("bodyLine","b")),
+             ("==","past",("-",("+",("b.position",),("b.length",)),"1"))))))
     expect(unique(complete["inner"]),("operator+=","value",("writeOwner","b","b","pure")))
     expect(edge["inner"][0],("<","from","past"))
     expect(unique(edge["inner"][1]["inner"]),("operator+=","value",("writeInlineSlice","b","from","past","pure")))
@@ -126,6 +147,13 @@ def blocks(route):
 def lower(m):
     source_bounds(m["bodyGapSpelling"])
     blocks(m["liveGapSource"])
+    outside,whole,edge,free=m["ownsGrid"]
+    expect(outside["inner"][0],("||",(">","start",("grid.firstPosition",)),("<","stop",("grid.lastPosition",))))
+    returned(outside["inner"][1],False)
+    expect(whole["inner"][0],("&&",("<","start",("grid.firstPosition",)),(">","stop",("grid.lastPosition",))))
+    returned(whole["inner"][1],True)
+    expect(init(edge,"edge"),("this.bodyBaseline.visible.original",("-",("grid.firstPosition",),"1")))
+    returned(free,("||",("<","edge","0"),("!",((("this.bodyOwners.frame","edge","grid"),"operator bool"),))))
     _,touches,left,right,end=m["isolateCellMarkup"]
     guard=strip(unique(init(touches,"touches")["inner"][-1]["inner"])["inner"][0])
     expect(guard["inner"][0],("operator==","a","b"))
@@ -150,13 +178,23 @@ def lower(m):
 
 
 def extract_gap_route():
-    return lower(methods("editor/editor.h","Editor",dict(bodyGapSpelling=3,liveGapSource=6,
+    writer=editor_declaration("../document/markdownwriter.cpp","Markdown::writeGridOwner",
+      "FunctionDecl","writeGridOwner",definition=True)
+    statement=unique(writer["inner"][-1]["inner"])
+    checked(statement["kind"]=="ReturnStmt","direct grid encoder")
+    fn,table,render=strip(unique(statement["inner"]))["inner"]
+    expect(fn,"writeTable")
+    expect(table,"table")
+    checked(render["kind"]=="LambdaExpr","encode cell contents")
+    expect(render["inner"][-2],"pure")
+    returned(unique(render["inner"][-1]["inner"]),((("rect","block","pure",True),"render"),"block","column"))
+    return lower(methods("editor/editor.h","Editor",dict(bodyGapSpelling=3,liveGapSource=6,ownsGrid=3,
                          isolateCellMarkup=4,publishOwnedBody=4)))
 
 
 PROGRAM = """From Corelib Require Import Lists.ListDef.
 Require Import EditRender Native Kernel MiddleProgram CellSpellingProgram.
-Require GapBinding OwnerPath ScopeProgram RecoveryPath StructuralProgram SemanticProgram CodeStream.
+Require TableWire TableDocument GapBinding OwnerPath ScopeProgram RecoveryPath StructuralProgram SemanticProgram CodeStream.
 
 Definition collision a b:=andb (Nat.eqb a b)
  (fold_right (fun c hit=>orb (Nat.eqb a c) hit) false (@alphabet@)).
@@ -203,23 +241,44 @@ Definition available a z c b :=
 Fixpoint locate a z c owners :=
  match owners with []=>None|b::t=>if available a z c b then Some b else locate a z c t end.
 Record Cell:=cell { name:CellId; valid:bool; beginCell:nat; endCell:nat }.
-Record Grid:=grid { firstPos:nat; lastPos:nat; field:Cell }.
-Record Row:=line { pos:nat; units:Text; fragments:list Fragment; frame:option Grid; codePast:option nat; opaque:bool }.
+Record Grid:=grid { firstPos:nat; lastPos:nat; field:Cell; matrix:TableDocument.Grid; retainedFrame:bool; intervalRows:list (nat*list (option Cell)) }.
+Record Row:=line { pos:nat; units:Text; fragments:list Fragment; frame:option Grid; codePast:option nat; opaque:bool; ordinaryRow:bool }.
 (* One observation per iteration, after skipping a fully consumed table.
    Each renderer receives exactly its typed input, never a source grant. *)
 Record Writers:=writers {
  wholeCell:CellId->Text; sliceCell:CellId->nat->nat->Text;
  writeOwner:nat->nat->Text; inline:list Atom->Text
 }.
+Definition ownsGrid g start stop:=
+ orb (andb (Nat.ltb start (firstPos g)) (Nat.ltb (lastPos g) stop))
+     (andb (negb (retainedFrame g)) (andb (Nat.leb start (firstPos g)) (Nat.leb (lastPos g) stop))).
+Fixpoint clippedCells w a z (xs:list (option Cell)):Text:=
+ match xs with
+ | []=>[]
+ | x::t=>(match x with None=>[] | Some c=>sliceCell w (name c)
+              (Nat.max a (beginCell c)) (Nat.min z (endCell c)) end)++
+          match t with []=>[]|_=>(32::124::32::[])++clippedCells w a z t end end.
+Fixpoint clippedRows w a z rule (xs:list (nat*list (option Cell))) :=
+ match xs with []=>[] | (_,fields)::t=>clippedCells w a z fields++
+    match t with []=>[]|(r,_)::_=>(32::124::LF::[])++(if Nat.eqb r 1 then rule++[LF] else [])++
+                    (124::32::[])++clippedRows w a z rule t end end.
+Definition projectedInterval g w start stop :=
+ let spec:=map (fun c=>let '(_,l,r):=c in (2,l,r)) (TableDocument.specs (matrix g)) in
+ (if Nat.ltb start (firstPos g) then (124::32::[]) else [])++
+ clippedRows w (Nat.max start (firstPos g)) (Nat.min stop (lastPos g))
+   (TableWire.divider spec) (intervalRows g)++
+ (if Nat.ltb (lastPos g) stop then (32::124::[]) else []).
 Definition deliver w start stop first last_ b :=
  let a:=Nat.max start (pos b) in let z:=Nat.min stop (pos b+length (units b)) in
  match frame b with
- | Some g=>if andb (Nat.ltb start (firstPos g)) (Nat.ltb (lastPos g) stop)
-      then writeOwner w (firstPos g) (lastPos g)
-      else if valid (field g) then sliceCell w (name (field g)) a z else []
+ | Some g=>if ownsGrid g start stop
+      then TableDocument.encode (matrix g)
+      else projectedInterval g w start stop
  | None=>match codePast b with
    | Some lastBlock=>writeOwner w (pos b) lastBlock
-   | None=>if andb (andb (negb (Nat.eqb (pos b) first)) (negb (Nat.eqb (pos b) last_))) (negb (opaque b))
+   | None=>if andb (andb (negb (Nat.eqb (pos b) first)) (negb (opaque b)))
+              (orb (negb (Nat.eqb (pos b) last_)) (andb (negb (ordinaryRow b))
+                          (Nat.eqb z (pos b+length (units b)))))
          then writeOwner w (pos b) (pos b)
          else if Nat.ltb a z then inline w (emitRange a z (pos b) (fragments b)) else [] end
  end.
@@ -230,10 +289,20 @@ Record Body:=body {
  startRow:Row; endPos:nat; verbatim:bool; sourceOrBound:bool; visits:list Row;
  firstField:option Cell; spans:RecoveryPath.CodeEdges; owners:list Address
 }.
+Definition ownsRow source l r b :=
+ let first:=startRow b in
+ andb (negb (ordinaryRow first))
+ (andb (negb (verbatim b))
+ (andb (Nat.eqb (pos first) (endPos b))
+ (andb (Nat.eqb (atStart b) (pos first))
+ (andb (Nat.eqb (atStop b) (pos first+length (units first)))
+ (andb (match frame first with None=>true|_=>false end)
+ (andb (orb (Nat.eqb l 0) (Nat.eqb (get source (l-1)) LF))
+       (orb (Nat.eqb r (length source)) (Nat.eqb (get source r) LF)))))))).
 Definition liveGap source l r w b :=
  let a:=atStart b in let z:=atStop b in let start:=pos (startRow b) in
- if Nat.eqb a z then if verbatim b then [] else isolate source l r (spans b) [] else
- if andb (andb (Nat.eqb start (endPos b)) (verbatim b))
+ if ownsRow source l r b then writeOwner w start start else\n if Nat.eqb a z then if verbatim b then [] else isolate source l r (spans b) [] else
+ if andb (andb (andb (Nat.eqb start (endPos b)) (match frame (startRow b) with None=>true|_=>false end)) (verbatim b))
        (orb (sourceOrBound b) (match codePast (startRow b) with None=>true|Some _=>false end))
  then selected (units (startRow b)) (a-start) (z-a)
  else isolate source l r (spans b) (flat_map (perRow w a z start (endPos b)) (visits b)).
@@ -256,6 +325,10 @@ Fixpoint tryAll source start stop a z read windows fallback:Text :=
  | []=>fallback
  | win::t=>if matches read (context source start stop a z win) then proposal win
            else tryAll source start stop a z read t fallback end.
+Definition availableField b:=
+ match frame (startRow b) with
+ | Some g=>negb (ownsGrid g (atStart b) (atStop b))
+ | None=>true end.
 Definition bodyGap source start stop w b read candidates :=
  let '(a,z):=zone source start stop (firstRaw b) (lastRaw b) (erased b) in
  let '(l,r):=StructuralProgram.inner a z (firstRaw b) (lastRaw b) (erased b) in
@@ -263,11 +336,11 @@ Definition bodyGap source start stop w b read candidates :=
  let general:=tryAll source start stop a z read candidates (put l r (liveGap source l r w b)) in
  match firstField b with
  | None=>general
- | Some c=>match locate start stop (name c) (owners b) with
+ | Some c=>if andb (availableField b) (andb (valid c) (ScopeProgram.inside (atStart b) (atStop b) (beginCell c) (endCell c)))
+   then match locate start stop (name c) (owners b) with
    | Some field_=>put (rawFirst field_) (rawPast field_) (wholeCell w (name c))
-   | None=>if andb (valid c) (ScopeProgram.inside (atStart b) (atStop b) (beginCell c) (endCell c))
-      then let value:=sliceCell w (name c) (atStart b) (atStop b) in
+   | None=>let value:=sliceCell w (name c) (atStart b) (atStop b) in
            put l r (if verbatim b then value else isolate source l r (spans b) value)
-      else general end
+   end else general
  end.
 """

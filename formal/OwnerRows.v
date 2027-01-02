@@ -23,7 +23,7 @@ Definition address t items:=map (packet t) (flat_map (expand t) items).
 Definition following t items (extra:list Row):=map (packet t) (flat_map (expand t) items++extra).
 Lemma new_owner t items extra:boundary (map (packet t) extra) ->boundary (following t items extra).
 Proof.
- intro B. destruct items as [|[xs|s l|g|n title|] tail];try exact B;try reflexivity.
+ intro B. destruct items as [|[xs|s l|g|n title| |k prefix depth check prior payload|raw] tail];try exact B;try reflexivity.
  assert (G:forall rows n h w suffix,boundary (map (packet t)
          ((down t h w n rows++[exitRow])++suffix))).
  { induction rows as [|[|x xs] rest IH];intros n h w suffix;[reflexivity|apply IH|].

@@ -125,7 +125,7 @@ def verify_helpers(h):
         expect(test,("&&",("<","i","last"),at))
         fields,end=scan["inner"][:2]
         expect(init(fields,name),("row",nextRow,("construct","int",("header.size",))))
-        mismatch=("!",("fieldCount",("header.size",),(name+".size",),("trailingEmptyCell",nextRow)))
+        mismatch=("!=", (name+".size",), ("header.size",))
         if name=="fields":
             # After literal protection, the reader must see full-width rows.
             stop(end,mismatch)

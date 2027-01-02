@@ -46,7 +46,7 @@ Definition selectedAtoms b :=
  emitRange (Nat.max (atStart b) (pos x)) (Nat.min (atStop b) (pos x+length (units x)))
            (pos x) (fragments x).
 Definition eligibleRow pure read b :=
- firstField b=None /\ frame (startRow b)=None /\ verbatim b=false /\ codePast (startRow b)=None /\ visits b=[startRow b] /\
+ firstField b=None /\ frame (startRow b)=None /\ verbatim b=false /\ ordinaryRow (startRow b)=true /\ codePast (startRow b)=None /\ visits b=[startRow b] /\
  pos (startRow b)<=atStart b /\ atStart b<atStop b /\
  atStop b<=pos (startRow b)+length (units (startRow b)) /\
  bare (selectedAtoms b)=true /\ simple pure read (selectedAtoms b)=true.
@@ -58,13 +58,14 @@ Theorem row_path old l r w b pure read :
  gather false pure read (atStart b) (atStop b) (pos row) (fragments row)=Some raw /\
  liveGap old l r (dispatch w pure read) b=isolate old l r (spans b) raw.
 Proof.
- intros [_ [Grid [Plain [NoCode [One [X [M [Y [Bare Simple]]]]]]]]] row slots raw.
+ intros [_ [Grid [Plain [Body [NoCode [One [X [M [Y [Bare Simple]]]]]]]]]] row slots raw.
  assert (A:Nat.max (atStart b) (pos row)=atStart b) by now apply max_reverse.
  assert (Z:Nat.min (atStop b) (pos row+length (units row))=atStop b)
    by now apply StructuralRoute.min_exact.
  unfold raw,slots,selectedAtoms in *. fold row in Bare,Simple,One,Grid,NoCode|-*. rewrite A,Z in Bare,Simple|-*.
  split;[apply exact_fragments|]. split;[now apply selected_objects|].
- unfold liveGap. fold row.
+ assert (PlainRow:ownsRow old l r b=false) by (unfold ownsRow;rewrite Body;reflexivity).
+ unfold liveGap. rewrite PlainRow. fold row.
  assert (D:Nat.eqb (atStart b) (atStop b)=false).
  { destruct (Nat.eqb _ _) eqn:E;[|reflexivity]. apply eqb_true in E.
    rewrite E in M. exact (False_rect _ (Bridge.no_cycle M)). }

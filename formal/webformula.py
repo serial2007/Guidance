@@ -13,7 +13,8 @@ def extract_web_formula():
     m=methods('editor/webformula.h','Markdown::WebFormula',
               dict(prepare=1,hasSources=0,restore=3,collect=1,finish=3,plan=2,scan=5,barrier=1,fixed=1))
     m.update(methods('editor/writingpage.h','WritingPage',
-              dict(normalizeWebBody=1,insertClipboard=4,readClipboardHtml=3,pasteText=4,sourceClipboardMarkdown=2,insertBodyFragment=2,preparePastedImages=4)))
+              dict(normalizeWebBody=1,insertClipboard=4,readClipboardHtml=3,pasteText=5,sourceClipboardMarkdown=2,insertBodyFragment=2,preparePastedImages=4)))
+    m.update(methods("document/ownercomparison.h","Markdown::OwnerComparison",dict(keepsTables=3,keepsStructure=3)))
     return lower(m)
 
 
@@ -36,7 +37,12 @@ def route(m):
         checked(early(unique(node["inner"]),("operator()","pasteFallback"))==
                 ("!",("this.readClipboardHtml","fragment",arg,"plain")),"detached rejection uses text only")
     checked(early(m["readClipboardHtml"][0],True)==("read","fragment","html"),"one import decision")
-    returned(m["readClipboardHtml"][-1],False)
+    _,retry,found,clear,_,end=m["readClipboardHtml"]
+    expect(retry,("readHtml","fragment","html"))
+    expect(found["inner"][0],("!",((("tables",("&","fragment")),"isEmpty"),)))
+    returned(found["inner"][1]["inner"][-1],True)
+    expect(clear,("fragment.clear",))
+    returned(end,False)
     checked(early(branch[6],None)==("!",("acceptTableFragment","this","target","fragment")),"table admission")
     expect(branch[7],("normalizeWebBody","fragment"))
     expect(branch[9],("math.restore","fragment",("this.document",),"asMarkdown"))
@@ -46,7 +52,19 @@ def route(m):
     for prepare in (code["inner"][0],branch[14]):
         checked(early(prepare,None)==("!",("this.preparePastedImages","grant","fragment","preview","default")),
                 "assets after math")
-    expect(code["inner"][2],("operator()","pasteMarkdownFlavor",("write",("&","fragment"),True,"default"),True))
+    fallback,commit=code["inner"][2]["inner"]
+    expect(fallback,("&&",("!",("this.pasteText","grant",("write",("&","fragment"),True,"default"),
+                   True,True,("&","fragment"))),("!",("emptyPaste","fragment"))))
+    expect(commit,("this.commitFragment","grant","fragment",False))
+    direct=m["pasteText"][7]
+    checked(early(direct,True)==("&&",("&&",("!","incoming"),("this.pasteSourceRows.operator bool",)),
+            ("operator()","this.pasteSourceRows","grant","pasted","nullptr")),"never bypass incoming owners")
+    guard,recover=m["pasteText"][23]["inner"]
+    expect(guard,("&&","incoming",("!",("keepsStructure",("*","incoming"),"temp",True))))
+    bind,done=recover["inner"]
+    expect(bind,("this.commitFragment","grant",("*","incoming"),False))
+    returned(done,True)
+    expect(m["pasteText"][-2],("this.commitFragment","grant","temp",False))
     returned(code["inner"][3],None)
     source=m["sourceClipboardMarkdown"][3]["inner"][1]["inner"]
     checked(early(source[2],("defaultValue","QString"))==
@@ -209,7 +227,7 @@ def lower(m):
     expect(b[13]["inner"][2],("edit.insertText",("construct","QString","ObjectReplacementCharacter"),"format"))
     expect(b[14],("=","next","change.start"))
     expect(r[12],("edit.endEditBlock",))
-    return program+normalize(m)
+    return program+normalize(m)+table_projection(m)
 
 
 program="""From Corelib Require Import Lists.ListDef.
@@ -256,4 +274,80 @@ Fixpoint assemble (raw:Text) (tag:nat->Text) (index from:nat) (xs:list Carrier) 
    then let '(suffix,entries):=assemble raw tag (S index) (closing x) tail in
         (selected raw from (opening x-from)++tag index++suffix,(index,data x)::entries)
    else assemble raw tag index from tail end.
+"""
+
+
+def table_projection(m):
+    tables,ends,advance,compare=m["keepsStructure"]
+    checked(early(tables,False)==("!",("keepsTables","input","projection","pure")),"table ownership before roles")
+    checked([(v["name"],expr(v["inner"][-1])) for v in ends["inner"]]==
+            [("before",("input.begin",)),("after",("projection.begin",))],"role iterators")
+    skip=unique(init(advance,"advance")["inner"][-1]["inner"])
+    checked(skip["kind"]=="WhileStmt","role traversal")
+    expect(skip["inner"][0],("&&",("&&",("row.isValid",),("!",("row.textList",))),("!",("sourceLine","row"))))
+    expect(skip["inner"][1],("operator=","row",("row.next",)))
+    x,y,stop,bad,left,right=compare["inner"][-1]["inner"]
+    expect(x,("operator()","advance","before"))
+    expect(y,("operator()","advance","after"))
+    a,b=(("!",(n+".isValid",)) for n in ("before","after"))
+    checked(early(stop,("&&",a,b))==("||",a,b),"matching structural endpoints")
+    checked(early(bad,False)==("!",("sameRow","before","after","pure")),"role and contents")
+    expect(left,("operator=","before",("before.next",)))
+    expect(right,("operator=","after",("after.next",)))
+    same,frames,loop,ok=m["keepsTables"]
+    checked(early(same,False)==("!",("sameGrids",("&","input"),("&","projected"),"pure")),"whole frame sequence")
+    def pair(stmt,expected):
+        checked([(v["name"],expr(v["inner"][-1])) for v in stmt["inner"]]==expected,expected)
+    pair(frames,[("expected",("tables",("&","input"))),("actual",("tables",("&","projected")))])
+    start,_,condition,step,body=loop["inner"]
+    expect(init(start,"i"),"0")
+    expect(condition,("<","i",("expected.size",)))
+    expect(step,("++","i"))
+    tables,dimensions,first,blocks,complete=body["inner"]
+    pair(tables,[("a",("expected.at","i")),("b",("actual.at","i"))])
+    checked(early(dimensions,False)==("||",("!=",("a.rows",),("b.rows",)),
+            ("!=",("a.columns",),("b.columns",))),"grid extent")
+    block=lambda side,which:(((side+"."+which+"CursorPosition",),"block"),)
+    pair(first,[("x",block("a","first")),("y",block("b","first"))])
+    expect(blocks["inner"][0],("&&",("x.isValid",),("y.isValid",)))
+    equal,left,right,last,advance,other=blocks["inner"][1]["inner"]
+    checked(early(equal,False)==("!",("sameRow","x","y","pure")),"typed cell content")
+    expect(init(left,"left"),("operator==","x",block("a","last")))
+    expect(init(right,"right"),("operator==","y",block("b","last")))
+    expect(last["inner"][0],("||","left","right"))
+    stop,done=last["inner"][1]["inner"]
+    checked(early(stop,False)==("||",("!","left"),("!","right")) and done["kind"]=="BreakStmt","both endpoints")
+    expect(advance,("operator=","x",("x.next",)))
+    expect(other,("operator=","y",("y.next",)))
+    checked(early(complete,False)==("||",("!",("x.isValid",)),("!",("y.isValid",))),"no missing endpoint")
+    returned(ok,True)
+    return """
+Require SemanticProgram StructuralProgram.
+Record WebTable:=webTableValue {WebDescriptor:StructuralProgram.Grid; WebHeight:nat; WebWidth:nat;
+  WebBody:list SemanticProgram.ObservedRow}.
+Fixpoint sameTables (xs ys:list WebTable):bool:=
+ match xs,ys with
+ | [],[]=>true
+ | x::l,y::r=>andb (andb (Nat.eqb (WebHeight x) (WebHeight y)) (Nat.eqb (WebWidth x) (WebWidth y)))
+    (andb (SemanticProgram.matchesRows (WebBody x) (WebBody y)) (sameTables l r))
+ | _,_=>false end.
+Definition keepsTables pure xs ys:=
+ andb (StructuralProgram.sameGrids pure (map WebDescriptor xs) (map WebDescriptor ys))
+      (sameTables xs ys).
+Definition selectedTables pure incoming candidate :=
+ if keepsTables pure incoming candidate then candidate else incoming.
+Fixpoint markedRows (xs:list SemanticProgram.ObservedRow) :=
+ match xs with
+ | []=>[]
+ | x::rest=>let role:=SemanticProgram.shape x in
+   let other:=markedRows rest in
+   match SemanticProgram.listing role with
+   | Some _=>x::other
+   | None=>if SemanticProgram.literal role then x::other else other end end.
+Definition keepsRoles xs ys :=
+ match markedRows xs,markedRows ys with
+ | [],[]=>true | a,b=>SemanticProgram.matchesRows a b end.
+Definition projectIncoming pure inputs outputs xs ys :=
+ if andb (keepsTables pure inputs outputs) (keepsRoles xs ys)
+ then (outputs,ys) else (inputs,xs).
 """

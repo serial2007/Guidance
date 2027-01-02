@@ -217,9 +217,10 @@ def check_rows(m):
     expect(guard,"line.rowColumns")
     table,merge,flag=group["inner"]
     expect(init(table,"grid"),("cursor.currentTable",))
-    expect(merge["inner"][0],("&&",("&&","grid",("==",("grid.columns",),"line.rowColumns")),
-                               (">",("grid.columns",),"1")))
-    row,join,first,select=merge["inner"][1]["inner"]
+    expect(merge["inner"][0],("&&","grid",("==",("grid.columns",),"line.rowColumns")))
+    row,conditional,first,select=merge["inner"][1]["inner"]
+    span,join=conditional["inner"]
+    expect(span,("spanning","1",("grid.columns",)))
     expect(init(row,"row"),((("grid.cellAt",("cursor.position",)),"row"),))
     expect(join,("grid.mergeCells","row","0","1",("grid.columns",)))
     expect(first,("operator=","cursor",((("grid.cellAt","row","0"),"firstCursorPosition"),)))

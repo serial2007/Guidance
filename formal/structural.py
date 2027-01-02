@@ -29,23 +29,30 @@ def structural(m):
     s=m["rendersAsEdited"]
     expect(s[2],("this.importBody",("&","parsed"),"candidate",("defaultValue","const QString"),
            "Metadata","default","default","default"))
-    expect(init(s[3],"live"),("this.page.document",))
-    for branch,condition in [(s[4],("operator!=",("parsed.toRawText",),("live.toRawText",))),
-                             (s[5],("!=",("parsed.blockCount",),("live.blockCount",))),
-                             (s[8],("!=",("grids.size",),("restored.size",)))]:
-        checked(early(branch,False)==condition,"structural shape")
-    expect(init(s[6],"grids"),("tables",("this.page.document",)))
-    expect(init(s[7],"restored"),("tables",("&","parsed")))
-    checked(len(s)==11,"no unexamined replay exit")
-    start,_,bound,inc,guard=s[9]["inner"]
+    returned(s[3],("this.sameDocument",("this.page.document",),"parsed"))
+    checked(len(s)==4,"forward the actual imported document")
+    s=m["sameDocument"]
+    checked(early(s[0],False)==("operator!=",("parsed.toRawText",),("live.toRawText",)),"raw payload")
+    checked(early(s[1],False)==("!=",("parsed.blockCount",),("live.blockCount",)),"row count")
+    checked(early(s[2],False)==("!",("sameGrids","live",("&","parsed"),"this.page.pureMarkdown")),
+            "shared frame comparison")
+    checked(len(s)==4,"no unexamined replay exit")
+    lefts,rights,counts,loop,ok=m["sameGrids"]
+    expect(init(lefts,"grids"),("tables","live"))
+    expect(init(rights,"restored"),("tables","candidate"))
+    checked(early(counts,False)==("!=",("grids.size",),("restored.size",)),"frame count")
+    returned(ok,True)
+    start,_,bound,inc,guard=loop["inner"]
     expect(init(start,"i"),"0")
     expect(bound,("<","i",("grids.size",)))
     expect(inc,("++","i"))
     left=("operator[]","grids","i")
     right=("operator[]","restored","i")
-    checked(early(guard,False)==("||",("operator!=",("columnAlignment",left),("columnAlignment",right)),
-            ("&&",("!","this.page.pureMarkdown"),("!",("sameLayout",left,right)))),"alignment and layout")
-    returned(s[10],("this.sameOwner",("live.begin",),("live.lastBlock",),("parsed.begin",),("parsed.lastBlock",)))
+    shape=("||",("!=",((left,"rows"),),((right,"rows"),)),
+                ("!=",((left,"columns"),),((right,"columns"),)))
+    checked(early(guard,False)==("||",("||",shape,("operator!=",("columnAlignment",left),("columnAlignment",right))),
+            ("&&",("!","pure"),("!",("sameLayout",left,right)))),"alignment and layout")
+    returned(s[3],("this.sameOwner",("live.begin",),("live.lastBlock",),("parsed.begin",),("parsed.lastBlock",)))
     f=m["flushContent"]
     expect(init(f[9],"indexedSave"),("||","indexed",("this.saveWrittenBody",)))
     expect(f[12]["inner"][0],"indexedSave")
@@ -62,17 +69,18 @@ def structural(m):
     expect(init(g[3],"original"),("source.sliced","grant.first",("-","grant.last","grant.first")))
     returned(init(g[4],"splice")["inner"][-1]["inner"][0],
              ((("original.toString",),"replace"),("-","first","grant.first"),("-","last","first"),"value"))
-    expect(init(g[17],"left"),("qBound","a",("if",("<","input.first","0"),"a","input.first"),"z"))
-    expect(init(g[18],"right"),("if","removed",("qBound","left",
+    expect(init(g[19],"left"),("qBound","a",("if",("<","input.first","0"),"a","input.first"),"z"))
+    expect(init(g[20],"right"),("if","removed",("qBound","left",
            ("if",("<","input.last","0"),"z",("+","input.last","1")),"z"),"left"))
     return """From Corelib Require Import Lists.ListDef.
 Require Import EditRender OwnerPath RecoveryPath.
-Record Grid := grid { alignment:Text; layout:Text }.
+Record Grid := grid { height:nat; width:nat; alignment:Text; layout:Text }.
+Definition gridKey g := height g::width g::alignment g.
 Record Projection := projection { rawText:Text; rows:list Block; tables:list Grid }.
 Fixpoint sameGrids (pure:bool) (a b:list Grid) :=
  match a,b with
  | [],[]=>true
- | x::xs,y::ys=>andb (andb (equal (alignment x) (alignment y))
+ | x::xs,y::ys=>andb (andb (equal (gridKey x) (gridKey y))
                            (orb pure (equal (layout x) (layout y)))) (sameGrids pure xs ys)
  | _,_=>false end.
 Definition renderGate pure a b n m gs hs matchRows :=
@@ -97,5 +105,7 @@ Definition replaceInside (source:Text) start stop left right value :=
 
 
 def extract_structural():
-    return structural(methods("editor/editor.h","Editor",{"structuralSpelling":1,"rendersAsEdited":2,
-        "flushContent":1,"bodyGapSpelling":3,"literalCellSource":4}))
+    m=methods("editor/editor.h","Editor",{"structuralSpelling":1,"rendersAsEdited":2,"sameDocument":2,
+        "flushContent":1,"bodyGapSpelling":3,"literalCellSource":4})
+    m.update(methods("document/ownercomparison.h","Markdown::OwnerComparison",{"sameGrids":3}))
+    return structural(m)

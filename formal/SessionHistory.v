@@ -8,7 +8,7 @@ Require Import EditRender Operations Native NativeEdit Rendering StringEditor
  CellCutsProgram HistorySelection RefHistoryProgram RefHistory SeriesProgram
  SeriesProjection SparseReplay DirectedHistory HistoryWalk RestoreVersion
  HistoryPublication.
-Require TraceHistory RecoveryInputs DirectPaste FencedCommand CapturedRows ReceiptProgram OwnerAcceptance EditedProgram
+Require InputIntent IntentTransfer TraceHistory RecoveryInputs DirectPaste FencedCommand CapturedRows ReceiptProgram OwnerAcceptance EditedProgram
  SemanticProjection QtCalls OwnerPath SourceSurvival SeamReparse.
 
 Inductive RecordMode :=
@@ -74,13 +74,19 @@ Proof.
  split;[exact X|]. split;[exact Y|]. exact (conj S (conj P K)).
 Qed.
 
+(* Both direct publication and the detached-fragment route retain
+   the original clipboard owner. Passing through recovery is not a
+   conversion from a structural input to an arbitrary text operation. *)
+Inductive InputOrigin :=
+ | LocalInput (command:InputIntent.Bound)
+ | FragmentInput (revision:Lifetime.Ticket) (selection:IntentTransfer.Request).
 Inductive Action:=
- | Edit (k:CapturedRows.Dictionary) (mode:RecordMode) (point:Point) (input:Command)
- | Recover (mode:RecordMode) (point:Point) (input:RecoveryInputs.Context)
+ | Edit (intent:InputOrigin) (k:CapturedRows.Dictionary) (mode:RecordMode) (point:Point) (input:Command)
+ | Recover (intent:InputOrigin) (mode:RecordMode) (point:Point) (input:RecoveryInputs.Context)
  | Move (backward:bool) (depth:nat) (permit:Span Paragraph->nat->bool)
         (obs:Readings) (corr:WriteState.Reconcile)
  | Trim (back ahead:nat)
- | Insert (mode:RecordMode) (point:Point) (input:DirectPaste.Input)
+ | Insert (intent:IntentTransfer.Request) (mode:RecordMode) (point:Point) (input:DirectPaste.Input)
  | Present.
 Definition resize {A:Type} back ahead (stack:Stacks A) :=
  stacks (current stack) (firstn back (past stack)) (firstn ahead (future stack)).
@@ -98,40 +104,40 @@ Qed.
 Section Operations.
 Variable paragraph limit capacity ceiling:nat.
 Inductive Step : Session->Action->Session->Prop:=
- | publish s k m point c bs offer :
+ | publish s input_ k m point c bs offer :
     let cmd:=author k paragraph s (target m) c in
     admissible s m ->
     planned s cmd=Some (bs,offer) ->
     resources limit capacity s cmd bs offer ->
-    Step s (Edit k m point c)
+    Step s (Edit input_ k m point c)
       (installMode s m (committed ceiling (doc s) cmd bs offer) point)
- | recover s m point c sites :
+ | recover s input_ m point c sites :
     admissible s m ->
     RecoveryInputs.bindings c paragraph (blocks s) (target m) (doc s)=Some sites ->
     RecoveryInputs.ready capacity c paragraph (blocks s) (target m) (doc s) sites ->
-    Step s (Recover m point c)
+    Step s (Recover input_ m point c)
      (installMode s m (RecoveryInputs.nextVersion ceiling c paragraph (blocks s) (target m) (doc s) sites) point)
  | move s backward n permit obs corr :
     (allowed permit (HistoryPublication.orient backward s)=true ->lease s obs) ->
     Step s (Move backward n permit obs corr) (roll ceiling backward n permit s)
  | trim s a b:Step s (Trim a b) (trimmed a b s)
- | insert s m point input next :
+ | insert s input_ m point input next :
     admissible s m ->
     FencedCommand.encodable (raw (doc s)) ->
     DirectPaste.maximum input=limit ->limit<=capacity ->
     DirectPaste.execute ceiling (doc s) input=Some next ->
-    Step s (Insert m point input) (installMode s m next point)
+    Step s (Insert input_ m point input) (installMode s m next point)
  | present s :Step s Present s.
 
 Definition Evidence base s a t :=
  match a with
- | Edit k m point c=>
+ | Edit _ k m point c=>
     let rows:=target m in let cmd:=author k paragraph s rows c in
     blocks t=rows /\ future (compact t)=[] /\
     cursorOf (sideOf (current (compact t)))=restorePoint rows point /\
     exists bs offer,planned s cmd=Some (bs,offer) /\
        exact_delivery base limit capacity ceiling k paragraph s rows c bs offer (doc t)
- | Recover m point c=>
+ | Recover _ m point c=>
     blocks t=target m /\ future (compact t)=[] /\
     cursorOf (sideOf (current (compact t)))=restorePoint (target m) point /\
     RecoveryInputs.finished base capacity ceiling c paragraph (blocks s) (target m) (doc s) (doc t)
@@ -145,7 +151,7 @@ Definition Evidence base s a t :=
  | Trim a b=>doc t=doc s /\ blocks t=blocks s /\
       past (compact t)=firstn a (past (compact s)) /\
       future (compact t)=firstn b (future (compact s))
- | Insert m point input=>
+ | Insert _ m point input=>
     blocks t=target m /\ future (compact t)=[] /\
     cursorOf (sideOf (current (compact t)))=restorePoint (target m) point /\
     DirectPaste.effect base ceiling (doc s) input (doc t)
@@ -156,7 +162,7 @@ Theorem one base s a t :
  invariant base ceiling capacity t /\ Evidence base s a t /\
  (doc t=doc s \/ precedes (stamp (store (doc s))) (stamp (store (doc t)))).
 Proof.
- intros I D. destruct D as [s k m point c bs offer cmd A P R|s m point c sites A B R|s backward n permit obs corr K|s a b|s m point input next A E N C T|s].
+ intros I D. destruct D as [s req k m point c bs offer cmd A P R|s req m point c sites A B R|s backward n permit obs corr K|s a b|s req m point input next A E N C T|s].
  - pose proof (issue _ _ _ _ _ _ P R) as O.
    pose proof (observed_write _ _ _ _ k paragraph s (target m) c bs offer I O) as G.
    pose proof (proj1 (proj2 (proj1 G))) as V.
