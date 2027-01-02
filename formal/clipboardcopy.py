@@ -50,15 +50,22 @@ def render(m):
     expect(p[4]["inner"][0],("&&","fresh",("!","merge")))
     expect(p[4]["inner"][1]["inner"][0],("cursor.setBlockFormat","format"))
     expect(p[4]["inner"][2]["inner"][0],("!","fresh"))
-    run,span,cut,skip,style,_,item,_=p[6]["inner"][-1]["inner"]
+    run,span,cut,skip,units,style,_,item,_=p[6]["inner"][-1]["inner"]
     expect(init(run,"run"),("i.fragment",))
     expect(init(span,"extent"),("fields",("run.position",),("+",("run.position",),("run.length",))))
     expect(init(cut,"kept"),("if","cut",("extent.intersect",("*","cut")),"extent"))
     expect(skip["inner"][0],("kept.empty",))
     checked(skip["inner"][1]["kind"]=="ContinueStmt","empty intersection")
+    expect(init(units,"units"),("kept.length",))
     expect(init(style,"style"),("run.charFormat",))
+    loop=unique(x for x in item["inner"][1]["inner"] if x.get("kind")=="ForStmt")
+    begin,_,bound,step,body=loop["inner"]
+    expect(init(begin,"at"),"0")
+    expect(bound,("<","at","units"))
+    expect(step,("++","at"))
+    expect(body["inner"][0],("cursor.insertImage","image",("placement.position",)))
     expect(unique(item["inner"][2]["inner"]),("cursor.insertText",((("run.text",),"mid"),
-           ("-","kept.first",("run.position",)),("kept.length",)),"style"))
+           ("-","kept.first",("run.position",)),"units"),"style"))
     sel=m["selection"]
     expect(init(sel[0],"cut"),((("selection.endpoints",),"ordered"),))
     visitor=strip(sel[4])["inner"]

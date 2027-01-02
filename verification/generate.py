@@ -187,7 +187,7 @@ def literal(data):
     return '"'+data.decode('ascii')+'"%pstring'
 
 
-def translate(graph, out):
+def translate(graph, out, channels):
     functions={}
     slots=[]
     with graph.open() as lines:
@@ -271,9 +271,13 @@ def translate(graph, out):
     for slot in slots:
         target=functions[slot["target"]]["entry"]
         src.append(" relocation {table} {offset} {address} {signature} ".format(**slot)+f"{target} ::")
+    src.extend([" nil.","Definition abiChannels:list (Id*list Id):="])
+    for pc,words in sorted(channels.items()):
+        seq="::".join(str(w) for w in words)+"::nil"
+        src.append(f" ({pc},{seq})::")
     src.extend([" nil.",f"Definition offsets:PrimString.string:={literal(pointers)}.",
                 f"Definition stream:PrimString.string:={literal(text)}.",
-                f"Definition image:=program {count} offsets stream dictionary linked_slots.",
+                f"Definition image:=program {count} offsets stream dictionary linked_slots abiChannels.",
                 "Definition entry_goal:=derive image.",
                 "Definition raw_conditions:=conditions image.",
                 "Definition obligations:=at_address image.",

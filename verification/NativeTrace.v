@@ -29,11 +29,12 @@ Definition readObject {D} (args:list Z) index (objects:QtStore D):option D:=
    by replay. The VM computes the next PC, then compares the observations.
    Instructions outside the captured image cannot silently advance. *)
 Record Step (D:Type):=sourceStep {
- location:nat; control:option (nat*Z); changes:QtStore D;
+ location:nat; control:option (nat*Z); bindings:list Z; changes:QtStore D;
  qtResponse:option Reply; modelView:list (Z*D)
 }.
 Arguments location {D}.
 Arguments control {D}.
+Arguments bindings {D}.
 Arguments changes {D}.
 Arguments qtResponse {D}.
 Arguments modelView {D}.
@@ -121,6 +122,11 @@ Proof. unfold same;destruct (dec a b);congruence. Qed.
 Definition operandObserved p s:option (nat*Z):=
  match fetch p (pc s) with
  | Some op=>match opcode op,args op with
+   | Op_ret,a::[]=>
+     if I.eqb (bits a) 1%uint63 then
+       match scalar (symbols s) (regs (active s)) a with
+       | Some v=>Some (1,v) | None=>None end
+     else None
    | Op_br,a::_|Op_switch,a::_|Op_select,a::_=>
      match scalar (symbols s) (regs (active s)) a with
      | Some v=>Some (small (bits a),v)
@@ -129,12 +135,26 @@ Definition operandObserved p s:option (nat*Z):=
  | None=>None end.
 Definition control_dec (x y:option (nat*Z)):{x=y}+{x<>y}.
 Proof. repeat decide equality. Defined.
+Fixpoint coordinatesAt (series:list (Id*list Id)) loc :=
+ match series with
+ | []=>[]
+ | (site,widths)::rest=>if I.eqb site loc then widths else coordinatesAt rest loc end.
+Fixpoint vectorAt (rs:Registers) (slot:Id) (widths:list Id):option (list Z) :=
+ match widths with
+ | []=>Some []
+ | w::tail=>match lookup rs slot,vectorAt rs (I.add slot 1%uint63) tail with
+   | Some v,Some vs=>if defined v then Some (wrap w (raw v)::vs) else None
+   | _,_=>None end end.
+Definition observedArguments p s :=
+ vectorAt (regs (active s)) 1%uint63 (coordinatesAt (channels p) (pc s)).
 Definition agrees {D} p s (x:Step D) :=
- location x=small (pc s) /\ control x=operandObserved p s.
+ location x=small (pc s) /\ control x=operandObserved p s /\
+ observedArguments p s=Some (bindings x).
 Definition checkStep {D} p s (x:Step D):{agrees p s x}+{~agrees p s x}.
 Proof.
  unfold agrees. destruct (nat_dec (location x) (small (pc s))),
-   (control_dec (control x) (operandObserved p s));intuition.
+   (control_dec (control x) (operandObserved p s)),
+   (option_dec wire_dec (observedArguments p s) (Some (bindings x)));intuition.
 Defined.
 Definition mismatch {D} p s (x:Step D):=
  if checkStep p s x then enact p s (emit x) else Unresolved.

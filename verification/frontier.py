@@ -143,7 +143,7 @@ def make(graph,report):
             raise ValueError("No return at a measured ABI boundary")
         return f"(port {func['entry']} ({'::'.join(map(str,ret))}::nil) {call['args'].index(doc)} {call['args'].index(wire)})"
     dest=report/"Generated.v"
-    dest.write_text(fr"""Require Import NativeCodec Boundary.
+    dest.write_text(fr"""Require Import NativeCodec Decision.
 Local Open Scope uint63_scope.
 Definition observation:Expression:={expr}.
 Definition callPlan:=schedule ({pcs(chain[:pivot+1])}) ({pcs(chain[pivot+1:])}) observation
@@ -232,6 +232,7 @@ Definition locate_difference (X:Type) (C:X->D) x (e:Execution D)
  {{k:nat|member k ids /\ ~G k (C x) e}}:=
  locate image callPlan abi D dec ids fixed (C x) e failure.
 Definition cover_all:=coverBoth image callPlan abi D dec ids fixed.
+Definition comparison_scope:=bound_decision image callPlan abi D dec ids fixed.
 Definition trace_coverage d (e:Execution D):=
  trace_alternative image callPlan abi D dec ids fixed d (project abi e).
 Definition locate_replay:=all_covered image callPlan D dec baseIds baseFixed.
@@ -243,13 +244,27 @@ Print Assumptions locate_difference.
 Print Assumptions faithful.
 Print Assumptions trace_coverage.
 Print Assumptions cover_all.
-Require Import PacketVerdict.
-Definition measuredSites:=sites {producer['pc']} {reader['pc']}.
+Print Assumptions comparison_scope.
+""")
+    return dict(entry=functions[1],producer=functions[origin["target"]],expression=expr,
+                handoff=transfer,cuts=[provenance(r) for r in chain],substitutions=origins)
+
+
+def instrumented(report,handoff,seq):
+    ret="::".join(str(x) for x in seq["exits"])+"::nil"
+    with (report/"Generated.v").open("a") as f:
+        f.write(fr"""Require Import PacketVerdict.
+Definition measuredSites:=sites {handoff['encode']} {handoff['decode']} image callPlan {handoff['comparison']} writerEntries ({ret}).
+Definition inspectWriters p:=audited p measuredSites.
+Definition firstBrokenWriter p:=firstInvalid p measuredSites (calls p).
+Definition writer_evidence p:=audited_results p measuredSites.
 Definition packetCondition:=condition abi measuredSites.
 Definition checkObserved:=verdict abi measuredSites.
 Definition checkObserved_exact:=acceptedPacket abi measuredSites.
 Definition diagnoseObserved:=
- decidePacket image callPlan abi measuredSites ids (fixed ByteString wire_dec).
+ decidePacket abi measuredSites ids (fixed ByteString wire_dec).
+Definition changed_operands:=
+ operand_failure abi measuredSites ids (fixed ByteString wire_dec).
 Definition packetViolation:=
  violation image callPlan abi measuredSites ids (fixed ByteString wire_dec).
 Definition capture_difference:=
@@ -263,7 +278,7 @@ Theorem capture_closes d p e:
  (forall k,member k ids->G ByteString wire_dec k d (attach abi measuredSites e p))->
  physicalEntry ByteString e=Some d /\ physicalExit ByteString e=Some d /\
  exists w r, pair p abi measuredSites=Some (w,r) /\
-  partsAgree abi e w r p=true /\ unpack (Some (exit_ r))=Some d.
+  partsAgree abi measuredSites e w r p=true /\ unpack (Some (exit_ r))=Some d.
 Proof.
  intro H.
  destruct (closes ByteString wire_dec ByteString (fun x=>x) d _ H) as [A [B _]].
@@ -275,9 +290,29 @@ Qed.
 Print Assumptions capture_closes.
 Print Assumptions packetViolation.
 Print Assumptions diagnoseObserved.
+Definition invalid_writer p (bad:inspectWriters p=false) :
+ forall d e,{{k:nat|member k ids /\ ~G ByteString wire_dec k d (attach abi measuredSites e p)}}.
+Proof.
+ intros d e. apply capture_missing. unfold selectMonitor.
+ now rewrite (failed_audit p abi measuredSites bad).
+Defined.
+Theorem accepted_writer p:checkObserved p=Some true->inspectWriters p=true.
+Proof.
+ unfold checkObserved,verdict. destruct (pair _ _ _) as [[w r]|] eqn:E;[|discriminate].
+ intro. exact (pair_audit _ _ _ _ _ E).
+Qed.
+Theorem measured_operands d p e:
+ (forall k,member k ids->G ByteString wire_dec k d (attach abi measuredSites e p))->
+ sameOperands p d=true.
+Proof.
+ intro K. destruct (sameOperands p d) eqn:A;[reflexivity|].
+ destruct (changed_operands p d e A) as [k [M N]]. contradiction (N (K k M)).
+Qed.
+Print Assumptions measured_operands.
+Print Assumptions writer_evidence.
+Print Assumptions invalid_writer.
+Print Assumptions accepted_writer.
 """)
-    return dict(entry=functions[1],producer=functions[origin["target"]],expression=expr,
-                handoff=transfer,cuts=[provenance(r) for r in chain],substitutions=origins)
 
 
 def export(report,metadata):

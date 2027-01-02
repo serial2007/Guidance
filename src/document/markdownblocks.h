@@ -225,6 +225,11 @@ public:
     return (indent>4*tabs ? QString(indent,' ') : QString(tabs,'\t')) + marker;
   }
 
+  static bool explicitParagraph(const QTextBlock &b, const QTextBlockFormat &format, Kind kind) {
+    return b.length()==1 &&
+           (format.boolProperty(BlockMeta::LegacyEmpty) || kind==Kind::Continuation || kind==Kind::Quote);
+  }
+
   void append(const QTextBlock &b, const QString &inlineText) {
     const auto format = b.blockFormat();
     const int depth = format.intProperty(QTextFormat::BlockQuoteLevel);
@@ -248,8 +253,7 @@ public:
     const int heading = format.headingLevel();
     // Markdown consumes blank lines within lists and quotes. Use the
     // existing empty paragraph spelling to keep them in their container.
-    const bool explicitEmpty = b.length() == 1 &&
-        (format.boolProperty(BlockMeta::LegacyEmpty) || kind == Kind::Continuation || kind == Kind::Quote);
+    const bool explicitEmpty=explicitParagraph(b,format,kind);
     if (kind == Kind::Body && !explicitEmpty && inlineText.isEmpty() && b.length() == 1) {
       // Only count real empty paragraphs here. The following block or
       // EOF determines whether a separator or a frame already owns one.

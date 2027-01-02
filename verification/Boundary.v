@@ -12,11 +12,12 @@ Arguments storage {D}.
 (* The optional observations of the external ABI are checked by respond.
    They do not determine the C++ successor, or the state at native exit. *)
 Record InstructionEvent (D:Type) := instructionEvent {
- ordinal:nat; controlBits:option (nat*Z); successor:NativeState D;
+ ordinal:nat; controlBits:option (nat*Z); abiWords:list Z; successor:NativeState D;
  response:option (bool*Value); copyView:list (Z*D)
 }.
 Arguments ordinal {D}.
 Arguments controlBits {D}.
+Arguments abiWords {D}.
 Arguments successor {D}.
 Arguments response {D}.
 Arguments copyView {D}.
@@ -47,7 +48,7 @@ Definition projectStep {D} ptr (x:InstructionEvent D):Step D:=
  | Some a=>(a,lookupQt a (objects q))::[] | None=>[] end in
  let value:=match response x with
  | None=>None | Some (exceptional,v)=>Some (reply exceptional v (storage q)) end in
- sourceStep D (ordinal x) (controlBits x) patch value (copyView x).
+ sourceStep D (ordinal x) (controlBits x) (abiWords x) patch value (copyView x).
 Definition projectCall {D} port (a:Activation D) :=
  let ptr:=argument (operandsAtCall a) (documentArgument port) in
  invocation D (operandsAtCall a) (objects (incoming a))

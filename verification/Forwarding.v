@@ -203,10 +203,38 @@ Proof.
 Qed.
 
 Record Wrapper:=wrapper { startPC:Id; span:nat; routeOf:Passage }.
+(* Bind the first result address to the caller's actual operand. The
+   observer never supplies the value to the machine. A direct call with
+   no operands at a registered entry is ruled out by the channel shape. *)
+Definition nonemptyChannel p pos :=
+ match coordinatesAt (channels p) pos with []=>false|_=>true end.
+Lemma fromCaller p s t i:
+ fetch p (pc s)=Some i->directCall i=true->transition p s (Next t)->
+ call s i=Next t.
+Proof.
+ intros F C T. unfold transition in T. rewrite F in T.
+ unfold directCall in C. unfold outcomes,dispatch in T.
+ destruct (opcode i);try discriminate;exact T.
+Qed.
+Lemma actualSlot {D} p s t i (a:Step D):
+ call s i=Next t->agrees p t a->nonemptyChannel p (pc t)=true->
+ exists arg rest v,args i=arg::rest /\
+ operand (symbols s) (regs (active s)) arg=Some v /\ firstSlot t v.
+Proof.
+ intros H [_ [_ A]] Q. unfold call in H.
+ unfold observedArguments in A. unfold nonemptyChannel in Q.
+ destruct (coordinatesAt _ _) as [|widths tail];[discriminate|].
+ destruct (args i) as [|arg rest].
+ - cbn [arguments] in H. inversion H;subst. discriminate.
+ - cbn [arguments] in H.
+   destruct (operand _ _ arg) as [v|] eqn:V;[|discriminate].
+   destruct (arguments _ _ rest _) as [regs'|];[|discriminate].
+   inversion H;subst. exists arg,rest,v. split;[reflexivity|]. split;[exact V|]. eexists;reflexivity.
+Qed.
 Definition accepts p w :=
  let r:=routeOf w in
  leadTo p (span w) (startPC w)=Some r /\
- sourceSlot r=1 /\ failPC r=0 /\ voidExit p (resumePC r)=true.
+ sourceSlot r=1 /\ failPC r=0 /\ voidExit p (resumePC r)=true /\ nonemptyChannel p (startPC w)=true.
 Definition family p ws:=forall w,member w ws->accepts p w.
 Definition continues {D} p r v s (a:Step D) t :=
  escaping p s a t \/
@@ -219,6 +247,12 @@ Definition continues {D} p r v s (a:Step D) t :=
  (forall result,transition p next result <-> returnTo next (number Z0)=result) /\
  (forall ex,propagate ex (symbols t) h (stack t)=
             propagate ex (symbols s) (unframe s h) (stack s))).
+Definition atCall {D} p ws s t (xs:list (Step D)) :=
+ forall i w,fetch p (pc s)=Some i->directCall i=true->
+ member w ws->pc t=startPC w->
+ exists arg rest v,args i=arg::rest /\
+ operand (symbols s) (regs (active s)) arg=Some v /\
+ occurs p (continues p (routeOf w) v) t xs.
 Lemma strengthen {D} p (P Q:State->Step D->State->Prop) s xs:
  (forall s x t,P s x t->Q s x t)->occurs p P s xs->occurs p Q s xs.
 Proof.
@@ -230,24 +264,35 @@ Definition handles {D} p ws s (xs:list (Step D)):=
 Theorem executes {D} p ws (cert:family p ws) s (xs:list (Step D)) b:
  synchronized p s xs b->handles p ws s xs.
 Proof.
- intros T w M E v V. destruct (cert _ M) as [L [A [B C]]].
+ intros T w M E v V. destruct (cert _ M) as [L [A [B [C N]]]].
  rewrite <-E in L. pose proof (callsOrThrows p _ _ v A s xs b L V T) as R.
  eapply strengthen;[|exact R].
  intros state_ event_ next_ [X|X];[right|now left].
  split;[assumption|]. exact (returnsToCaller _ _ _ _ _ _ X B C).
+Qed.
+Lemma derivesCall {D} p ws (cert:family p ws) s t (xs:list (Step D)) b:
+ transition p s (Next t)->synchronized p t xs b->atCall p ws s t xs.
+Proof.
+ intros T S_ i w F C M E.
+ pose proof (fromCaller p s t i F C T) as J.
+ destruct (cert w M) as [_ [_ [_ [_ Y]]]]. rewrite <-E in Y.
+ pose proof (executes _ _ cert t xs b S_ w M E) as K.
+ destruct S_ as [t x b A|t x t' xs b A].
+ all:destruct (actualSlot p s t i x J A Y) as [a [tail [v [L [P V]]]]];
+   exists a,tail,v;split;[exact L|];split;[exact P|exact (K _ V)].
 Qed.
 (* Include every dynamic occurrence, including recursive callbacks. *)
 Inductive allVisits {D} p ws:State->list (Step D)->bool->Prop:=
  | endVisit s z b:handles p ws s (z::[])->agrees p s z->transition p s (Finish b)->
     enact p s (emit z)=Finish b->allVisits p ws s (z::[]) b
  | stepVisit s z t xs b:handles p ws s (z::xs)->agrees p s z->transition p s (Next t)->
-    enact p s (emit z)=Next t->allVisits p ws t xs b->allVisits p ws s (z::xs) b.
+    enact p s (emit z)=Next t->atCall p ws s t xs->allVisits p ws t xs b->allVisits p ws s (z::xs) b.
 Lemma everyVisit {D} p ws (cert:family p ws) s (xs:list (Step D)) b:
  synchronized p s xs b->allVisits p ws s xs b.
 Proof.
  intro H. induction H.
  - apply endVisit;auto. eapply executes;[exact cert|eapply syncDone];eauto.
- - eapply stepVisit;[|eassumption|eassumption|eassumption|eassumption].
+ - eapply stepVisit;[|eassumption|eassumption|eassumption|eapply derivesCall;[exact cert|eassumption|eassumption]|eassumption].
    eapply executes;[exact cert|eapply syncNext];eauto.
 Qed.
 Theorem coverageWithCalls p ws (cert:family p ws) plan abi D dec ids

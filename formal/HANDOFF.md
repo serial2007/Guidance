@@ -22,6 +22,6 @@
 2. **先建唯一的组合入口。** 以整段编辑后的逻辑内容为输入，编码为单一原文，读取时只给原文和解析环境。解码结果必须保留载荷、样式、嵌套归属、对象次序和消费范围。证明同一原文只能解出同一规范化语义。不得预先传入正确切口、正确标签边界、已分段的载荷或两次读取相等的结论。
 3. 复用 [CodeStream.complete_stream](CodeStream.v)、[AnchorGuard.round_trip](AnchorGuard.v)、[AnchorSeries.replace_links](AnchorSeries.v) 和 HTML 边界引理作为归纳步骤。将 `SourceMarkup.tokens`、`SourceLayers.expandLabel`、`scanTokens` 接到统一的样式和内容观察。覆盖任意混排、相邻分隔、HTML 与 Markdown 嵌套、简写标签、注音和强调。消除 `closedCss` 的调用方前提，优先核对字体名、未识别 CSS、注释及实体解码次序。
 4. 将 [BlockCodec](BlockCodec.v)、[CodeField](CodeField.v) 和 [CodeIndex](CodeIndex.v) 接入同一文档模型。处理含 CSS 的代码字段、表格列界、列表缩进、跨段落引用以及前后文改变导致的重新分词。实际光标映射的端点仍需对应到完整原文。
-5. 从 [RecoveryPublication.residual](RecoveryPublication.v) 和 [BodyProjection.index_at_every_callback](BodyProjection.v) 回接真实写入、落盘与重开。证明拒绝旧候选后现场编码的保真性，串联分散选区、合并历史、跨对象撤销重做和通知重入。Qt 返回的数据可以不可靠，须区分编码器忠实保存观察值与观察值确属用户本次操作。特别排查两次观察同时错位却彼此相等的情形。
+5. 从 [RecoveryPublication.residual](RecoveryPublication.v) 和 [BodyProjection.index_at_every_callback](BodyProjection.v) 回接真实写入、落盘与重开。证明拒绝旧候选后现场编码的保真性，串联分散选区、合并历史、跨对象撤销重做和通知重入。按[当前公理](ASSUMPTIONS.md#可信边界)信任 Qt 模型和 Qt 函数。须核验 Guidance 读取了正确的对象和区间，并忠实编码本次操作。特别排查两次观察同时错位却彼此相等的情形。
 
 最终验收看组合定理的实际前提和证明体。模块数、静态接线、测试通过及局部定界位置均不足以单独证明闭合。

@@ -58,6 +58,13 @@ struct OwnerComparison final {
                   !(ImageMeta::Placement::read(f)==ImageMeta::Placement::read(g)))) {
         return false;
       }
+      // The two run partitions need not split at the same characters.
+      // Visit each common interval once. A run already in progress
+      // cannot open a second annotation in the middle of that interval.
+      if (f.hasProperty(Ruby::Reading)!=g.hasProperty(Ruby::Reading) ||
+          (f.hasProperty(Ruby::Reading) &&
+           Ruby::startsReading(it,left,qMax(left,right))!=Ruby::startsReading(jt,right,qMax(left,right))))
+        return false;
       if (f.stringProperty(Ruby::Reading) != g.stringProperty(Ruby::Reading) ||
           f.stringProperty(Ruby::Style) != g.stringProperty(Ruby::Style) ||
           f.isImageFormat() != g.isImageFormat() || Markdown::linked(f)!=Markdown::linked(g) ||
@@ -125,7 +132,9 @@ struct OwnerComparison final {
   }
   static bool sameParagraphRole(const QTextBlock &a, const QTextBlock &b) {
     const auto f=a.blockFormat(), g=b.blockFormat();
-    if (Markdown::sourceLine(a)!=Markdown::sourceLine(b) ||
+    if (f.property(BlockMeta::Anchors).toStringList()!=g.property(BlockMeta::Anchors).toStringList() ||
+        BlockWriter::explicitParagraph(a,f,blockKind(a))!=BlockWriter::explicitParagraph(b,g,blockKind(b)) ||
+        Markdown::sourceLine(a)!=Markdown::sourceLine(b) ||
         Markdown::literalTableRow(a)!=Markdown::literalTableRow(b) || Markdown::code(a)!=Markdown::code(b) ||
         Markdown::horizontalRule(a)!=Markdown::horizontalRule(b) ||
         Markdown::sameCodeBlock(a,a.previous())!=Markdown::sameCodeBlock(b,b.previous()) ||

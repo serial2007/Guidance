@@ -60,10 +60,23 @@ Defined.
    and wrongly attributed observations leave definedness obligations.
    No caller supplies an answer bit. *)
 Definition history:=list State.
-Fixpoint visit (site:Id) (xs:history):option State :=
+Fixpoint selectStates (accept:State->bool) (xs:history):history:=
  match xs with
- | []=>None
- | s::rest=>if I.eqb (pc s) site then Some s else visit site rest end.
+ | []=>[]
+ | s::rest=>if accept s then s::selectStates accept rest else selectStates accept rest end.
+Definition matchesActivation op s :=
+ match stack s with
+ | k::[]=>andb (I.eqb (normal k) (y op))
+          (andb (I.eqb (unwind k) (z op))
+           (andb (I.eqb (target k) (dst op)) (I.eqb (fromBlock k) (block op))))
+ | _=>false end.
+Definition directHistory p callPC xs :=
+ match fetch p callPC with
+ | None=>[]
+ | Some op=>selectStates (matchesActivation op) xs end.
+Definition visit site xs :=
+ match selectStates (fun s=>I.eqb (pc s) site) xs with
+ | s::[]=>Some s | _=>None end.
 Definition decision (p:Program) (site:Id) (xs:history):option bool :=
  match visit site xs,fetch p site with
  | Some s,Some i=>

@@ -143,7 +143,7 @@ def roles(m):
     r=m["sameParagraphRole"]
     fields=sides(early(r[1],False))
     def keys(a,b):
-        return [(fun,a) for fun in ("sourceLine","literalTableRow","code","horizontalRule")]+[
+        return [(((b+".property","Anchors"),"toStringList"),),("explicitParagraph",a,b,("blockKind",a))]+[(fun,a) for fun in ("sourceLine","literalTableRow","code","horizontalRule")]+[
             ("sameCodeBlock",a,(a+".previous",)),("continuesList",a),
             ("construct","bool",(a+".textList",)),(b+".headingLevel",),(b+".marker",),
             (b+".boolProperty","HardBreak"),(b+".intProperty","BlockQuoteLevel"),
@@ -189,6 +189,12 @@ def roles(m):
     size_check=rest.pop(1)
     checked(early(size_check,False)==("&&",("!",("f.isImageFormat",)),
             ("!=",("authoredPointSize","f"),("authoredPointSize","g"))),"independent logical text size")
+    split=rest.pop(3)
+    def entry(it,position):
+        return ("startsReading",it,position,("qMax","left","right"))
+    checked(early(split,False)==("||",("!=",("f.hasProperty","Reading"),("g.hasProperty","Reading")),
+        ("&&",("f.hasProperty","Reading"),("!=",entry("it","left"),entry("jt","right")))),
+        "reading boundaries in the overlap, independent of local group numbers")
     loop=[fragments,formats,*rest]
     checked(early(loop[2],False)==("!=",("isFormula","f"),("isFormula","g")),"TeX type")
     checked(early(loop[3],False)==("&&",("&&",("!","pureMarkdown"),("!",("code","b"))),

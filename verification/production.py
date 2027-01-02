@@ -168,8 +168,16 @@ def bind(build,commands,graph,metadata,tools,folder,report):
     data=dict(ports=output,joinPC=merge,loop=name,wrappers=wrappers(ast,fns,ir,sequence),
               targetPC=fns[sequence]["entry"],condition=test,testPC=tested["pc"],checkPC=check["pc"],
               branchPC=branch["pc"],arms=choices)
+    data["sequence"]=dict(symbol=name,entry=fns[sequence]["entry"],inputs=fns[sequence]["inputs"],
+                           exits=[r["pc"] for r in code if r["op"]=="ret"])
     (report/"production.json").write_text(json.dumps(data,indent=2)+"\n")
     emit(report,data,limit)
+    from frontier import instrumented
+    instrumented(report,metadata["handoff"],data["sequence"])
+    import worklist
+    worklist.bind(build,commands,tools,folder,report,fns,ir,metadata)
+    import multiplicity
+    multiplicity.bind(report,fns,ir,metadata)
     return data
 
 

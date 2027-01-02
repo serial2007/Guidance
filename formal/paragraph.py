@@ -12,7 +12,7 @@ else:
 
 def extract_paragraph():
     m=methods('document/paragraphmarker.h','Markdown::ParagraphMarker',dict(extendedWidth=1,protect=2,escapedEnd=1))
-    m.update(methods('document/markdownblocks.h','Markdown::BlockWriter',dict(begin=3,separator=5,prefix=2,listPrefix=3,append=2,finish=1,quoted=1)))
+    m.update(methods('document/markdownblocks.h','Markdown::BlockWriter',dict(explicitParagraph=3,begin=3,separator=5,prefix=2,listPrefix=3,append=2,finish=1,quoted=1)))
     for name in ('rank','prepare','restore','candidate'):
         m[name]=editor_declaration('../document/listmarkers.h','ListMarkers::'+name,'FunctionDecl',name,definition=True)['inner'][-1]['inner']
     m.update(methods('document/markdownwriter.cpp','Markdown::(anonymous namespace)::InlineWriter',dict(render=2)))
@@ -107,7 +107,8 @@ def lower(m):
     expect(marker[7]["inner"][1],("=",("*","column"),("+","indent",("construct","int",("marker.size",)))))
     returned(marker[-1],("operator+",("if",(">","indent",("*","4","tabs")),("rect","indent","32"),("rect","tabs","9")),"marker"))
     append=m["append"]
-    expect(init(append[6],"explicitEmpty"),("&&",("==",("b.length",),"1"),("||",("||",("format.boolProperty","LegacyEmpty"),
+    expect(init(append[6],"explicitEmpty"),("explicitParagraph","b","format","kind"))
+    returned(unique(m["explicitParagraph"]),("&&",("==",("b.length",),"1"),("||",("||",("format.boolProperty","LegacyEmpty"),
            ("==","kind","Continuation")),("==","kind","Quote"))))
     expect(append[7]["inner"][0],("&&",("&&",("&&",("==","kind","Body"),("!","explicitEmpty")),("inlineText.isEmpty",)),("==",("b.length",),"1")))
     expect(append[7]["inner"][1]["inner"][0],("++","this.blanks"))

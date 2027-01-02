@@ -92,56 +92,72 @@ def source_bounds(g):
             ("parsed.begin",),("parsed.lastBlock",))),"same window text and metadata")
 
 
-def blocks(route):
-    full,owner,_,plain,old,raw,value,loop,finish=route
-    same=("operator==","first","last")
-    lo=("==","start",("first.position",))
-    hi=("==","stop",("-",("+",("first.position",),("first.length",)),"1"))
-    root=("!",((("construct","QTextCursor","first"),"currentTable"),))
-    left=("||",("==","left","0"),("operator==",("this.markdown.at",("-","left","1")),"10"))
-    right=("||",("==","right",("this.markdown.size",)),("operator==",("this.markdown.at","right"),"10"))
-    expect(init(full,"fullRow"),("&&",("&&",("&&",("&&",("&&",same,lo),hi),root),left),right))
-    checked(early(owner,("writeOwner","first","first","this.page.pureMarkdown"))==
-            ("&&",("&&","fullRow",("!",("verbatim","first"))),("!",("bodyLine","first"))),
-            "structural paragraph with both raw and visible edges")
-    expect(init(plain,"pure"),"this.page.pureMarkdown")
+def endpoints(route):
+    pure,left,right,head,single,cuts,ends,prefix,first,last,send=route
+    expect(init(pure,"pure"),"this.page.pureMarkdown")
+    expect(init(left,"ownsPrefix"),("&&",("==","start",("first.position",)),
+            ("||",("==","left","0"),("operator==",("this.markdown.at",("-","left","1")),"10"))))
+    expect(init(right,"ownsSuffix"),("&&",("==","stop",("-",("+",("last.position",),("last.length",)),"1")),
+            ("||",("==","right",("this.markdown.size",)),("operator==",("this.markdown.at","right"),"10"))))
+    frame=lambda b:((("construct","QTextCursor",b),"currentTable"),)
+    expect(init(head,"head"),frame("first"))
+    expect(single["inner"][0],("&&",("operator==","first","last"),("!","head")))
+    owner,old,literal,inline=single["inner"][1]["inner"]
+    checked(early(owner,("writeOwner","first","first","pure"))==
+        ("&&",("&&",("&&","ownsPrefix","ownsSuffix"),("!",("verbatim","first"))),("!",("bodyLine","first"))),
+        "entire source paragraph")
     expect(init(old,"old"),("this.bodyOwners.sourceLineAt","left"))
-    checked(early(raw,((("first.text",),"mid"),("-","start",("first.position",)),("-","stop","start")))==
-            ("&&",("&&",("&&",same,root),("verbatim","first")),
-             ("||",("||",("sourceLine","first"),("&&",("old.operator bool",),(("operator->","old"),"fence"))),
-              ("!",((("completeCode","first","start","stop"),"isValid"),)))),"one literal")
-    expect(init(value,"value"),("defaultValue","QString"))
-    initial,_,test,step,body=loop["inner"]
-    expect(init(initial,"b"),"first")
-    expect(test,("&&",("b.isValid",),("<=",("b.position",),("last.position",))))
+    incomplete=("!",((("completeCode","first","start","stop"),"isValid"),))
+    checked(early(literal,((("first.text",),"mid"),("-","start",("first.position",)),("-","stop","start")))==
+            ("&&",("verbatim","first"),("||",("||",("sourceLine","first"),
+             ("&&",("old.operator bool",),(("operator->","old"),"fence"))),incomplete)),"literal edge")
+    def isolated(what):
+        return ("isolateCellMarkup","this.markdown","left","right",what)
+    checked(early(inline,isolated(("writeInlineSlice","first","start","stop","pure")))==
+            ("!",("code","first")),"single inline slice outside frames")
+    expect(init(cuts,"cuts"),("defaultValue","Markdown::CutSequence"))
+    checked(declarations(ends)==[("begin","first"),("end","last")],"ordered endpoint range")
+    gate,grid,other=first["inner"]
+    expect(gate,"head")
+    expect(last["inner"][0],("begin.isValid",))
+    tail,branch=last["inner"][1]["inner"]
+    init_tail,selected,end_grid,end_other=branch["inner"]
+    expect(init(init_tail,"tail"),frame("last"))
+    expect(selected,"tail")
+    for name,action,edge,block,extra in (("head","consumeHead","last",grid,()),("tail","consumeTail","first",end_grid,("default",))):
+        guard,cut=unique(block["inner"])["inner"]
+        expect(guard,("!",("this.ownsGrid",("*",name),"start","stop")))
+        expect(cut,("operator()",action,(((name+"."+edge+"CursorPosition",),"block"),),
+                    ("gridInterval",name,"start","stop","pure"),*extra))
+    expect(other["inner"][0],("code","first"))
+    expect(end_other["inner"][0],("code","last"))
+    returned(send,isolated(("writeInterval","begin","end","pure","cuts")))
+
+
+def blocks(route):
+    endpoints(route)
+    def source(name):
+        return editor_declaration("../document/markdownwriter.cpp","Markdown::"+name,
+            "FunctionDecl",name,definition=True)["inner"][-1]["inner"]
+    returned(unique(source("writeInterval")),("writeSequence","first","last","pure",False,False,False,False,("&","cuts")))
+    _,_,before,_,loop,after,_,output=source("writeSequence")
+    expect(before["inner"][0],"cuts")
+    expect(before["inner"][1],("writer.appendEdge","cuts.before"))
+    start,_,gate,step,body=loop["inner"]
+    expect(init(start,"b"),"first")
+    expect(gate,("&&",("b.isValid",),("<=",("b.position",),("last.position",))))
     expect(step,("operator=","b",("b.next",)))
-    sep,lo,hi,branch=body["inner"]
-    assignment(sep,("operator!=","b","first"),("operator+=","value","10"))
-    expect(init(lo,"from"),("qMax","start",("b.position",)))
-    expect(init(hi,"past"),("qMin","stop",("-",("+",("b.position",),("b.length",)),"1")))
-    table,present,grid,prose=branch["inner"]
+    table,found,whole,row=unique(body["inner"])["inner"]
     expect(init(table,"table"),((("construct","QTextCursor","b"),"currentTable"),))
-    expect(present,"table")
-    all_,entire,cell=unique(grid["inner"])["inner"]
-    expect(all_,("this.ownsGrid",("*","table"),"start","stop"))
-    a,z=(((("table."+side+"CursorPosition",),"block"),) for side in ("first","last"))
-    checked(list(map(expr,entire["inner"]))==[("operator+=","value",("writeGridOwner","table","pure")),
-            ("operator=","b",z)],"one contiguous table owner")
-    checked(list(map(expr,cell["inner"]))==[("operator+=","value",("gridInterval","table","start","stop","pure")),
-            ("operator=","b",z)],"single traversal of a partial frame")
-    end,valid,whole,other=prose["inner"]
-    expect(init(end,"end"),("completeCode","b","start","stop"))
-    expect(valid,("end.isValid",))
-    checked(list(map(expr,whole["inner"]))==[("operator+=","value",("writeOwner","b","end","pure")),
-             ("operator=","b","end")],"one whole code owner")
-    middle,complete,edge=other["inner"]
-    expect(middle,("&&",("&&",("operator!=","b","first"),("!",("verbatim","b"))),
-          ("||",("operator!=","b","last"),("&&",("!",("bodyLine","b")),
-             ("==","past",("-",("+",("b.position",),("b.length",)),"1"))))))
-    expect(unique(complete["inner"]),("operator+=","value",("writeOwner","b","b","pure")))
-    expect(edge["inner"][0],("<","from","past"))
-    expect(unique(edge["inner"][1]["inner"]),("operator+=","value",("writeInlineSlice","b","from","past","pure")))
-    returned(finish,("isolateCellMarkup","this.markdown","left","right",("move","value")))
+    expect(found,"table")
+    checked(list(map(expr,whole["inner"]))==[("grids.append","table"),
+        ("writer.appendTable",("writeGridOwner","table","pure")),
+        ("operator=","b",((("table.lastCursorPosition",),"block"),))],"consume complete frame once")
+    expect(unique(row["inner"]),("writer.append","b",((("rect","b","pure","inCell"),"render"),"b","default")))
+    expect(after["inner"][0],"cuts")
+    checked(list(map(expr,after["inner"][1]["inner"]))==[("writer.appendEdge","cuts.after"),
+        ("writer.finishInterval",)],"trailing endpoint follows all complete owners")
+    returned(output,"writer.result")
 
 
 def lower(m):
@@ -174,7 +190,11 @@ def lower(m):
     checked(list(map(expr,call[:-1]))==["publishGaps",("rect",),"this.committed",
             "this.bodyBaseline.visible",("text.size",),("&","map"),"rich"],"same visible basis")
     returned(unique(strip(call[-1])["inner"][-1]["inner"]),("this.bodyGapSpelling","input","text","owners"))
-    return PROGRAM.replace("@alphabet@", "::".join(map(str,map(ord,alphabet)))+"::[]")
+    declaration=editor_declaration("../document/sourceformat.h","SourceFormat::tableContinuation",
+                                   "VarDecl","tableContinuation")
+    marker=json.loads(unique(n["value"] for n in walk(declaration)
+                             if n.get("kind")=="StringLiteral").removeprefix("u"))
+    return PROGRAM.replace("@continuation@", "::".join(map(str,map(ord,marker)))+"::[]").replace("@alphabet@", "::".join(map(str,map(ord,alphabet)))+"::[]")
 
 
 def extract_gap_route():
@@ -194,7 +214,7 @@ def extract_gap_route():
 
 PROGRAM = """From Corelib Require Import Lists.ListDef.
 Require Import EditRender Native Kernel MiddleProgram CellSpellingProgram.
-Require TableWire TableDocument GapBinding OwnerPath ScopeProgram RecoveryPath StructuralProgram SemanticProgram CodeStream.
+Require RuleOwnerProgram ParagraphProgram TableWire TableDocument GapBinding OwnerPath ScopeProgram RecoveryPath StructuralProgram SemanticProgram CodeStream.
 
 Definition collision a b:=andb (Nat.eqb a b)
  (fold_right (fun c hit=>orb (Nat.eqb a c) hit) false (@alphabet@)).
@@ -242,7 +262,22 @@ Fixpoint locate a z c owners :=
  match owners with []=>None|b::t=>if available a z c b then Some b else locate a z c t end.
 Record Cell:=cell { name:CellId; valid:bool; beginCell:nat; endCell:nat }.
 Record Grid:=grid { firstPos:nat; lastPos:nat; field:Cell; matrix:TableDocument.Grid; retainedFrame:bool; intervalRows:list (nat*list (option Cell)) }.
-Record Row:=line { pos:nat; units:Text; fragments:list Fragment; frame:option Grid; codePast:option nat; opaque:bool; ordinaryRow:bool }.
+(* The state before begin() belongs to this local observation.
+   The old projection unconditionally inserted one LF between owners. *)
+Record Seam:=seam {
+ previousKind:RuleOwnerProgram.Kind; nextKind:RuleOwnerProgram.Kind;
+ hardBefore:bool; quoteBefore:nat; quoteAfter:nat; blankCount:nat
+}.
+Definition breakBytes e :=
+ let prior:=previousKind e in let next:=nextKind e in let n:=blankCount e in
+ let pad:=match prior,next with
+   | RuleOwnerProgram.KTable,RuleOwnerProgram.KTable=>n-1 | _,_=>n end in
+ let extra:=match prior,next,n with
+   | RuleOwnerProgram.KTable,RuleOwnerProgram.KTable,_=>[]
+   | RuleOwnerProgram.KTable,_,0=>LF::@continuation@
+   | _,_,_=>[] end in
+ extra++ParagraphProgram.between prior next (hardBefore e) (quoteBefore e) (quoteAfter e) pad.
+Record Row:=line { pos:nat; units:Text; fragments:list Fragment; frame:option Grid; codePast:option nat; opaque:bool; ordinaryRow:bool; interOwnerSeam:Seam }.
 (* One observation per iteration, after skipping a fully consumed table.
    Each renderer receives exactly its typed input, never a source grant. *)
 Record Writers:=writers {
@@ -283,7 +318,7 @@ Definition deliver w start stop first last_ b :=
          else if Nat.ltb a z then inline w (emitRange a z (pos b) (fragments b)) else [] end
  end.
 Definition perRow w start stop first last_ b:=
- (if Nat.eqb (pos b) first then [] else [LF])++deliver w start stop first last_ b.
+ (if Nat.eqb (pos b) first then [] else breakBytes (interOwnerSeam b))++deliver w start stop first last_ b.
 Record Body:=body {
  atStart:nat; atStop:nat; erased:bool; firstRaw:option nat; lastRaw:option nat;
  startRow:Row; endPos:nat; verbatim:bool; sourceOrBound:bool; visits:list Row;
@@ -301,7 +336,10 @@ Definition ownsRow source l r b :=
        (orb (Nat.eqb r (length source)) (Nat.eqb (get source r) LF)))))))).
 Definition liveGap source l r w b :=
  let a:=atStart b in let z:=atStop b in let start:=pos (startRow b) in
- if ownsRow source l r b then writeOwner w start start else\n if Nat.eqb a z then if verbatim b then [] else isolate source l r (spans b) [] else
+ if ownsRow source l r b then writeOwner w start start else
+ if andb (Nat.eqb a z) (match frame (startRow b),codePast (startRow b) with
+       None,None=>true|_,_=>false end)
+ then if verbatim b then [] else isolate source l r (spans b) [] else
  if andb (andb (andb (Nat.eqb start (endPos b)) (match frame (startRow b) with None=>true|_=>false end)) (verbatim b))
        (orb (sourceOrBound b) (match codePast (startRow b) with None=>true|Some _=>false end))
  then selected (units (startRow b)) (a-start) (z-a)

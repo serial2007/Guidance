@@ -106,20 +106,11 @@ def fragments(m):
            ("fragment.charFormat",)))
     expect(init(row[6],"row"),("slice.begin",))
     returned(row[7],((("rect","row","pure",False),"render"),"row","default"))
-    full,owner,*route=m["liveGapSource"]
-    checked(early(owner,("writeOwner","first","first","this.page.pureMarkdown"))==
-            ("&&",("&&","fullRow",("!",("verbatim","first"))),("!",("bodyLine","first"))),
-            "a complete structural row owns its prefix")
-    empty=("if",("verbatim","first"),("rect",),
-           ("isolateCellMarkup","this.markdown","left","right",("defaultValue","QString")))
-    checked(early(route[0],empty)==("==","start","stop"),"separate two exposed code spans after deletion")
-    sep,lo,hi,branch=route[5]["inner"][-1]["inner"]
-    expect(init(lo,"from"),("qMax","start",("b.position",)))
-    expect(init(hi,"past"),("qMin","stop",("-",("+",("b.position",),("b.length",)),"1")))
-    leaf=branch["inner"][-1]["inner"][-1]["inner"][-1]
-    expect(leaf["inner"][0],("<","from","past"))
-    expect(leaf["inner"][1]["inner"][0],("operator+=","value",("writeInlineSlice","b","from","past","pure")))
-    returned(route[-1],("isolateCellMarkup","this.markdown","left","right",("move","value")))
+    if __package__:
+        from .gaproute import endpoints
+    else:
+        from gaproute import endpoints
+    endpoints(m["liveGapSource"])
     read,output=m["bodyGapSpelling"][-2:]
     accept=read["inner"][-1]["inner"][0]["inner"][-1]["inner"][-1]
     checked(early(accept,"proposal")==("&&",("&&",("operator==","visible","isolated"),

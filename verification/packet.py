@@ -84,9 +84,13 @@ class Proposal:
             fn,first,past=(natural(self.word()) for _ in range(3))
             ok=self.flag()
             frames.append(f"(Capture.call {fn} {first} {past} {ok} {self.field()} {self.field()})")
+        count=self.word()
+        if count>(len(self.data)-self.pos)//80:
+            raise ValueError("truncated comparison channels")
+        comparisons=[f"({self.field()},{self.field()})" for _ in range(count)]
         samples=[]
         count=self.word()
-        if count*24!=len(self.data)-self.pos:
+        if count*32>len(self.data)-self.pos:
             raise ValueError("non-exact instruction extent")
         for _ in range(count):
             site=natural(self.word())
@@ -94,12 +98,18 @@ class Proposal:
             word=self.word()
             if width>64 or word.bit_length()>width:
                 raise ValueError("non-canonical control operand")
-            samples.append(f"(Capture.sample {site} {width} {integer(word)})")
-        return f"packet {lost} {sequence(frames)} {sequence(samples)}"
+            size=self.word()
+            if size>(len(self.data)-self.pos)//8:
+                raise ValueError("truncated ABI argument vector")
+            values=sequence([integer(self.word()) for _ in range(size)])
+            samples.append(f"(Capture.sample {site} {width} {integer(word)} {values})")
+        if self.pos!=len(self.data):
+            raise ValueError("trailing bytes in capture")
+        return f"packet {lost} {sequence(frames)} {sequence(comparisons)} {sequence(samples)}"
 
 
 def evidence(raw,image):
-    if raw[:68]!=b"GDC1"+image.encode("ascii"):
+    if raw[:68]!=b"GDC3"+image.encode("ascii"):
         raise ValueError("wrong trace version or linked module")
     data=raw[68:]
     term=Proposal(data).read()
@@ -114,8 +124,15 @@ Definition packet_invalid:=capture_missing.
 Definition packet_independence:=capture_independent.
 Definition packet_goal:=packetCondition recorded.
 Definition packet_locator:=packetViolation recorded.
+Definition certified_writers:=writer_evidence recorded.
+Definition certified_rejection:=invalid_writer recorded.
+Definition certified_operands:=changed_operands recorded.
 Definition certified_verdict:=checkObserved_exact recorded.
 Definition certified_violation:=diagnoseObserved recorded.
+Eval vm_compute in
+ match receipts writerEntries (calls recorded) with
+ | nil=>None | _=>Some (andb (negb (lost recorded)) (inspectWriters recorded))
+ end.
 Eval vm_compute in checkObserved recorded.
 Print Assumptions certified_violation.
 Print Assumptions packet_locator.
@@ -164,15 +181,19 @@ def main():
         return sorted(x.strip() for x in file.read_text().splitlines() if x.strip())
     if summary(out/"kernel.log")!=summary(report/"corelib.log"):
         raise ValueError("additional trusted assumptions")
-    verdict=(out/"compile.log").read_text().rsplit(": option bool",1)
-    if len(verdict)!=2:
+    verdict=(out/"compile.log").read_text().rsplit(": option bool",2)
+    if len(verdict)!=3:
         raise RuntimeError("No recorded verdict from Rocq")
-    status=verdict[0].rsplit("=",1)[1].strip()
-    labels={"Some true":"observed bytes agree","Some false":"observed document or wire differs",
+    surface=verdict[0].rsplit("=",1)[1].strip()
+    status=verdict[1].rsplit("=",1)[1].strip()
+    observed={"Some true":"writer return addresses and bytes agree",
+              "Some false":"writer observations incomplete or inconsistent",
+              "None":"no measured writer invocation"}
+    labels={"Some true":"observed bytes agree","Some false":"observed document, comparison operands or wire differ",
             "None":"missing, ambiguous or incomplete capture"}
-    if status not in labels:
+    if status not in labels or surface not in observed:
         raise RuntimeError("Unexpected verdict")
-    print("Kernel checked the payload.",labels[status]+".",
+    print("Kernel checked the payload.",observed[surface]+".",labels[status]+".",
           "The verdict alone does not establish application correctness or reachability.")
 
 

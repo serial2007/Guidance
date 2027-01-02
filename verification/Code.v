@@ -25,7 +25,10 @@ Record Relocation:=relocation {
  table:Id; displacementBytes:Id; functionSymbol:Id; signature:Id; entry:Id
 }.
 Record Program:=program {
- count:Id; pointers:SText.string; binary:SText.string; tagOf:Id->Tag; relocations:list Relocation
+ count:Id; pointers:SText.string; binary:SText.string; tagOf:Id->Tag; relocations:list Relocation;
+ (* ABI argument widths of the observed definitions, indexed by entry
+    and exit PC. An exit observes the structure-result pointer only. *)
+ channels:list (Id*list Id)
 }.
 Record Arg:=arg {kind:Id; bits:Id; lo:Id; hi:Id}.
 Record Instruction:=instruction {

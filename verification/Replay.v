@@ -215,7 +215,7 @@ Definition observeAt {D} reg (c:option (Cursor D)):option D :=
    | _,_=>None end
  | None=>None end.
 Definition sameBit (a b:option bool):bool:=
- match a,b with Some x,Some y=>if x then y else negb y|_,None=>true|None,_=>false end.
+ match a,b with Some x,Some y=>if x then y else negb y|_,_=>false end.
 Definition option_dec {D:Type} (dec:forall x y:D,{x=y}+{x<>y})
  (a b:option D):{a=b}+{a<>b}.
 Proof. decide equality. Defined.
@@ -247,7 +247,7 @@ Definition proofPlan (original:D) (a:Run D) :=
    guard j (present pair)
     (@chain D p (suffix plan) atCall (Some original=output original a) (fun last=>
       let b:=finish p last in
-      let h:=past last in
+      let h:=directHistory p (pc (now atCall)) (past last) in
       guard t (present b)
        (guard (S t) (sameBit b (runExpr p e h))
         (guard (S (S t)) (matchInput original a)

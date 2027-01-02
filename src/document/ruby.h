@@ -38,6 +38,10 @@ struct Annotation {
 };
 QList<Annotation> prepare(QString &source, const QString &marker);
 void restore(QTextDocument *doc, const QString &marker, const QList<Annotation> &annotations);
+// Group identifiers are local to a document. Across two documents
+// compare the positions at which annotations start, never the counters.
+bool continuesReading(const QTextCharFormat &first,const QTextCharFormat &next);
+bool startsReading(QTextBlock::iterator it,int offset,int at);
 void clear(QTextCharFormat &format);
 void apply(QTextCursor &range, const Annotation &note, bool generated = false);
 QRectF bounds(const QTextCursor &range, QPointF near = {});

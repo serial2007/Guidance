@@ -47,20 +47,26 @@ class DocumentCopy final {
       const Logical::Span extent{run.position(),run.position()+run.length()};
       const auto kept=cut ? extent.intersect(*cut) : extent;
       if (kept.empty()) continue;
+      const auto units=kept.length();
       const auto style = run.charFormat();
       const auto *frame = style.isImageFormat() && style.objectIndex() >= 0
           ? qobject_cast<const QTextFrame *>(source.document()->objectForFormat(style)) : nullptr;
       if (frame) {
         auto image = style.toImageFormat();
         image.setObjectIndex(-1);
-        cursor.insertImage(image, frame->frameFormat().position());
-        // The insertion style omits object indices. Read the image itself.
-        auto end = cursor.block().end();
-        const auto inserted = (--end).fragment().charFormat();
-        auto *local = qobject_cast<QTextFrame *>(cursor.document()->objectForFormat(inserted));
-        if (local) local->setFrameFormat(frame->frameFormat());
+        // A format run can own multiple occurrences. Freeze the same
+        // clipped extent as the text path and rebuild every floating
+        // frame in the destination's object namespace.
+        const auto placement=frame->frameFormat();
+        for (int at=0;at<units;++at) {
+          cursor.insertImage(image,placement.position());
+          auto end=cursor.block().end();
+          const auto inserted=(--end).fragment().charFormat();
+          auto *local=qobject_cast<QTextFrame *>(cursor.document()->objectForFormat(inserted));
+          if (local) local->setFrameFormat(placement);
+        }
       } else {
-        cursor.insertText(run.text().mid(kept.first-run.position(),kept.length()), style);
+        cursor.insertText(run.text().mid(kept.first-run.position(),units), style);
       }
       if (includeImages && style.isImageFormat()) {
         const auto *doc = source.document();

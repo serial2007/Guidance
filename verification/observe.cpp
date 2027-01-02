@@ -79,7 +79,28 @@ Session::~Session() {current=previous;}
 }
 using namespace GuidanceObservation;
 extern "C" void guidance_observe_pc(std::uint32_t site,std::uint32_t width,std::uint64_t control) noexcept {
-  record([&]{current->instructions.push_back({site,width,control});});
+  record([&]{current->instructions.push_back({site,width,control,{}});});
+}
+extern "C" void guidance_observe_comparison(std::uint32_t site,const QTextDocument *left,
+                                               const QTextDocument *right) noexcept {
+  record([&]{
+    if (!left || !right || current->instructions.empty() || current->instructions.back().site!=site) {
+      current->interrupted=true;
+      return;
+    }
+    current->comparisons.push_back({read(site,left,nullptr),read(site,right,nullptr)});
+  });
+}
+extern "C" void guidance_observe_word(std::uint32_t site,std::uint32_t slot,
+                                         std::uint64_t word) noexcept {
+  record([&]{
+    auto &xs=current->instructions;
+    if (xs.empty() || xs.back().site!=site || xs.back().words.size()!=slot) {
+      current->interrupted=true;
+      return;
+    }
+    xs.back().words.push_back(word);
+  });
 }
 extern "C" std::uint64_t guidance_observe_enter(std::uint32_t fn,std::uint32_t site,
                                         const QTextDocument *doc,const QString *wire) noexcept {
@@ -116,6 +137,19 @@ extern "C" int guidance_capture_codec(void *editor, Capture *result) noexcept {
   }
 }
 
+extern "C" int guidance_capture_region(void (*operation)(void *),void *context,
+                                       Capture *result) noexcept {
+  if (!operation || !result || current) return -1;
+  *result=Capture{};
+  Session session(*result);
+  try {
+    operation(context);
+    return result->interrupted ? -1 : 1;
+  } catch (...) {
+    result->interrupted=true;
+    return -1;
+  }
+}
 extern "C" bool guidance_capture_packet(const Capture *capture,QByteArray *packet) noexcept {
   if (!capture || !packet || current==capture) return false;
   try {
@@ -123,7 +157,7 @@ extern "C" bool guidance_capture_packet(const Capture *capture,QByteArray *packe
     QDataStream stream(&data,QIODevice::WriteOnly);
     stream.setVersion(QDataStream::Qt_6_0);
     stream.setByteOrder(QDataStream::LittleEndian);
-    static constexpr char schema[]="GDC1" GUIDANCE_IMAGE_ID;
+    static constexpr char schema[]="GDC3" GUIDANCE_IMAGE_ID;
     static_assert(sizeof(schema)==69);
     if (stream.writeRawData(schema,68)!=68) return false;
     stream << quint64(capture->interrupted) << quint64(capture->calls.size());
@@ -145,9 +179,16 @@ extern "C" bool guidance_capture_packet(const Capture *capture,QByteArray *packe
       write(a.entry);
       write(a.exit);
     }
+    stream << quint64(capture->comparisons.size());
+    for (const auto &c:capture->comparisons) {
+      write(c.left);
+      write(c.right);
+    }
     stream << quint64(capture->instructions.size());
-    for (const auto &i:capture->instructions)
-      stream << quint64(i.site) << quint64(i.width) << quint64(i.control);
+    for (const auto &i:capture->instructions) {
+      stream << quint64(i.site) << quint64(i.width) << quint64(i.control) << quint64(i.words.size());
+      for (auto word:i.words) stream << quint64(word);
+    }
     if (stream.status()!=QDataStream::Ok) return false;
     *packet=std::move(data);
     return true;

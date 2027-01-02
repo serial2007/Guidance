@@ -24,6 +24,11 @@ int main(int argc,char **argv) {
   auto *ptr=PointerType::getUnqual(context);
   auto *nil=ConstantPointerNull::get(ptr);
   auto emit=module->getOrInsertFunction("guidance_observe_pc",v,n,n,key);
+  auto inspect=module->getOrInsertFunction("guidance_observe_comparison",v,n,ptr,ptr);
+  unsigned comparison,leftSlot,rightSlot;
+  if (!(std::cin>>comparison>>leftSlot>>rightSlot)) return 8;
+  bool inspected=false;
+  auto word=module->getOrInsertFunction("guidance_observe_word",v,n,n,key);
   auto begin=module->getOrInsertFunction("guidance_observe_enter",key,n,n,ptr,ptr);
   auto end=module->getOrInsertFunction("guidance_observe_exit",v,key,n,n,ptr,ptr);
   auto id=[&](unsigned x){return ConstantInt::get(n,x);};
@@ -51,7 +56,8 @@ int main(int argc,char **argv) {
       }
     }
     Value *token=nullptr;
-    if (inDoc || inWire) {
+    if (outWire && (outWire!=1 || !fn->hasStructRetAttr())) return 6;
+    if (inDoc || inWire || outWire) {
       IRBuilder<> entry(sites.front().second);
       auto *call=entry.CreateCall(begin,{id(first),id(first),arg(inDoc),arg(inWire)});
       call->setDoesNotThrow();
@@ -65,6 +71,9 @@ int main(int argc,char **argv) {
         control=branch->getCondition();
       if (auto *select=dyn_cast<SelectInst>(instruction)) control=select->getCondition();
       if (auto *sw=dyn_cast<SwitchInst>(instruction)) control=sw->getCondition();
+      if (auto *ret=dyn_cast<ReturnInst>(instruction))
+        if (auto *result=ret->getReturnValue();result && result->getType()->isIntegerTy(1))
+          control=result;
       // Observe, never replace, the actual operand. Freeze only the copy.
       Value *data=ConstantInt::get(key,0);
       unsigned width=0;
@@ -74,6 +83,28 @@ int main(int argc,char **argv) {
         data=out.CreateZExtOrTrunc(out.CreateFreeze(control),key);
       }
       out.CreateCall(emit,{id(pc),id(width),data})->setDoesNotThrow();
+      if (pc==comparison) {
+        auto *call=dyn_cast<CallBase>(instruction);
+        if (!call || inspected || !call->getCalledFunction() ||
+            leftSlot>=call->arg_size() || rightSlot>=call->arg_size()) return 9;
+        auto *left=call->getArgOperand(leftSlot);
+        auto *right=call->getArgOperand(rightSlot);
+        if (left->getType()!=ptr || right->getType()!=ptr) return 10;
+        out.CreateCall(inspect,{id(pc),left,right})->setDoesNotThrow();
+        inspected=true;
+      }
+      if (outWire && (pc==first || isa<ReturnInst>(instruction))) {
+        const unsigned slots=pc==first ? fn->arg_size() : 1;
+        for (unsigned i=0;i<slots;++i) {
+          Value *copy=out.CreateFreeze(fn->getArg(i));
+          Type *ty=copy->getType();
+          if (ty==ptr) copy=out.CreatePtrToInt(copy,key);
+          else if (ty->isIntegerTy() && ty->getIntegerBitWidth()<=64)
+            copy=out.CreateZExtOrTrunc(copy,key);
+          else return 7;
+          out.CreateCall(word,{id(pc),id(i),copy})->setDoesNotThrow();
+        }
+      }
       if (token && isa<ReturnInst>(instruction)) {
         out.CreateCall(end,{token,id(first),id(pc),arg(outDoc),arg(outWire)})->setDoesNotThrow();
         outs()<<first<<" "<<pc<<" "<<outDoc<<" "<<outWire<<"\n";
@@ -81,7 +112,7 @@ int main(int argc,char **argv) {
       ++pc;
     }
   }
-  if (!std::cin.eof() || verifyModule(*module,&errs())) return 4;
+  if (!inspected || !std::cin.eof() || verifyModule(*module,&errs())) return 4;
   std::error_code err;
   raw_fd_ostream target(argv[2],err,sys::fs::OF_None);
   if (err) return 5;

@@ -163,9 +163,23 @@ void restore(QTextDocument *doc, const QString &marker, const QList<Annotation> 
   edit.endEditBlock();
 }
 
+bool continuesReading(const QTextCharFormat &first,const QTextCharFormat &next) {
+  const auto id=first.property(Group);
+  return ReadingKernel::continues(id.isValid(),next.property(Group)==id,
+      next.hasProperty(Reading),next.property(Reading)==first.property(Reading),
+      next.property(Style)==first.property(Style));
+}
+
+bool startsReading(QTextBlock::iterator it,int offset,int at) {
+  if (offset!=at) return false;
+  const auto f=it.fragment().charFormat();
+  if (!f.hasProperty(Reading)) return false;
+  if (!offset) return true;
+  return !continuesReading((--it).fragment().charFormat(),f);
+}
+
 QString markup(QTextBlock::iterator &it, bool heading, bool pure, QStringList *outerCss) {
   const auto format = it.fragment().charFormat();
-  const auto id = format.property(Group);
   QString label;
   // Share the writer's outer span with neighbouring text and readings.
   // Mixed styles within a single reading must stay inside its base.
@@ -175,9 +189,7 @@ QString markup(QTextBlock::iterator &it, bool heading, bool pure, QStringList *o
   for (auto next = it; !next.atEnd(); ++next) {
     const auto part = next.fragment();
     const auto cf = part.charFormat();
-    if (!first && !ReadingKernel::continues(id.isValid(),cf.property(Group)==id,
-          cf.hasProperty(Reading),cf.property(Reading)==format.property(Reading),
-          cf.property(Style)==format.property(Style))) break;
+    if (!first && !continuesReading(format,cf)) break;
     first=false;
     QStringList css;
     auto text = Markdown::spanContent(part, heading, {}, Markdown::linked(cf) || cf.fontItalic() || cf.fontStrikeOut() ||
@@ -206,15 +218,11 @@ QString markup(QTextBlock::iterator &it, bool heading, bool pure, QStringList *o
 static QString clipboardRuby(QTextBlock::iterator &it) {
   const auto start=it.fragment().position();
   const auto first=it.fragment().charFormat();
-  const auto id=first.property(Group);
   QString label;
   for (auto next=it;!next.atEnd();++next) {
     const auto part=next.fragment();
     const auto f=part.charFormat();
-    if (part.position()!=start &&
-        !ReadingKernel::continues(id.isValid(),f.property(Group)==id,
-            f.hasProperty(Reading),f.property(Reading)==first.property(Reading),
-            f.property(Style)==first.property(Style))) break;
+    if (part.position()!=start && !continuesReading(first,f)) break;
     auto text=part.text().toHtmlEscaped();
     if (f.fontWeight()>=QFont::Bold) text="<strong>"+text+"</strong>";
     if (f.fontItalic()) text="<em>"+text+"</em>";

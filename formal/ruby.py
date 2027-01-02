@@ -13,7 +13,7 @@ else:
 
 def extract_readings():
     m=methods('document/ruby.cpp','Ruby::TagEvents',dict(read=1,observe=3))
-    for name in ('markup','prepare','restore'):
+    for name in ('markup','prepare','restore','continuesReading','startsReading'):
         m[name]=editor_declaration('../document/ruby.cpp','Ruby::'+name,'FunctionDecl',name,definition=True)['inner'][-1]['inner']
     m["spanContent"]=editor_declaration('../document/markdown.h','Markdown::spanContent','FunctionDecl',
                                      'spanContent',definition=True)['inner'][-1]['inner']
@@ -76,26 +76,33 @@ def lower(m):
     checked(a[8]["inner"][1]["inner"][1]["kind"]=="ContinueStmt","atomic annotation batch")
     expect(a[10],("operator+=","output","replacement"))
     grouped=m["markup"]
-    expect(init(grouped[1],"id"),("format.property","Group"))
-    expect(init(grouped[5],"first"),True)
-    init_,_,gate,step,loop=grouped[6]["inner"]
+    key,guard=m["continuesReading"]
+    expect(init(key,"id"),("first.property","Group"))
+    returned(guard,("continues",("id.isValid",),("operator==",("next.property","Group"),"id"),
+        ("next.hasProperty","Reading"),("operator==",("next.property","Reading"),("first.property","Reading")),
+        ("operator==",("next.property","Style"),("first.property","Style"))))
+    position,fmt,reading,start,tail=m["startsReading"]
+    checked(early(position,False)==("!=","offset","at") and
+            early(reading,False)==("!",("f.hasProperty","Reading")) and
+            early(start,True)==("!","offset"),"check first authored position of group")
+    expect(init(fmt,"f"),(((("it.fragment",),"charFormat"),)))
+    returned(tail,("!",("continuesReading",((((("operator--","it"),"fragment"),),"charFormat"),),"f")))
+    expect(init(grouped[4],"first"),True)
+    init_,_,gate,step,loop=grouped[5]["inner"]
     expect(init(init_,"next"),"it")
     expect(gate,("!",("next.atEnd",)))
     expect(step,("operator++","next"))
     b=loop["inner"]
-    expect(b[2]["inner"][0],("&&",("!","first"),("!",("continues",("id.isValid",),
-          ("operator==",("cf.property","Group"),"id"),("cf.hasProperty","Reading"),
-          ("operator==",("cf.property","Reading"),("format.property","Reading")),
-          ("operator==",("cf.property","Style"),("format.property","Style"))))))
+    expect(b[2]["inner"][0],("&&",("!","first"),("!",("continuesReading","format","cf"))))
     checked(b[2]["inner"][1]["kind"]=="BreakStmt","no bleed into a different reading")
     expect(b[3],("=","first",False))
     expect(b[6]["inner"][1],("operator=","text",("encode",("part.text",))))
     expect(b[9],("operator+=","label",("styleSpan","css","text")))
     expect(b[10],("operator+=","plain","text"))
     expect(b[11],("operator=","it","next"))
-    expect(grouped[7]["inner"][0],"uniform")
-    expect(grouped[7]["inner"][1],("operator=","label","plain"))
-    attr=grouped[9]
+    expect(grouped[6]["inner"][0],"uniform")
+    expect(grouped[6]["inner"][1],("operator=","label","plain"))
+    attr=grouped[8]
     checked([json.loads(n["value"]) for n in walk(attr) if n["kind"]=="StringLiteral"]==[' style="','"'] and
             any(n.get("referencedDecl",{}).get("name")=="styleAttribute" for n in walk(attr)),
             "quoted reading style")

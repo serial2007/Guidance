@@ -1,6 +1,19 @@
 # Guidance 编解码证明与剩余义务
 
-目标是对任意内容和上下文证明 \(\operatorname{Decode}(\operatorname{Encode}(C[x]))=C[x]\)。集合 \(G\) 记录固定构建还需证明的子命题。**生成集合、证明集合覆盖重放差异、证明所有子命题成立是三个不同的结果。** 当前产品正确性开放。
+目标是对任意内容和上下文证明 \(\operatorname{Decode}(\operatorname{Encode}(C[x]))=C[x]\)。本报告中的 \(G_{\mathrm{model}}\) 是固定构建、固定入口、有限 ABI 轨迹上的剩余义务集合。生成文件中的名称为 G。**实际应用的缺口总集合 \(G\) 仍未严格得到。** 从模型差异定位到集合成员、证明所有生产操作均被覆盖和消去剩余义务是三件不同的事。
+
+## 已确认的外部公理
+
+以下边界已写入 [trust.json](../verification/trust.json)。每次构建将它们复制到报告和 manifest.json，便于区分外部公理和 Rocq 内核的可信上下文。
+
+| 公理 | 已信任的内容 | Guidance 仍需证明的内容 |
+|---|---|---|
+| Clang/LLVM 编译保真 | 对有定义行为的 C++，编译、优化和生成机器码保持程序语义 | 生产输入及构建参数一致，程序排除未定义行为，项目自己的提取器和解释器忠实处理指令 |
+| Qt 模型成立 | 文档、框架、表格、块、片段、位置、格式和通知遵循公开模型 | 选对了对象、版本、区间和时刻，应用层投影保留应当区分的内容 |
+| Qt 函数成立 | 确认归属 Qt 的函数均满足接口契约，包括头文件的内联实现 | 实参满足前置条件，正确使用所有允许的返回和异常。应用包装、回调和子类重写仍由项目负责 |
+| 保存与重开 | 编码器交出的载荷原样到达解码器 | 输入冻结、编码、局部拼接、解码和比较器充分性 |
+
+不展开上述外部实现。Qt 归属由实际链接库导出符号及编译器的定义来源判定。没有归属证据的间接调用保持开放。公理没有赋予 Guidance 的业务操作任何预期结果，尤其不能据此推断编码后必然保留文档结构。
 
 ## 运行和读取
 
@@ -15,6 +28,9 @@ cmake --build build --target GuidanceVerify
 
 | 产物 | 含义 |
 |---|---|
+| report/trust.json | 本次使用的外部公理 |
+| report/Gaps.md 和 report/triage.json | [风险清单](codec-risks.md)及成员摘要、源位置和属性读取差异 |
+| report/worklist.json 和 report/multiplicity.json | 框架遍历和快照循环的推导来源 |
 | report/G.json | 成员编号、Rocq 归约的命题原文、调用位置、控制流及 SSA 依赖 |
 | report/Generated.v | 本次构建的证明项和集合定义 |
 | report/NativeCodec.v | 实际指令映像、虚表、Qt 约束字段和独立核对结果 |
@@ -47,6 +63,8 @@ cmake --build build --target GuidanceVerify
 
 全文、完整块、所有者、插入框架、表后续写和裁剪区间共用写入循环。裁剪区间至多分开处理两个不完整的边缘。完整的内部结构由同一 BlockWriter 连续编码。保留原文一侧的前缀和围栏不重复生成。候选切片、单元格内编辑、跨结构拼接、异常原文恢复和内容比较的语义充分性仍需独立核对。入口的执行证明不自动证明调用者选对了区间，也不保证编码字符串本身满足文法。
 
+[Worklist.v](../verification/Worklist.v) 对任意有限有序树证明工作栈的结果与按祖先路径计算的有序投影一致。选择、剪枝和子层状态由 [worklist.py](../verification/worklist.py) 读取同一构建的 Clang AST。Traversal.neutral 核对普通包装框架不影响该投影。[Counted.v](../verification/Counted.v) 沿实际位码计算循环体的共同调用次数，Multiplicity.bound 把结果接到同步轨迹上，保留抛出异常和执行分叉两种情况。前者仍依赖项目的 AST 翻译，后者仅从每次进入循环体覆盖到递增点。
+
 ## 原生通道
 
 [instrument.cpp](../verification/instrument.cpp) 读取应用位码，在真实函数入口、返回和指令位置插入观测。运行库的补充位码只用于推导，不注入正常程序。编码器和解码器的实参位置由返回对象和实际调用的 SSA 使用关系决定。每次调用持有独立序号，回调和递归不会根据函数名匹配返回。
@@ -54,6 +72,8 @@ cmake --build build --target GuidanceVerify
 [observe.cpp](../verification/observe.cpp) 通过 Qt 公开接口读取完整文本、段落、列表、富文本片段、框架和单元格格式。记录保存在调用方持有的 Capture 中，不自动读取文件或写日志。仅在观测构建内可调用 guidance_capture_codec，参数为 GUI 线程上有效的 Editor 指针和 Capture 指针。返回 1 表示比较接受，0 表示拒绝，-1 表示观测未完成。返回值不能代替覆盖证明。
 
 [独立回读器](../verification/erasure.cpp) 核对探针位置、参数来源与正常返回，移除探针并比较 LLVM 模块。模块结构一致无法排除运行时干扰。调用方可显式调用 guidance_capture_packet 获取带映像摘要的观测字节。其中含文档正文，须私下保存。用 python3 -B verification/packet.py 记录文件 新的私有目录 可请求 Rocq 重新编码核对、配对并判定记录。未得到完整配对和得到不一致的载荷是不同结果。两种情况都能定位观测义务，单靠记录无法判定产品故障。
+
+GDC3 记录在入口读取实参，在返回读取结构结果的地址和字节，在比较前独立读取左右文档。guidance_capture_region 允许在观测构建里围绕实际命令记录局部调用。inspectWriters 检查入口顺序、子调用归属、返回地址及载荷。measured_operands 和 [Operands.v](../verification/Operands.v) 把比较器两侧的实际观测与重放实参联系起来。[Decision.v](../verification/Decision.v) 按调用续点筛选本次激活，拒绝缺失或重复的分支观测。Qt 对象标识或仅用于布局的属性也可能造成原始记录不同，记录差异不能直接认定为用户内容丢失。
 
 当前观测器提供控制流与边界载荷，不能单独导出任意机器时刻的堆、寄存器、Qt 对象存储和回调效果。C++ 的 Capture 与 Rocq 中的 Execution 不是同一个类型。不得把缺失部分填作成功值。保留的原生程序仅用于独立审查，不能代替正常安装包。
 
@@ -64,12 +84,12 @@ cmake --build build --target GuidanceVerify
 - fixed 证明编号独立于输入、上下文和执行记录。同一编号可以有无限多个实例。
 - closes 证明同一次执行中所有成员成立可推出目标等式。locate_difference 从差异返回一个带证明的编号，同时给出成员资格和该实例不成立的证明。closes 同时推出模型解码结果、独立记录读出的文档都等于输入，且提取机器有一个返回真的执行。faithful 证明重放和模型具有同样的有限返回行为。
 - Qt 按用户指定的外部定理处理。调用方仍需满足由实际接口推导的参数、内存、返回和异常条件。未确认归属的间接调用不获得 Qt 契约。[独立读取](../verification/interface.cpp) 校验 Qt 调用字段，两个提取路径仍共用 LLVM。
-- 覆盖定理针对提取映像、任意具可判定相等性的文档语义类型和有限事件记录。记录缺失可以暴露重放缺口，不能单独证明产品故障。尚需独立验证实际进程到入口内存及事件记录的完整映射、Qt 观测与文档语义的对应、C++ 到 LLVM 的保真性和线程干扰。不能据此宣称全部实际程序错误都已覆盖，也不能把静态阻塞数当作错误数。
+- 覆盖定理针对提取映像、任意具可判定相等性的文档语义类型和有限事件记录。记录缺失可以暴露重放缺口，不能单独证明产品故障。尚需独立验证生产调用到入口内存及事件记录的完整映射、Guidance 对 Qt 观察值的结构投影、项目自有的 LLVM 指令转换和线程干扰。不能据此宣称全部实际程序错误都已覆盖，也不能把静态阻塞数当作错误数。
 
 在报告目录可重放核验。
 
 ~~~sh
-for module in Code Memory Semantics Contracts Derivation Frontier Replay Correspondence NativeTrace Boundary Capture PacketVerdict Emission Forwarding NativeCodec Generated
+for module in Code Memory Semantics Contracts Derivation Frontier Replay Correspondence NativeTrace Boundary Decision Emission Forwarding Capture Operands PacketVerdict Worklist Counted NativeCodec Generated
 do
     rocq compile -q "${module}.v" || exit 1
 done

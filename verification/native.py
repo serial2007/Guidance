@@ -12,6 +12,26 @@ def symbols(bc,tools):
     return {s.split()[0] for s in lines.splitlines() if s.strip()}
 
 
+def measured(projection):
+    return [*projection["wrappers"],projection["sequence"]]
+
+
+def channels(projection):
+    result={}
+    for fn in measured(projection):
+        def add(pc,widths):
+            if pc in result or any(w<1 or w>64 for w in widths):
+                raise ValueError("Unsupported or ambiguous ABI site")
+            result[pc]=widths
+        widths=[a["bits"] for a in fn["inputs"]]
+        if widths[0]!=64:
+            raise ValueError("Missing structure result")
+        add(fn["entry"],widths)
+        for ret in (fn["exits"] if "exits" in fn else [fn["exit"]]):
+            add(ret,widths[:1])
+    return result
+
+
 def configure(graph,metadata,application,providers,tools,folder):
     functions={}
     root={}
@@ -34,17 +54,26 @@ def configure(graph,metadata,application,providers,tools,folder):
         positions=[i for i,arg in enumerate(call["args"],1) if arg==flow[key]]
         arg,=positions
         return arg
+    compare=root[flow["comparison"]]
+    if (compare.get("mode")!="direct" or len(compare["args"])!=3 or
+            compare["args"][-1]!=flow["decoded"] or compare["bits"]!=1):
+        raise ValueError("Unbound comparison call")
     # In/out objects and wire are real ABI arguments, including sret.
     bindings={
         write["target"]:(index(write,"input"),0,0,index(write,"wire")),
         read["target"]:(0,index(read,"decoded"),index(read,"wire"),0)
     }
+    selected={f["symbol"] for f in measured(metadata["source"])}
+    for i,fn in functions.items():
+        if fn["symbol"] in selected:
+            bindings.setdefault(i,(0,0,0,1))
     available=symbols(application,tools)
     runtime=set().union(*(symbols(bc,tools) for bc in providers))
     stops={}
     sites=0
     info=[]
     with (folder/"observe.map").open("w") as spec:
+        print(compare["pc"],len(compare["args"])-2,len(compare["args"])-1,file=spec)
         for i,fn in functions.items():
             name=fn["symbol"]
             if name not in available:
@@ -60,9 +89,9 @@ def configure(graph,metadata,application,providers,tools,folder):
                     raise ValueError("No return instruction in endpoint")
                 info.append(dict(function=name,start=fn["entry"],returns=fn["returns"],
                                  arguments=ports))
-    if len(info)!=2:
+    if {row["function"] for row in info}!=selected|{read["callee"]}:
         raise ValueError("Missing native port")
-    return dict(observed_instructions=sites,runtime_only=stops,ports=info)
+    return dict(comparison=compare["pc"],channels=channels(metadata["source"]),observed_instructions=sites,runtime_only=stops,ports=info)
 
 
 def instrument(graph,metadata,app,providers,tools,folder,report):
@@ -91,5 +120,6 @@ def link(build,folder,tools,log,root,image_id):
     subprocess.run([clang,"-std=c++17","-O1","-fPIC",f'-DGUIDANCE_ABI_ROOT="{root}"',f'-DGUIDANCE_IMAGE_ID="{image_id}"',*flags,"-c",HERE/"observe.cpp","-o",folder/"observe.o"],
                    check=True,stdout=log,stderr=subprocess.STDOUT)
     subprocess.run([clang,"-O0","-fPIC","-Wl,--export-dynamic-symbol=guidance_capture_codec",
+                    "-Wl,--export-dynamic-symbol=guidance_capture_region",
                     "-Wl,--export-dynamic-symbol=guidance_capture_packet",folder/"observed.bc",folder/"observe.o",*libs,
                     "-o",folder/"GuidanceObserved"],cwd=build,check=True,stdout=log,stderr=subprocess.STDOUT)

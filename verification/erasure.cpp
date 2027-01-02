@@ -25,7 +25,10 @@ static auto load(const char *file,LLVMContext &c) {
 }
 static void literal(CallBase *c,unsigned i,unsigned expected) {
   auto *k=dyn_cast<ConstantInt>(c->getArgOperand(i));
-  require(k && k->getZExtValue()==expected,"probe literal differs");
+  if (!k || k->getZExtValue()!=expected) {
+    errs()<<"probe literal "<<i<<" expected "<<expected<<" in "<<*c<<"\n";
+    std::exit(2);
+  }
 }
 static void port(CallBase *c,unsigned i,Function *fn,unsigned slot) {
   auto *v=c->getArgOperand(i);
@@ -38,11 +41,16 @@ int main(int argc,char **argv) {
   LLVMContext a,b;
   auto input=load(argv[1],a),out=load(argv[2],b);
   auto *mark=out->getFunction("guidance_observe_pc");
+  auto *inspect=out->getFunction("guidance_observe_comparison");
+  unsigned comparison,leftSlot,rightSlot;
+  require(bool(std::cin>>comparison>>leftSlot>>rightSlot) && inspect,"missing comparison channel");
+  bool seenComparison=false;
+  auto *word=out->getFunction("guidance_observe_word");
   auto *begin=out->getFunction("guidance_observe_enter");
   auto *end=out->getFunction("guidance_observe_exit");
-  require(mark && begin && end,"missing probe declarations");
+  require(mark && word && begin && end,"missing probe declarations");
   std::string name;
-  unsigned base,count,d0,d1,w0,w1,total=0,controls=0,native=0;
+  unsigned base,count,d0,d1,w0,w1,total=0,controls=0,native=0,words=0,booleans=0;
   std::set<Function*> covered;
   while (std::cin>>base>>count>>d0>>d1>>w0>>w1>>name) {
     auto *fn=out->getFunction(name);
@@ -56,8 +64,21 @@ int main(int argc,char **argv) {
         auto *c=dyn_cast<CallInst>(&inst);
         if (!c) continue;
         auto *f=c->getCalledFunction();
-        if (f!=mark && f!=begin && f!=end) continue;
+        if (f!=mark && f!=inspect && f!=word && f!=begin && f!=end) continue;
         require(c->doesNotThrow(),"probe may unwind");
+        if (f==word) {
+          require(c->arg_size()==3,"incompatible ABI observation");
+          Value *u=c->getArgOperand(2);
+          if (isa<ZExtInst>(u) || isa<PtrToIntInst>(u)) {
+            auto *castOp=cast<CastInst>(u);
+            require(castOp->hasOneUse(),"ABI cast escapes");
+            injected.insert(castOp);
+            u=castOp->getOperand(0);
+          }
+          auto *fr=dyn_cast<FreezeInst>(u);
+          require(fr && fr->hasOneUse(),"ABI observation is not a frozen copy");
+          injected.insert(fr);
+        }
         if (f==mark) {
           require(c->arg_size()==3,"incompatible marker ABI");
           auto *v=c->getArgOperand(2);
@@ -76,18 +97,26 @@ int main(int argc,char **argv) {
     }
     for (auto &bb:*fn) {
       std::vector<Instruction*> code;
+      CallInst *probePair=nullptr;
+      unsigned observedAt=0;
       std::vector<std::pair<unsigned,CallInst*>> markers;
-      std::vector<std::pair<unsigned,CallInst*>> returns;
+      std::vector<std::pair<unsigned,CallInst*>> returns,actuals;
       for (auto &inst:bb) {
         if (!injected.count(&inst)) {code.push_back(&inst);continue;}
         erase.push_back(&inst);
         auto *c=dyn_cast<CallInst>(&inst);
         if (!c) continue;
         auto *f=c->getCalledFunction();
+        if (f==inspect) {
+          require(!probePair && !seenComparison && c->arg_size()==3,"duplicate comparison observation");
+          probePair=c;
+          observedAt=code.size();
+        }
         if (f==mark) markers.emplace_back(code.size(),c);
+        if (f==word) actuals.emplace_back(code.size(),c);
         if (f==end) returns.emplace_back(code.size(),c);
         if (f==begin) {
-          require((d0 || w0) && !token && &bb==&fn->getEntryBlock() &&
+          require((d0 || w0 || w1) && !token && &bb==&fn->getEntryBlock() &&
                   code.empty() && markers.empty(),"wrong capture start");
           literal(c,0,base);literal(c,1,base);
           port(c,2,fn,d0);port(c,3,fn,w0);
@@ -97,7 +126,7 @@ int main(int argc,char **argv) {
       require(code.size()==markers.size(),"missed instruction");
       unsigned lead=0;
       while (lead<code.size() && (isa<PHINode>(code[lead]) || code[lead]->isEHPad())) ++lead;
-      unsigned used=0;
+      unsigned used=0,seen=0;
       for (unsigned i=0;i<code.size();++i,++pc) {
         auto *op=code[i];
         auto [pos,c]=markers[i];
@@ -107,6 +136,12 @@ int main(int argc,char **argv) {
         switch (op->getOpcode()) {
         case Instruction::CondBr:
           if (op->getNumOperands()==3) choice=op->getOperand(0);
+          break;
+        case Instruction::Ret:
+          if (op->getNumOperands()==1 && op->getOperand(0)->getType()->isIntegerTy(1)) {
+            choice=op->getOperand(0);
+            ++booleans;
+          }
           break;
         case Instruction::Switch:
         case Instruction::Select: choice=op->getOperand(0);break;
@@ -125,27 +160,68 @@ int main(int argc,char **argv) {
           require(h && h->getOperand(0)==choice,"condition differs from control operand");
           ++controls;
         } else {literal(c,1,0);literal(c,2,0);}
-        if ((d0 || w0) && isa<ReturnInst>(op)) {
+        if (pc==comparison) {
+          auto *call=dyn_cast<CallBase>(op);
+          require(call && call->getCalledFunction() && call->getType()->isIntegerTy(1) &&
+                  call->arg_size()==3 && leftSlot==1 && rightSlot==2 &&
+                  probePair && observedAt==i && c->comesBefore(probePair) && probePair->comesBefore(op),
+                  "unbound comparison probe");
+          literal(probePair,0,pc);
+          for (unsigned j=1;j<=2;++j)
+            require(probePair->getArgOperand(j)==call->getArgOperand(j),"wrong compared object");
+          seenComparison=true;
+          probePair=nullptr;
+        }
+        if (w1 && (pc==base || isa<ReturnInst>(op))) {
+          require(w1==1 && fn->hasParamAttribute(0,Attribute::StructRet),"unknown output object");
+          auto *prior=c;
+          const unsigned size=pc==base ? fn->arg_size() : 1;
+          for (unsigned k=0;k<size;++k) {
+            require(seen<actuals.size(),"missing ABI word");
+            auto [where,probe]=actuals[seen++];
+            require(where==i && prior->comesBefore(probe),"unbound or unordered ABI word");
+            prior=probe;
+            literal(probe,0,pc);literal(probe,1,k);
+            auto *value=probe->getArgOperand(2);
+            auto *arg=fn->getArg(k);
+            auto *ty=arg->getType();
+            if (ty->isPointerTy()) {
+              require(isa<PtrToIntInst>(value) && out->getDataLayout().getPointerTypeSizeInBits(ty)==64,
+                      "invalid pointer projection");
+              value=cast<PtrToIntInst>(value)->getOperand(0);
+            } else if (ty->isIntegerTy() && ty->getIntegerBitWidth()<64) {
+              require(isa<ZExtInst>(value),"invalid ABI extension");
+              value=cast<ZExtInst>(value)->getOperand(0);
+            } else require(ty->isIntegerTy(64),"invalid ABI width");
+            auto *frozen=dyn_cast<FreezeInst>(value);
+            require(frozen && frozen->getOperand(0)==arg,"wrong source formal");
+            ++words;
+          }
+        }
+        if ((d0 || w0 || w1) && isa<ReturnInst>(op)) {
           require(token && used<returns.size(),"missing normal return");
           auto [at,exit]=returns[used++];
-          require(at==i && exit->getArgOperand(0)==token && c->comesBefore(exit),
+          require(at==i && exit->getArgOperand(0)==token && c->comesBefore(exit) &&
+                  (!w1 || actuals.at(seen-1).second->comesBefore(exit)),
                   "return probe belongs to another invocation");
           literal(exit,1,base);literal(exit,2,pc);
           port(exit,3,fn,d1);port(exit,4,fn,w1);
           ++native;
         }
       }
+      require(!probePair,"orphan comparison probe");
+      require(seen==actuals.size(),"extra argument observations");
       require(used==returns.size(),"stray return");
     }
-    require(bool(token)==bool(d0 || w0) && pc==base+count,"activation count mismatch");
+    require(bool(token)==bool(d0 || w0 || w1) && pc==base+count,"activation count mismatch");
     total+=count;
     for (auto it=erase.rbegin();it!=erase.rend();++it) {
       require((*it)->use_empty(),"probe value used by application");
       (*it)->eraseFromParent();
     }
   }
-  require(std::cin.eof() && total && native,"invalid observation map");
-  for (auto *hook:{mark,begin,end}) {
+  require(std::cin.eof() && total && native && seenComparison,"invalid observation map");
+  for (auto *hook:{mark,word,begin,end,inspect}) {
     require(hook->use_empty() && hook->isDeclaration(),"unowned probe");
     hook->eraseFromParent();
   }
@@ -161,6 +237,6 @@ int main(int argc,char **argv) {
     return 3;
   }
   outs()<<"{\"functions\":"<<covered.size()<<",\"instructions\":"<<total
-        <<",\"control_operands\":"<<controls<<",\"returns\":"<<native
+        <<",\"boolean_returns\":"<<booleans<<",\"comparison\":"<<comparison<<",\"abi_words\":"<<words<<",\"control_operands\":"<<controls<<",\"returns\":"<<native
         <<",\"erased_bytes\":"<<before.size()<<"}\n";
 }

@@ -1063,27 +1063,38 @@ inline bool acceptsEffect(const QTextCharFormat &f, bool fence, Effect effect) {
 inline bool special(const QTextCharFormat &f) {
   return f.isAnchor() || !supportsScriptFont(f);
 }
-inline QList<QTextTable *> tables(const QTextDocument *doc) {
+// HTML and rich fragments can wrap a table in ordinary frames. Only a
+// table ancestor affects ownership. One postorder walk also lets the
+// nested-table normalizer consume descendants before their container.
+inline QList<QTextTable *> tableFrames(const QTextDocument &doc, bool nested, bool inTable) {
+  struct Visit {
+    QTextFrame *frame;
+    bool inside;
+    QTextTable *emitAfter;
+  };
   QList<QTextTable *> result;
-  for (auto *frame : doc->rootFrame()->childFrames())
-    if (auto *table = qobject_cast<QTextTable *>(frame))
-      result << table;
+  QList<Visit> pending{{doc.rootFrame(),inTable,nullptr}};
+  while (!pending.isEmpty()) {
+    const auto step=pending.takeLast();
+    if (step.emitAfter) {
+      result.append(step.emitAfter);
+      continue;
+    }
+    auto *table=qobject_cast<QTextTable *>(step.frame);
+    if (table && step.inside==nested)
+      pending.append(Visit{nullptr,false,table});
+    if (table && !nested) continue;
+    const auto children=step.frame->childFrames();
+    for (auto i=children.crbegin();i!=children.crend();++i)
+      pending.append(Visit{*i,step.inside || table,nullptr});
+  }
   return result;
 }
-// A fragment inserted into a cell inherits that cell's table ancestor.
-// Visit frames only, innermost first, even if HTML supplied a wrapper frame.
+inline QList<QTextTable *> tables(const QTextDocument *doc) {
+  return tableFrames(*doc,false,false);
+}
 inline QList<QTextTable *> nestedTables(const QTextDocument &doc, bool inTable = false) {
-  QList<QTextTable *> result;
-  auto visit = [&](auto &&self, QTextFrame *frame, bool inside) -> void {
-    for (auto *child : frame->childFrames()) {
-      auto *table = qobject_cast<QTextTable *>(child);
-      self(self, child, inside || table);
-      if (inside && table)
-        result.append(table);
-    }
-  };
-  visit(visit, doc.rootFrame(), inTable);
-  return result;
+  return tableFrames(doc,true,inTable);
 }
 // Existing HTML may contain tables inside cells. Project their contents as
 // paragraphs in the outer cell before publishing the editable document.

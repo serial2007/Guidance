@@ -112,7 +112,7 @@
 - [documentCursorMap](../src/editor/editor.h#L2213) 在对象之间使用文字差异对齐。仍需证明普通文字、隐藏标记、表格边界和重复段落不会在映射时换位。
 - [sameOwner](../src/editor/editor.h#L10559) 的证明以块角色和行内属性的观察值为输入。仍需证明属性提取完整，尤其是图片、公式、引用、列表、表格布局及纯 Markdown 模式的属性取舍。
 - [replaysOwner](../src/editor/editor.h#L10570) 对局部块重读。跨段围栏、远端引用定义和遮蔽条件要求证明局部上下文等价于全局上下文。[EditedBlocks::resolve](../src/editor/editedblocks.h#L39) 对列表、引用等情况有独立分流。
-- `freshlyPaired` 给出仓库语法中的重新派生与显示一致性。实际 Qt 与 MD4C 如何产生全部分词、片段和字节偏移，仍需函数级证明。Clang 提取器、Qt 与第三方解析器的实现不在 Rocq 内核的验证边界内。
+- `freshlyPaired` 给出仓库语法中的重新派生与显示一致性。按[当前公理](ASSUMPTIONS.md#可信边界)信任 Qt 模型、Qt 函数和 Clang/LLVM 对有定义行为的编译保真。Guidance 的分词、片段和偏移映射以及项目自己的提取器仍需核验。
 
 ## 完整字串的解码次序
 
